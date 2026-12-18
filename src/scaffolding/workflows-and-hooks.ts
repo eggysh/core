@@ -1,0 +1,1132 @@
+import { validateBackendConfiguration } from '../backend-preset.ts'
+import {
+  validateStackFeatureConfiguration,
+  validateTesterFeatureConfiguration,
+} from '../features-preset.ts'
+import {
+  DEFAULT_COMMIT_TYPES,
+  extractVersionedBranchStem,
+  GitOpsError,
+  parseAllowedTypes,
+  parseAuthorAssociations,
+  validateBranchName,
+} from '../gitops.ts'
+import { normalizeBrokerUrl } from '../oidc-client.ts'
+import {
+  projectHasBackend,
+  projectHasWebFrontend,
+  projectPublishesGitHubAction,
+  projectPublishesGitHubApp,
+  projectPublishesGitHubMarketplace,
+  projectPublishesNpmPackage,
+  validateProjectType,
+  validateShadcnConfiguration,
+} from '../shadcn-preset.ts'
+import {
+  isLegacyStandaloneTokenBroker,
+  PUBLISHED_ACTION_REFS,
+  validateGitHubOwnerHandle,
+  validateRequiredCheckName,
+  type EggyUserConfiguration,
+  type GeneratedConfigFile,
+} from './action-pins-and-config.ts'
+
+const SAFE_AUDIENCE_RE = /^[\x21-\x7e]{1,512}$/
+
+export function normalizeSafeBranches(cfg: EggyUserConfiguration): {
+  mainBranch: string
+  devBranch: string
+  hotfixBranch: string | null
+} {
+  const mainBranch = validateBranchName(cfg.mainBranch || 'main', 'main-branch')
+  const devBranch = validateBranchName(cfg.devBranch || 'dev', 'dev-branch')
+  const rawHotfix = String(cfg.hotfixBranch ?? '').trim()
+  const hotfixBranch =
+    !rawHotfix || rawHotfix.toLowerCase() === 'none'
+      ? null
+      : extractVersionedBranchStem(rawHotfix, 'hotfix-branch')
+  return { mainBranch, devBranch, hotfixBranch }
+}
+
+function renderActionBranchInputs(cfg: EggyUserConfiguration, indent = '          '): string {
+  const { mainBranch, devBranch, hotfixBranch } = normalizeSafeBranches(cfg)
+  const validTypes = parseAllowedTypes(cfg.allowedTypes)
+  const validChecks = cfg.requiredChecks.map(validateRequiredCheckName)
+  const safeTimeout = Math.min(120_000, Math.max(1000, Math.floor(Number(cfg.timeoutMs) || 15_000)))
+
+  const lines: string[] = []
+  if (mainBranch !== 'main') lines.push(`${indent}main-branch: ${JSON.stringify(mainBranch)}`)
+  if (devBranch !== 'dev') lines.push(`${indent}dev-branch: ${JSON.stringify(devBranch)}`)
+  if ((hotfixBranch ?? 'none') !== 'hotfix') {
+    lines.push(`${indent}hotfix-branch: ${JSON.stringify(hotfixBranch ?? 'none')}`)
+  }
+  if (validTypes.join(',') !== DEFAULT_COMMIT_TYPES.join(',')) {
+    lines.push(`${indent}allowed-types: ${JSON.stringify(validTypes.join(','))}`)
+  }
+  if (!cfg.syncFloatingTags) {
+    lines.push(`${indent}sync-floating-tags: "false"`)
+  }
+  if (validChecks.length > 0) {
+    lines.push(`${indent}required-checks: ${JSON.stringify(validChecks.join(','))}`)
+  }
+  if (safeTimeout !== 15000) {
+    lines.push(`${indent}timeout-ms: "${safeTimeout}"`)
+  }
+  return lines.join('\n')
+}
+
+function renderTokenSetupWithBlock(cfg: EggyUserConfiguration, defaultBroker: string, indent = '        '): string {
+  const inputs: string[] = []
+  const rawBroker = cfg.brokerUrl.trim()
+  if (rawBroker) {
+    const validBroker = normalizeBrokerUrl(rawBroker)
+    if (validBroker !== defaultBroker) {
+      inputs.push(`${indent}  broker-url: ${JSON.stringify(validBroker)}`)
+    }
+  }
+  const rawAudience = cfg.audience.trim()
+  if (rawAudience) {
+    if (!SAFE_AUDIENCE_RE.test(rawAudience)) {
+      throw new GitOpsError('Invalid OIDC audience input.')
+    }
+    inputs.push(`${indent}  audience: ${JSON.stringify(rawAudience)}`)
+  }
+  if (!cfg.revokeOnPost) {
+    inputs.push(`${indent}  revoke: "false"`)
+  }
+  const safeTimeout = Math.min(120_000, Math.max(1000, Math.floor(Number(cfg.timeoutMs) || 15_000)))
+  if (safeTimeout !== 15000) {
+    inputs.push(`${indent}  timeout-ms: "${safeTimeout}"`)
+  }
+  return inputs.length > 0 ? `\n${indent}with:\n${inputs.join('\n')}` : ''
+}
+
+export function buildWorkflowFiles(cfg: EggyUserConfiguration): GeneratedConfigFile[] {
+  const files: GeneratedConfigFile[] = []
+  const { mainBranch, devBranch } = normalizeSafeBranches(cfg)
+  const validOwner = validateGitHubOwnerHandle(cfg.owner || 'mnrendra')
+  const projectType = validateProjectType(cfg.projectType ?? 'general')
+  const hasFrontend = projectHasWebFrontend(projectType)
+  const validShadcn = hasFrontend ? validateShadcnConfiguration(cfg.shadcn ?? {}) : null
+  const hasNextJs = Boolean(validShadcn && validShadcn.template === 'next')
+  const hasBackend = projectHasBackend(projectType)
+  const validBackend = hasBackend ? validateBackendConfiguration(cfg.backend ?? {}) : null
+  const presetVerifySteps = [
+    '      - run: node scripts/verify-production-readiness.mjs',
+    ...(projectPublishesGitHubMarketplace(projectType)
+      ? ['      - run: node scripts/verify-marketplace-readiness.mjs']
+      : []),
+    ...(hasFrontend ? ['      - run: node scripts/verify-design-system.mjs'] : []),
+    ...(hasNextJs ? ['      - run: node scripts/verify-nextjs-best-practices.mjs'] : []),
+    ...(hasBackend ? ['      - run: node scripts/verify-backend-architecture.mjs'] : []),
+    ...(validBackend && validBackend.database !== 'none' && validBackend.orm === 'prisma'
+      ? [
+          validBackend.monorepo
+            ? '      - run: pnpm --filter api exec prisma generate'
+            : '      - run: pnpm exec prisma generate'
+        ]
+      : [])
+  ]
+  const extraVerifyBlock = presetVerifySteps.length > 0 ? `${presetVerifySteps.join('\n')}\n` : ''
+  const validTester = validateTesterFeatureConfiguration(cfg.tester)
+  const codecovJobPerms =
+    validTester.provider === 'codecov' && validTester.useOidc
+      ? `    permissions:\n      contents: read\n      id-token: write\n`
+      : ''
+  const codecovUploadStep =
+    validTester.provider === 'codecov'
+      ? `\n      - name: Upload coverage to Codecov (${validTester.plan} plan)\n        if: always()\n        uses: ${PUBLISHED_ACTION_REFS.codecov}\n        with:\n          use_oidc: ${validTester.useOidc ? 'true' : 'false'}\n          fail_ci_if_error: false`
+      : ''
+
+  const ciYml = `name: CI
+
+on:
+  push:
+    branches-ignore: [${JSON.stringify(mainBranch)}]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+${codecovJobPerms}    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+${extraVerifyBlock}      - run: pnpm test${codecovUploadStep}
+
+  dependency-review:
+    if: github.event_name == 'pull_request' && (github.event.repository.private == false || vars.ENABLE_DEPENDENCY_REVIEW == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.dependencyReview}
+`
+  files.push({
+    path: '.github/workflows/ci.yml',
+    category: 'workflow',
+    description: 'Continuous integration check (`test` + `dependency-review`) pinned to 40-char commit SHAs.',
+    content: ciYml
+  })
+
+  const codeqlBranches = [...new Set([mainBranch, devBranch])].map((b) => JSON.stringify(b)).join(', ')
+  const codeqlYml = `name: CodeQL
+
+on:
+  push:
+    branches: [${codeqlBranches}]
+  pull_request:
+    branches: [${codeqlBranches}]
+  schedule:
+    - cron: "30 2 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-\${{ github.workflow }}-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (javascript-typescript)
+    if: github.event.repository.private == false || vars.ENABLE_CODEQL == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.codeqlInit}
+        with:
+          languages: javascript-typescript
+          build-mode: none
+      - uses: ${PUBLISHED_ACTION_REFS.codeqlAnalyze}
+        with:
+          category: "/language:javascript-typescript"
+`
+  files.push({
+    path: '.github/workflows/codeql.yml',
+    category: 'workflow',
+    description: 'Automated CodeQL SAST security scanning pinned to Node 24 40-char commit SHAs.',
+    content: codeqlYml
+  })
+
+  if (cfg.workflowMode === 'app') {
+    const appNpmRegistryJob = projectPublishesNpmPackage(cfg.projectType)
+      ? `
+  publish-npmjs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - id: pack-npm
+        name: Stamp release SemVer, build, and pack npmjs.com tarball
+        env:
+          RELEASE_TAG: \${{ github.event.release.tag_name }}
+        run: |
+          if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; elif [ -f package.json ]; then pnpm install; fi
+          CLEAN_VER="\${RELEASE_TAG#v}"
+          npm version "$CLEAN_VER" --no-git-tag-version --allow-same-version
+          pnpm run build --if-present
+          TARBALL=\$(npm pack --silent | tail -n 1)
+          printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
+      - name: Attest SLSA Sigstore provenance
+        uses: ${PUBLISHED_ACTION_REFS.attest}
+        with:
+          subject-path: \${{ steps.pack-npm.outputs.tarball }}
+      - name: Publish signed & attested package to npmjs.com (Signed Provenance Badge)
+        env:
+          NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}
+          TARBALL_PATH: \${{ steps.pack-npm.outputs.tarball }}
+          IS_PRIVATE_REPO: \${{ github.event.repository.private }}
+        run: |
+          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+            unset NODE_AUTH_TOKEN
+            if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
+              grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
+              mv "\${NPM_CONFIG_USERCONFIG}.tmp" "$NPM_CONFIG_USERCONFIG"
+            fi
+          fi
+          if [ "$IS_PRIVATE_REPO" = "false" ]; then
+            npm publish "$TARBALL_PATH" --provenance --access public
+          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
+            npm publish "$TARBALL_PATH"
+          else
+            echo "::notice::Configure NPM_TOKEN (or npmjs OIDC Trusted Publishing on a public repository) to publish to npmjs.com."
+          fi
+`
+      : ''
+    files.push({
+      path: '.github/workflows/package.yml',
+      category: 'workflow',
+      description: 'Signed & attested GitHub Packages / npmjs.com publishing via Sigstore build provenance.',
+      content: `name: Package
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-\${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-github-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - id: detect
+        name: Check if repository publishes a non-private package
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            let publishOverride = null;
+            if (fs.existsSync(".github/eggy.json")) {
+              try {
+                const cfg = JSON.parse(fs.readFileSync(".github/eggy.json", "utf8"));
+                if (typeof cfg.publishPackage === "boolean") publishOverride = cfg.publishPackage;
+              } catch {}
+            }
+            if (publishOverride === false || !fs.existsSync("package.json")) {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\\n");
+              process.exit(0);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const should = publishOverride === true || (Boolean(pkg.name) && pkg.private !== true);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, \`should_publish=\${should ? "true" : "false"}\\n\`);
+          '
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+        if: steps.detect.outputs.should_publish == 'true'
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        if: steps.detect.outputs.should_publish == 'true'
+        with:
+          node-version: "24"
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@${validOwner}"
+      - id: pack
+        name: Stamp release SemVer, build, and pack artifact
+        if: steps.detect.outputs.should_publish == 'true'
+        env:
+          RELEASE_TAG: \${{ github.event.release.tag_name }}
+        run: |
+          if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; elif [ -f package.json ]; then pnpm install; fi
+          CLEAN_VER="\${RELEASE_TAG#v}"
+          npm version "$CLEAN_VER" --no-git-tag-version --allow-same-version
+          pnpm run build --if-present
+          TARBALL=\$(npm pack --silent | tail -n 1)
+          printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
+      - name: Attest signed build provenance (Sigstore / GitHub Attestations)
+        if: steps.detect.outputs.should_publish == 'true'
+        uses: ${PUBLISHED_ACTION_REFS.attest}
+        with:
+          subject-path: \${{ steps.pack.outputs.tarball }}
+      - name: Publish signed & attested package to GitHub Packages
+        if: steps.detect.outputs.should_publish == 'true'
+        env:
+          NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          TARBALL_PATH: \${{ steps.pack.outputs.tarball }}
+        run: npm publish "$TARBALL_PATH" --provenance
+${appNpmRegistryJob}`
+    })
+    return files
+  }
+
+  const branchInputs = renderActionBranchInputs(cfg)
+  const branchBlock = branchInputs ? `\n${branchInputs}` : ''
+  const parsedAssocSet = parseAuthorAssociations(cfg.branchAuthorAssociations)
+  const assocJson = JSON.stringify(
+    parsedAssocSet.has('*')
+      ? ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE']
+      : [...parsedAssocSet]
+  )
+
+  if (cfg.workflowMode === 'unified-action') {
+    let appAction: string = PUBLISHED_ACTION_REFS.eggyAppPlaceholder
+    if (cfg.unifiedActionRef && cfg.unifiedActionRef.trim()) {
+      const candidateRef = cfg.unifiedActionRef.trim()
+      const refToken = candidateRef.split(/\s+#/)[0]?.trim() ?? ''
+      if (
+        !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/.test(refToken) ||
+        /@0{40}$/.test(refToken)
+      ) {
+        throw new GitOpsError(
+          `Invalid unifiedActionRef '${candidateRef}'. Expected 'owner/repo@<non-zero-40-hex-sha>'.`
+        )
+      }
+      appAction = candidateRef.replace(/[\r\n]+/g, ' ')
+    }
+    const normalizedUnifiedBroker = cfg.brokerUrl.trim()
+      ? normalizeBrokerUrl(cfg.brokerUrl.trim())
+      : 'https://api.eggy.sh'
+    const brokerLine =
+      normalizedUnifiedBroker !== 'https://api.eggy.sh'
+        ? `\n          broker-url: ${JSON.stringify(normalizedUnifiedBroker)}`
+        : ''
+
+    files.push({
+      path: '.github/workflows/issue.yml',
+      category: 'workflow',
+      description: 'Single-step unified Eggy App Action for Issue validation & branch creation.',
+      content: `name: Issue
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+  issues: write
+  id-token: write
+
+concurrency:
+  group: issue-\${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  issue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: ${appAction}
+        with:
+          use-oidc: \${{ contains(fromJSON('${assocJson}'), github.event.issue.author_association) && 'true' || 'false' }}${brokerLine}${branchBlock}
+`
+    })
+
+    files.push({
+      path: '.github/workflows/pr.yml',
+      category: 'workflow',
+      description: 'Single-step unified Eggy App Action for PR governance, `/release`, and issue auto-close.',
+      content: `name: Pull Request
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft]
+  pull_request_target:
+    types: [closed]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-validate-\${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: ${appAction}
+        with:
+          use-oidc: "false"${branchBlock}
+
+  merge-release:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request != null &&
+      github.event.issue.state == 'open' &&
+      (github.event.comment.body == '/production' || startsWith(github.event.comment.body, '/production ') || github.event.comment.body == '/release' || startsWith(github.event.comment.body, '/release ') || github.event.comment.body == '/sync-dev' || startsWith(github.event.comment.body, '/sync-dev ')) &&
+      contains(fromJSON('${assocJson}'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-merge-\${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: ${appAction}
+        with:
+          mode: pr-merge
+          use-oidc: "true"${brokerLine}${branchBlock}
+
+  close-linked-issue:
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-close-\${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      checks: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: ${appAction}
+        with:
+          use-oidc: "false"${branchBlock}
+`
+    })
+
+    const publishesToNpmJs = projectPublishesNpmPackage(projectType)
+    const npmJsPkgJob = publishesToNpmJs
+      ? `
+  publish-npmjs:
+    needs: [release]
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        with:
+          node-version: "24"
+          cache: pnpm
+          registry-url: "https://registry.npmjs.org"
+      - run: pnpm install --frozen-lockfile
+      - name: Stamp release version, build, & pack tarball
+        id: pack
+        env:
+          RELEASE_VERSION: \${{ needs.release.outputs.version }}
+        run: |
+          pnpm pkg set version="$RELEASE_VERSION"
+          pnpm run build --if-present
+          TARBALL="$(npm pack --silent | tail -n 1)"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+      - name: Attest SLSA build provenance (Sigstore)
+        uses: ${PUBLISHED_ACTION_REFS.attest}
+        with:
+          subject-path: \${{ steps.pack.outputs.tarball }}
+      - name: Publish to npmjs.com with Signed Provenance badge
+        env:
+          NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}
+          TARBALL: \${{ steps.pack.outputs.tarball }}
+          IS_PRIVATE_REPO: \${{ github.event.repository.private }}
+        run: |
+          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+            unset NODE_AUTH_TOKEN
+            if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
+              grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
+              mv "\${NPM_CONFIG_USERCONFIG}.tmp" "$NPM_CONFIG_USERCONFIG"
+            fi
+          fi
+          if [ "$IS_PRIVATE_REPO" = "false" ]; then
+            npm publish "$TARBALL" --provenance --access public
+          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
+            npm publish "$TARBALL"
+          else
+            echo "::notice::Configure NPM_TOKEN (or npmjs OIDC Trusted Publishing on a public repository) to publish to npmjs.com."
+          fi
+`
+      : ''
+    const pkgJob = cfg.publishGithubPackages
+      ? `
+  package:
+    needs: [release]
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        with:
+          node-version: "24"
+          cache: pnpm
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@${validOwner}"
+      - run: pnpm install --frozen-lockfile
+      - name: Pack release tarball
+        id: pack
+        env:
+          RELEASE_VERSION: \${{ needs.release.outputs.version }}
+        run: |
+          pnpm pkg set version="$RELEASE_VERSION"
+          pnpm run build --if-present
+          TARBALL="$(pnpm pack --silent | tail -n 1)"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+      - name: Attest package provenance
+        uses: ${PUBLISHED_ACTION_REFS.attest}
+        with:
+          subject-path: \${{ steps.pack.outputs.tarball }}
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          TARBALL: \${{ steps.pack.outputs.tarball }}
+        run: pnpm publish "$TARBALL" --no-git-checks
+      - id: token
+        uses: ${appAction}
+        with:
+          mode: token${brokerLine}
+      - name: Upload attested package to GitHub Release
+        env:
+          GH_TOKEN: \${{ steps.token.outputs.token }}
+          RELEASE_TAG: \${{ needs.release.outputs.tag }}
+          TARBALL: \${{ steps.pack.outputs.tarball }}
+        run: gh release upload "$RELEASE_TAG" "$TARBALL" --clobber
+`
+      : ''
+
+    files.push({
+      path: '.github/workflows/release.yml',
+      category: 'workflow',
+      description: 'Single-step unified Eggy App Action for Verified tags, GitHub Releases, & Packages.',
+      content: `name: Release
+
+on:
+  push:
+    branches: [${JSON.stringify(mainBranch)}]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-\${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+${extraVerifyBlock}      - run: pnpm test
+
+  release:
+    needs: [verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      version: \${{ steps.gitops.outputs.version }}
+      tag: \${{ steps.gitops.outputs.tag }}
+    steps:
+      - id: gitops
+        uses: ${appAction}
+        with:
+          use-oidc: "true"${brokerLine}${branchBlock}
+${npmJsPkgJob}${pkgJob}`
+    })
+
+    return files
+  }
+
+  // `split-actions` mode (`mnrendra/eggy-token-setup` + `mnrendra/eggy-gitops`)
+  // Always emit explicit `broker-url` because `mnrendra/eggy-token-setup@v0.1.0` predates `https://api.eggy.sh`.
+  const effectiveSplitCfg: EggyUserConfiguration = {
+    ...cfg,
+    brokerUrl: cfg.brokerUrl.trim() || 'https://api.eggy.sh'
+  }
+  const tokenWith = renderTokenSetupWithBlock(effectiveSplitCfg, '')
+  const validateStep = branchInputs
+    ? `      - uses: ${PUBLISHED_ACTION_REFS.gitops}\n        with:\n${branchInputs}`
+    : `      - uses: ${PUBLISHED_ACTION_REFS.gitops}`
+
+  files.push({
+    path: '.github/workflows/issue.yml',
+    category: 'workflow',
+    description: 'Issue validation & linked branch provisioning with published Marketplace Actions.',
+    content: `name: Issue
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: read
+  issues: write
+  id-token: write
+
+concurrency:
+  group: issue-\${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  issue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - id: token
+        if: contains(fromJSON('${assocJson}'), github.event.issue.author_association)
+        uses: ${PUBLISHED_ACTION_REFS.tokenSetup}${tokenWith}
+      - uses: ${PUBLISHED_ACTION_REFS.gitops}
+        with:
+          github-token: \${{ steps.token.outputs.token || github.token }}${branchBlock}
+`
+  })
+
+  files.push({
+    path: '.github/workflows/pr.yml',
+    category: 'workflow',
+    description: 'Pull Request validation, `/release` merge, and issue auto-close workflows.',
+    content: `name: Pull Request
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft]
+  pull_request_target:
+    types: [closed]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-validate-\${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+${validateStep}
+
+  merge-release:
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request != null &&
+      github.event.issue.state == 'open' &&
+      (github.event.comment.body == '/production' || startsWith(github.event.comment.body, '/production ') || github.event.comment.body == '/release' || startsWith(github.event.comment.body, '/release ') || github.event.comment.body == '/sync-dev' || startsWith(github.event.comment.body, '/sync-dev ')) &&
+      contains(fromJSON('${assocJson}'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-merge-\${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - id: token
+        uses: ${PUBLISHED_ACTION_REFS.tokenSetup}${tokenWith}
+      - uses: ${PUBLISHED_ACTION_REFS.gitops}
+        with:
+          mode: pr-merge
+          github-token: \${{ steps.token.outputs.token }}${branchBlock}
+
+  close-linked-issue:
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: pr-close-\${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      issues: write
+      pull-requests: read
+    steps:
+${validateStep}
+`
+  })
+
+  const publishesToNpmJsSplit = projectPublishesNpmPackage(projectType)
+  const splitNpmJsJob = publishesToNpmJsSplit
+    ? `
+  publish-npmjs:
+    needs: [release]
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        with:
+          node-version: "24"
+          cache: pnpm
+          registry-url: "https://registry.npmjs.org"
+      - run: pnpm install --frozen-lockfile
+      - name: Stamp release version, build, & pack tarball
+        id: pack
+        env:
+          RELEASE_VERSION: \${{ needs.release.outputs.version }}
+        run: |
+          pnpm pkg set version="$RELEASE_VERSION"
+          pnpm run build --if-present
+          TARBALL="$(npm pack --silent | tail -n 1)"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+      - name: Attest SLSA build provenance (Sigstore)
+        uses: ${PUBLISHED_ACTION_REFS.attest}
+        with:
+          subject-path: \${{ steps.pack.outputs.tarball }}
+      - name: Publish to npmjs.com with Signed Provenance badge
+        env:
+          NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}
+          TARBALL: \${{ steps.pack.outputs.tarball }}
+          IS_PRIVATE_REPO: \${{ github.event.repository.private }}
+        run: |
+          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+            unset NODE_AUTH_TOKEN
+            if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
+              grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
+              mv "\${NPM_CONFIG_USERCONFIG}.tmp" "$NPM_CONFIG_USERCONFIG"
+            fi
+          fi
+          if [ "$IS_PRIVATE_REPO" = "false" ]; then
+            npm publish "$TARBALL" --provenance --access public
+          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
+            npm publish "$TARBALL"
+          else
+            echo "::notice::Configure NPM_TOKEN (or npmjs OIDC Trusted Publishing on a public repository) to publish to npmjs.com."
+          fi
+`
+    : ''
+  const splitPkgJob = cfg.publishGithubPackages
+    ? `
+  package:
+    needs: [release]
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        with:
+          node-version: "24"
+          cache: pnpm
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@${validOwner}"
+      - run: pnpm install --frozen-lockfile
+      - name: Pack release tarball
+        id: pack
+        env:
+          RELEASE_VERSION: \${{ needs.release.outputs.version }}
+        run: |
+          pnpm pkg set version="$RELEASE_VERSION"
+          pnpm run build --if-present
+          TARBALL="$(pnpm pack --silent | tail -n 1)"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+      - name: Attest package provenance
+        uses: ${PUBLISHED_ACTION_REFS.attest}
+        with:
+          subject-path: \${{ steps.pack.outputs.tarball }}
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          TARBALL: \${{ steps.pack.outputs.tarball }}
+        run: pnpm publish "$TARBALL" --no-git-checks
+      - id: token
+        uses: ${PUBLISHED_ACTION_REFS.tokenSetup}${tokenWith}
+      - name: Upload attested package to GitHub Release
+        env:
+          GH_TOKEN: \${{ steps.token.outputs.token }}
+          RELEASE_TAG: \${{ needs.release.outputs.tag }}
+          TARBALL: \${{ steps.pack.outputs.tarball }}
+        run: gh release upload "$RELEASE_TAG" "$TARBALL" --clobber
+`
+    : ''
+
+  files.push({
+    path: '.github/workflows/release.yml',
+    category: 'workflow',
+    description: 'Verified SemVer tag, GitHub Release, and attested GitHub Packages publishing.',
+    content: `name: Release
+
+on:
+  push:
+    branches: [${JSON.stringify(mainBranch)}]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-\${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: ${PUBLISHED_ACTION_REFS.checkout}
+        with:
+          persist-credentials: false
+      - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+      - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+${extraVerifyBlock}      - run: pnpm test
+
+  release:
+    needs: [verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      version: \${{ steps.gitops.outputs.version }}
+      tag: \${{ steps.gitops.outputs.tag }}
+    steps:
+      - id: token
+        uses: ${PUBLISHED_ACTION_REFS.tokenSetup}${tokenWith}
+      - id: gitops
+        uses: ${PUBLISHED_ACTION_REFS.gitops}
+        with:
+          github-token: \${{ steps.token.outputs.token }}${branchBlock}
+${splitNpmJsJob}${splitPkgJob}`
+  })
+
+  return files
+}
+
+export function buildPreCommitHookContent(protectedBranches: string[]): string {
+  const validatedBranches = protectedBranches
+    .map((b) => String(b ?? '').trim())
+    .filter((b) => Boolean(b) && b.toLowerCase() !== 'none')
+    .map((b) => extractVersionedBranchStem(b, 'protected branch'))
+    .filter((b): b is string => Boolean(b))
+  const uniqueProtected = [...new Set(validatedBranches)].join(' ')
+  return `#!/bin/sh
+# Eggy pre-commit guard (blocks direct commits on protected branches, staged secrets, and Trojan Source characters).
+set -eu
+
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+for protected in ${uniqueProtected}; do
+  case "$branch" in
+    "$protected"|"$protected"/v*)
+      echo "eggy: direct commits to '$branch' are blocked. Work on a micro branch (<type>/<slug>) and open a Pull Request." >&2
+      exit 1
+      ;;
+  esac
+done
+case "$branch" in
+  release/*)
+    echo "eggy: direct commits to '$branch' are blocked. Run 'eggy task fix \"<title>\" --release' to create a 'fix/...' branch targeting '$branch'." >&2
+    exit 1
+    ;;
+esac
+
+added_lines=$(git diff --cached --no-color -U0 --diff-filter=ACMR | grep -E '^\\+' | grep -Ev '^\\+\\+\\+' || true)
+
+secret_pattern='(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|"private_key"[[:space:]]*:[[:space:]]*"-----BEGIN|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{20,}|_authToken[[:space:]]*=[[:space:]]*[^[:space:]]+)'
+if [ -n "$added_lines" ] && printf '%s\\n' "$added_lines" | grep -Eq "$secret_pattern"; then
+  echo "eggy: potential secret or credential detected in staged changes. Remove it before committing." >&2
+  exit 1
+fi
+
+if [ -n "$added_lines" ] && command -v node >/dev/null 2>&1; then
+  if ! printf '%s\\n' "$added_lines" | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{if(/[\\u202A-\\u202E\\u2066-\\u2069]/.test(d))process.exit(1)})'; then
+    echo "eggy: bidirectional Unicode control characters (Trojan Source CVE-2021-42574) detected in staged changes." >&2
+    exit 1
+  fi
+fi
+
+sensitive_files=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)(\\.env(\\..+)?|[^/]*\\.(pem|key|p8|p12|pfx)|id_(rsa|ed25519|ecdsa))$' | grep -Ev '\\.env\\.example$' || true)
+if [ -n "$sensitive_files" ]; then
+  echo "eggy: refusing to commit sensitive files:" >&2
+  echo "$sensitive_files" >&2
+  exit 1
+fi
+
+if [ -f "scripts/verify-design-system.mjs" ] && command -v node >/dev/null 2>&1; then
+  node scripts/verify-design-system.mjs
+fi
+
+if [ -f "scripts/verify-nextjs-best-practices.mjs" ] && command -v node >/dev/null 2>&1; then
+  node scripts/verify-nextjs-best-practices.mjs
+fi
+
+if [ -f "scripts/verify-backend-architecture.mjs" ] && command -v node >/dev/null 2>&1; then
+  node scripts/verify-backend-architecture.mjs
+fi
+
+if [ -f "scripts/verify-production-readiness.mjs" ] && command -v node >/dev/null 2>&1; then
+  node scripts/verify-production-readiness.mjs
+fi
+
+exit 0
+`
+}
+
+function normalizeLockedLocalMergeBranches(
+  devBranch = 'dev',
+  extraBranches: Array<string | null | undefined> = ['hotfix']
+): string[] {
+  const safeDev = validateBranchName(devBranch, 'dev branch')
+  const extras = extraBranches
+    .map((b) => String(b ?? '').trim())
+    .filter((b) => Boolean(b) && b.toLowerCase() !== 'none')
+    .map((b) => extractVersionedBranchStem(b, 'locked branch'))
+    .filter((b): b is string => Boolean(b))
+  return [...new Set([safeDev, ...extras])]
+}
+
+export function buildPreMergeCommitHookContent(
+  devBranch = 'dev',
+  extraBranches: Array<string | null | undefined> = ['hotfix']
+): string {
+  const lockedList = normalizeLockedLocalMergeBranches(devBranch, extraBranches).join(' ')
+  return `#!/bin/sh
+# Eggy pre-merge-commit guard (locks local '${lockedList}' branch(es) against merges from anywhere).
+set -eu
+
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+for locked in ${lockedList}; do
+  case "$branch" in
+    "$locked"|"$locked"/v*)
+      git reset --merge >/dev/null 2>&1 || true
+      echo "eggy: local merges into '$branch' are locked and rejected. Push your work branch and merge via remote Pull Request ('eggy push')." >&2
+      exit 1
+      ;;
+  esac
+done
+
+exit 0
+`
+}
+
+export function buildReferenceTransactionHookContent(
+  devBranch = 'dev',
+  extraBranches: Array<string | null | undefined> = ['hotfix']
+): string {
+  const lockedList = normalizeLockedLocalMergeBranches(devBranch, extraBranches).join(' ')
+  return `#!/bin/sh
+# Eggy reference-transaction guard (locks local '${lockedList}' branch(es) against fast-forward, non-fast-forward, and --no-verify merges from anywhere; allows only atomic/fast-forward sync from 'origin/<branch>').
+set -eu
+
+if [ "\${1:-}" != "prepared" ]; then
+  exit 0
+fi
+
+tx_lines=$(cat)
+if [ -z "$tx_lines" ]; then
+  exit 0
+fi
+
+resolve_expected_origin_sha() {
+  target_branch="$1"
+  in_tx_sha=$(printf '%s\\n' "$tx_lines" | awk -v r="refs/remotes/origin/$target_branch" '$3 == r { val = $2 } END { if (val != "") print val }')
+  if [ -n "$in_tx_sha" ]; then
+    case "$in_tx_sha" in
+      *[!0]*) printf '%s\\n' "$in_tx_sha"; return 0 ;;
+    esac
+  fi
+  git rev-parse --verify --quiet "refs/remotes/origin/$target_branch" 2>/dev/null || echo ""
+}
+
+while read -r old_val new_val ref_name; do
+  [ -z "$ref_name" ] && continue
+  for locked in ${lockedList}; do
+    case "$ref_name" in
+      "refs/heads/$locked"|"refs/heads/$locked"/v*)
+        locked_short="\${ref_name#refs/heads/}"
+        case "$old_val" in
+          ""|*[!0]*) ;;
+          *) continue ;;
+        esac
+        case "$new_val" in
+          ""|*[!0]*) ;;
+          *) continue ;;
+        esac
+        if [ "$old_val" = "$new_val" ]; then
+          continue
+        fi
+        origin_sha=$(resolve_expected_origin_sha "$locked_short")
+        if [ -z "$origin_sha" ] || [ "$new_val" != "$origin_sha" ]; then
+          echo "eggy: local branch '$locked_short' is locked — rejecting local merge/update (only fast-forward sync from 'origin/$locked_short' is permitted; merge exclusively via remote Pull Request / 'eggy push')." >&2
+          exit 1
+        fi
+        ;;
+    esac
+  done
+done <<EOF
+$tx_lines
+EOF
+
+exit 0
+`
+}

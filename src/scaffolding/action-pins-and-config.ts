@@ -1,0 +1,777 @@
+import {
+  createDefaultBackendConfiguration,
+  validateBackendConfiguration,
+  type BackendConfiguration,
+} from '../backend-preset.ts'
+import { getCoolifyCloudProviderPreset } from '../cloud-providers.ts'
+import {
+  EGGY_LICENSE_IDS,
+  EGGY_WORKFLOW_MODES,
+  type CoolifyCloudProvider,
+  type EggyLicenseId,
+  type EggyProjectType,
+  type EggyWorkflowMode,
+  type GovernanceAccountMode,
+} from '../enums/index.ts'
+import {
+  createDefaultAuthFeatureConfiguration,
+  createDefaultEmailFeatureConfiguration,
+  createDefaultMergerFeatureConfiguration,
+  createDefaultMonitoringFeatureConfiguration,
+  createDefaultReviewerFeatureConfiguration,
+  createDefaultStackFeatureConfiguration,
+  createDefaultTesterFeatureConfiguration,
+  resolveReviewerGitHubAppSlug,
+  validateAuthFeatureConfiguration,
+  validateEmailFeatureConfiguration,
+  validateMergerFeatureConfiguration,
+  validateMonitoringFeatureConfiguration,
+  validateReviewerFeatureConfiguration,
+  validateStackFeatureConfiguration,
+  validateTesterFeatureConfiguration,
+  type AuthFeatureConfiguration,
+  type EmailFeatureConfiguration,
+  type MergerFeatureConfiguration,
+  type MonitoringFeatureConfiguration,
+  type ReviewerFeatureConfiguration,
+  type TesterFeatureConfiguration,
+  type WorldClassStackConfiguration,
+} from '../features-preset.ts'
+import {
+  DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
+  DEFAULT_COMMIT_TYPES,
+  DEFAULT_DEV_ALLOWED_BOTS,
+  DEFAULT_HOTFIX_BRANCH_PATTERN,
+  DEFAULT_RELEASE_BRANCH_PATTERN,
+  formatOptionalHotfixBranchPattern,
+  formatVersionedBranchPattern,
+  GitOpsError,
+  validateBranchName,
+} from '../gitops.ts'
+import { normalizeBrokerUrl } from '../oidc-client.ts'
+import type { DynamicPolicyRule } from '../policy.ts'
+import {
+  createDefaultShadcnConfiguration,
+  projectHasBackend,
+  projectHasWebFrontend,
+  validateProjectType,
+  validateShadcnConfiguration,
+  type ShadcnUiConfiguration,
+} from '../shadcn-preset.ts'
+
+export { EGGY_LICENSE_IDS, EGGY_WORKFLOW_MODES, type EggyLicenseId, type EggyWorkflowMode }
+
+export const LEGACY_BROKER_ALLOWED_PERMISSIONS = [
+  'contents',
+  'pull_requests',
+  'issues',
+  'actions',
+  'metadata'
+] as const
+
+const GITHUB_OWNER_HANDLE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?$/
+const REPO_SLUG_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_])?$/
+const APP_SLUG_RE = /^[A-Za-z0-9_-]{1,64}$/
+const REQUIRED_CHECK_NAME_RE = /^[A-Za-z0-9_./ -]{1,100}$/
+const SAFE_AUDIENCE_RE = /^[\x21-\x7e]{1,512}$/
+
+export function validateGitHubOwnerHandle(raw: string, label = 'owner'): string {
+  const clean = String(raw ?? '')
+    .trim()
+    .replace(/^@+/, '')
+  if (!GITHUB_OWNER_HANDLE_RE.test(clean)) {
+    throw new GitOpsError(
+      `Invalid GitHub ${label} '${raw}'. Use 1-39 alphanumeric, '-', or '_' characters.`
+    )
+  }
+  return clean
+}
+
+export function validateRepositorySlugName(raw: string): string {
+  const clean = String(raw ?? '').trim()
+  if (
+    !clean ||
+    clean.length > 100 ||
+    clean.includes('..') ||
+    /\.git$/i.test(clean) ||
+    /\.lock$/i.test(clean) ||
+    !REPO_SLUG_NAME_RE.test(clean)
+  ) {
+    throw new GitOpsError(`Invalid repository name '${raw}'.`)
+  }
+  return clean
+}
+
+export function validateAppSlugInput(raw: string, label = 'GitHub App slug'): string {
+  const clean = String(raw ?? '')
+    .trim()
+    .replace(/\[bot\]$/i, '')
+  if (!clean) return ''
+  if (clean.toLowerCase() === 'none') return 'none'
+  if (!APP_SLUG_RE.test(clean)) {
+    throw new GitOpsError(`Invalid ${label} '${raw}'.`)
+  }
+  return clean
+}
+
+export function validateRequiredCheckName(raw: string): string {
+  const clean = String(raw ?? '').trim()
+  if (!REQUIRED_CHECK_NAME_RE.test(clean)) {
+    throw new GitOpsError(
+      `Invalid required CI check name '${raw}'. Use 1-100 alphanumeric, space, '.', '_', '/', or '-' characters.`
+    )
+  }
+  return clean
+}
+
+export function isLegacyStandaloneTokenBroker(brokerUrl: string): boolean {
+  try {
+    const origin = normalizeBrokerUrl(brokerUrl)
+    const host = new URL(origin).hostname.toLowerCase()
+    return host === 'eggy-token-broker.vercel.app' || host.startsWith('eggy-token-broker.')
+  } catch {
+    return false
+  }
+}
+
+export const PUBLISHED_ACTION_REFS = {
+  checkout: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+  setupNode: 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+  pnpmSetup: 'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1',
+  attest: 'actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2',
+  attestProvenance:
+    'actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3',
+  setupQemu:
+    'docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0',
+  setupBuildx:
+    'docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.10.0',
+  dockerLogin:
+    'docker/login-action@74a5d142397b4f367a8196184e8cd7ed1772baa1 # v3.4.0',
+  dockerBuildPush:
+    'docker/build-push-action@14487ce63c7a62a4a324b0bfb37086795e31c6c1 # v6.16.0',
+  cosignInstaller:
+    'sigstore/cosign-installer@3454372f43399081ed03b604cbefbe029fe80a16 # v3.8.1',
+  tailscale:
+    'tailscale/github-action@39453e845c2eb9bdd8fb9bf2fb2ad6b8be93640a # v3.2.0',
+  codecov: 'codecov/codecov-action@671740ac38dd9b0130fbe1cec585b89eea48d3de # v5.5.2',
+  dependencyReview:
+    'actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0',
+  codeqlInit: 'github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+  codeqlAnalyze:
+    'github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+  tokenSetup: 'mnrendra/eggy-token-setup@6398dd3fea1f931eb2cfbdfa073aa44992135f49 # v0.1.0',
+  gitops: 'mnrendra/eggy-gitops@2ab9954e11e7c3f341d5043d3dcd012f1b813652 # v0.1.1',
+  eggyAppPlaceholder: 'eggysh/gitops@0000000000000000000000000000000000000000 # v0.1.0'
+} as const
+
+export function buildProductionReadinessMarkdown(options: {
+  repoName: string
+  mainBranch: string
+  devBranch: string
+}): string {
+  return `# GitHub & Production Readiness Specification (Non-Negotiable)
+
+This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, Observability, and Production Readiness specification** for **${options.repoName}**. Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass \`node scripts/verify-production-readiness.mjs\`.
+
+---
+
+## 1. GitHub Repository & Actions Best Practices
+
+1. **40-Char Commit SHA Pinning (\`uses: owner/repo@<40-hex-sha> # vX.Y.Z\`):**
+   - Every external GitHub Action in \`.github/workflows/*.yml\` **MUST** be pinned to an immutable 40-character hexadecimal commit SHA (never mutable \`@v4\`, \`@latest\`, or \`@main\` refs).
+2. **Least-Privilege \`GITHUB_TOKEN\`, Timeouts, & Zero Persisted Credentials:**
+   - Declare minimal explicit \`permissions:\` (\`contents: read\` by default), explicit \`timeout-minutes:\` on every job, \`concurrency:\` groups, and \`persist-credentials: false\` on every \`actions/checkout\` step.
+3. **Zero Workflow Script Injection:**
+   - Never interpolate untrusted GitHub event expressions (\`github.event.issue.title\`, \`github.event.issue.body\`, \`github.event.pull_request.title\`, \`github.event.pull_request.body\`, \`github.event.comment.body\`, \`github.head_ref\`) directly inside \`run:\` shell scripts. Pass values exclusively through \`env:\` variables or verified Node 24 actions.
+4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
+   - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates targeting \`${options.devBranch}\` active.
+5. **Repository Governance & Signed GitOps Discipline:**
+   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, and run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`).
+
+---
+
+## 2. Production Security, Reliability, & Observability Invariants
+
+1. **Zero Secret Leakage, Fail-Closed CSRF, & OAuth Account-Linking Safety:**
+   - Never commit \`.env*\` (except \`.env.example\` with non-secret placeholders), private keys (\`*.pem\`, \`*.key\`), or credentials.
+   - Validate environment configuration at startup, enforce strong signing secrets (>= 32 chars in production), pin canonical origins (\`APP_URL\` / \`AUTH_BASE_URL\`) against Host-header poisoning, require a valid matching \`Origin\` or \`Referer\` header on state-changing cookie mutations, clear unverified pre-registered password credentials + sessions on initial verified OAuth linking, require current-password confirmation on email changes, and read bounded request streams before JSON/HMAC verification.
+2. **Trusted-Proxy Rate Limiting & Two-Phase Anti-Replay Idempotency:**
+   - Extract rate-limit client IPs from trusted reverse-proxy hops (\`x-vercel-forwarded-for\` or rightmost \`TRUSTED_PROXY_HOPS\` of \`x-forwarded-for\`), enforce sliding-window rate limits (\`429 Too Many Requests\` + \`Retry-After\`), and deduplicate webhook/token replay IDs (\`X-GitHub-Delivery\`, \`svix-id\`, \`jti\`) while rolling back webhook delivery locks on transient \`>= 500\` errors.
+3. **Defense-in-Depth HTTP Security Headers & Request Correlation:**
+   - Emit \`Strict-Transport-Security\`, \`Content-Security-Policy\`, \`X-Content-Type-Options: nosniff\`, \`X-Frame-Options: DENY\`, \`Cross-Origin-Opener-Policy: same-origin\`, \`Permissions-Policy\`, and \`Cache-Control: no-store\` on dynamic/API responses.
+   - Propagate and echo \`X-Request-Id\` across frontend, backend, and sanitized error responses without leaking internal stack traces.
+4. **Health Probes, Timeouts, & Serverless Resilience:**
+   - Apply explicit \`AbortSignal.timeout(...)\` and \`redirect: "error"\` on outbound \`fetch\` calls, \`await\` audit/sync persistence before returning serverless responses, verify live database/capability readiness on health endpoints, and evict rejected cold-start promises so serverless containers recover automatically.
+`
+}
+
+export function buildVerifyProductionReadinessScript(): string {
+  return `import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const errors = [];
+
+function fail(msg) {
+  errors.push(msg);
+}
+
+for (const reqFile of [
+  "eggy/README.md",
+  "eggy/AI_AUTOPILOT.md",
+  "eggy/PRODUCTION_READINESS.md",
+  "eggy/THIRD_PARTY_STACK.md",
+  "eggy/scaffolding/integrations-blueprint.ts",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "GEMINI.md",
+  ".github/CODEOWNERS",
+  ".github/dependabot.yml",
+  ".github/copilot-instructions.md",
+  ".githooks/pre-commit",
+  ".githooks/pre-merge-commit",
+  ".githooks/reference-transaction",
+]) {
+  if (!existsSync(join(ROOT_DIR, reqFile))) {
+    fail(\`Missing required GitHub/production governance file: \${reqFile}\`);
+  }
+}
+
+for (const [docPath, marker] of [
+  ["AGENTS.md", "eggy/PRODUCTION_READINESS.md"],
+  ["AGENTS.md", "eggy/AI_AUTOPILOT.md"],
+  ["CLAUDE.md", "@eggy/PRODUCTION_READINESS.md"],
+  ["CLAUDE.md", "@eggy/AI_AUTOPILOT.md"],
+  ["GEMINI.md", "@eggy/PRODUCTION_READINESS.md"],
+  ["GEMINI.md", "@eggy/AI_AUTOPILOT.md"],
+  [".github/copilot-instructions.md", "eggy/PRODUCTION_READINESS.md"],
+]) {
+  const full = join(ROOT_DIR, docPath);
+  if (existsSync(full)) {
+    const txt = readFileSync(full, "utf8");
+    if (!txt.includes(marker)) {
+      fail(\`\${docPath}: must reference '\${marker}'.\`);
+    }
+  }
+}
+
+const codeownersFull = join(ROOT_DIR, ".github/CODEOWNERS");
+if (existsSync(codeownersFull)) {
+  const co = readFileSync(codeownersFull, "utf8");
+  for (const protectedEntry of [
+    "/.github/",
+    "/.githooks/",
+    "/eggy/",
+    "/SECURITY.md",
+    "/scripts/verify-production-readiness.mjs",
+  ]) {
+    if (!co.includes(protectedEntry)) {
+      fail(\`.github/CODEOWNERS: must protect '\${protectedEntry}'.\`);
+    }
+  }
+}
+
+for (const lockName of ["package-lock.json", "yarn.lock"]) {
+  if (existsSync(join(ROOT_DIR, lockName))) {
+    fail(\`\${lockName}: forbidden lockfile; use pnpm exclusively.\`);
+  }
+}
+
+const envExampleFull = join(ROOT_DIR, ".env.example");
+if (existsSync(envExampleFull)) {
+  const envEx = readFileSync(envExampleFull, "utf8");
+  if (
+    /(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|sk_live_[A-Za-z0-9]{20,})/.test(
+      envEx
+    )
+  ) {
+    fail(".env.example: contains a real-looking credential or private key; use safe placeholders only.");
+  }
+}
+
+const workflowsDir = join(ROOT_DIR, ".github/workflows");
+if (!existsSync(join(workflowsDir, "ci.yml"))) {
+  fail("Missing required .github/workflows/ci.yml.");
+}
+if (!existsSync(join(workflowsDir, "codeql.yml"))) {
+  fail("Missing required .github/workflows/codeql.yml for automated SAST scanning.");
+}
+
+if (existsSync(workflowsDir)) {
+  const workflowFiles = readdirSync(workflowsDir).filter(
+    (name) => name.endsWith(".yml") || name.endsWith(".yaml")
+  );
+
+  const usesLineRe = /^\\s*(?:-\\s*)?uses:\\s*([^\\s#]+)/gm;
+  const pinnedShaRe = /^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/;
+  const unsafeExprInRunRe =
+    /run:\\s*(?:\\|[\\s\\S]*?(?=\\n\\s*-\\s|\\n\\S|$)|[^\\n]*)\\$\\{\\{\\s*github\\.(?:head_ref|event\\.(?:issue|pull_request|comment|discussion|commits|head_commit)\\b[^}]*)\\}\\}/m;
+
+  for (const wfName of workflowFiles) {
+    const relWf = \`.github/workflows/\${wfName}\`;
+    const wfTxt = readFileSync(join(workflowsDir, wfName), "utf8");
+
+    if (!/^permissions:/m.test(wfTxt)) {
+      fail(\`\${relWf}: must declare top-level 'permissions:' for least-privilege GITHUB_TOKEN.\`);
+    }
+    if (!/\\btimeout-minutes:\\s*\\d+/m.test(wfTxt)) {
+      fail(\`\${relWf}: jobs must set explicit 'timeout-minutes:'.\`);
+    }
+
+    let match;
+    while ((match = usesLineRe.exec(wfTxt)) !== null) {
+      const actionRef = match[1].replace(/^["']|["']$/g, "");
+      if (actionRef.startsWith("./")) continue;
+      if (
+        !pinnedShaRe.test(actionRef) ||
+        (/@0{40}$/.test(actionRef) &&
+          !actionRef.startsWith("eggysh/gitops@") &&
+          !actionRef.startsWith("eggysh/gh-action@") &&
+          !actionRef.startsWith("mnrendra/eggy-app@"))
+      ) {
+        fail(
+          \`\${relWf}: unpinned or placeholder GitHub Action '\${actionRef}'; pin every external action to a valid 40-char commit SHA.\`
+        );
+      }
+    }
+
+    const checkoutCount = (wfTxt.match(/uses:\\s*actions\\/checkout@/g) || []).length;
+    const persistFalseCount = (wfTxt.match(/persist-credentials:\\s*false\\b/g) || []).length;
+    if (checkoutCount > 0 && persistFalseCount < checkoutCount) {
+      fail(\`\${relWf}: every 'actions/checkout' step must set 'persist-credentials: false'.\`);
+    }
+
+    if (unsafeExprInRunRe.test(wfTxt)) {
+      fail(
+        \`\${relWf}: untrusted GitHub event expression interpolated directly inside 'run:'; pass via 'env:' instead.\`
+      );
+    }
+  }
+}
+
+if (errors.length > 0) {
+  console.error("GitHub & Production Readiness verification failed:");
+  for (const err of errors) {
+    console.error(\`  - \${err}\`);
+  }
+  process.exit(1);
+}
+
+console.log("GitHub & Production Readiness best practices verified cleanly.");
+`
+}
+
+export interface CoolifyHostingConfiguration {
+  cloudProvider: CoolifyCloudProvider
+  region: string
+  instanceType: string
+  userDomain?: string
+  appDomain: string
+  coolifyDomain: string
+  networkSecurity: 'tailscale' | 'ufw-only'
+  ingress: 'traefik' | 'cloudflare-tunnel'
+  provisionVm: boolean
+}
+
+export function isPlaceholderDomainInput(raw: string | undefined | null): boolean {
+  const clean = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+  if (!clean) return false
+  return (
+    clean === 'example.com' ||
+    clean.endsWith('.example.com') ||
+    clean === 'example.org' ||
+    clean.endsWith('.example.org') ||
+    clean === 'example.net' ||
+    clean.endsWith('.example.net') ||
+    clean === 'example.edu' ||
+    clean.endsWith('.example.edu')
+  )
+}
+
+export function buildSslipDomainFromIp(rawIp: string | undefined | null): string | null {
+  const clean = String(rawIp ?? '')
+    .trim()
+    .replace(/^\[|\]$/g, '')
+  if (!clean) return null
+  const ipv4Re =
+    /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
+  if (ipv4Re.test(clean)) {
+    const [a = 0, b = 0] = clean.split('.').map((n) => Number(n))
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return null
+    if (a === 169 && b === 254) return null
+    if (a === 172 && b >= 16 && b <= 31) return null
+    if (a === 192 && b === 168) return null
+    if (a === 100 && b >= 64 && b <= 127) return null
+    return `${clean.replace(/\./g, '-')}.sslip.io`
+  }
+  if (clean.includes(':') && /^[0-9a-fA-F:]{2,39}$/.test(clean)) {
+    const lower = clean.toLowerCase()
+    if (lower === '::' || lower === '::1') return null
+    if (/^fe[89ab][0-9a-f]?:/i.test(lower) || /^f[cd][0-9a-f]{0,2}:/i.test(lower)) return null
+    let v6 = lower
+    if (v6.startsWith(':')) v6 = `0${v6}`
+    if (v6.endsWith(':')) v6 = `${v6}0`
+    return `${v6.replace(/:/g, '-')}.sslip.io`
+  }
+  return null
+}
+
+export function normalizeUserRootDomainInput(raw: string | undefined | null): string {
+  const trimmed = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/\/+$/, '')
+  if (
+    !trimmed ||
+    trimmed.startsWith('-') ||
+    !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(trimmed) ||
+    isPlaceholderDomainInput(trimmed)
+  ) {
+    return ''
+  }
+  for (const prefix of ['coolify.', 'www.']) {
+    if (trimmed.startsWith(prefix) && trimmed.slice(prefix.length).includes('.')) {
+      const stripped = trimmed.slice(prefix.length)
+      return isPlaceholderDomainInput(stripped) ? '' : stripped
+    }
+  }
+  return trimmed
+}
+
+export function createDefaultCoolifyHostingConfiguration(
+  repoName = 'my-awesome-repo'
+): CoolifyHostingConfiguration {
+  const preset = getCoolifyCloudProviderPreset('google-cloud')
+  return {
+    cloudProvider: 'google-cloud',
+    region: preset.defaultRegion,
+    instanceType: preset.defaultInstanceType,
+    userDomain: '',
+    appDomain: `${repoName}.example.com`,
+    coolifyDomain: 'coolify.example.com',
+    networkSecurity: 'tailscale',
+    ingress: 'traefik',
+    provisionVm: true
+  }
+}
+
+export interface VercelHostingConfiguration {
+  projectName: string
+  teamSlug: string
+  userDomain: string
+  appDomain: string
+  databaseProvider: 'supabase' | 'neon' | 'mongodb-atlas' | 'none'
+  nestjsDevtools: boolean
+  nestjsObserve: boolean
+  nestjsMau: boolean
+  dedupeBuilds?: boolean
+}
+
+export function createDefaultVercelHostingConfiguration(
+  repoName = 'my-awesome-repo'
+): VercelHostingConfiguration {
+  const cleanName =
+    String(repoName ?? 'my-awesome-repo')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'my-awesome-repo'
+  return {
+    projectName: cleanName,
+    teamSlug: '',
+    userDomain: '',
+    appDomain: '',
+    databaseProvider: 'supabase',
+    nestjsDevtools: true,
+    nestjsObserve: true,
+    nestjsMau: false,
+    dedupeBuilds: false
+  }
+}
+
+export interface EggyUserConfiguration {
+  // Repository & CLI Metadata
+  owner: string
+  repoName: string
+  description: string
+  visibility: 'public' | 'private'
+  accountType: GovernanceAccountMode
+  botReviewer: string
+  license: EggyLicenseId
+  hashAlgorithm: 'sha-1' | 'sha-256'
+  eggyAppSlug: string
+  projectType: EggyProjectType
+  defaultTheme?: 'dark' | 'light'
+  shadcn: ShadcnUiConfiguration
+  backend: BackendConfiguration
+  auth?: AuthFeatureConfiguration
+  email?: EmailFeatureConfiguration
+  monitoring?: MonitoringFeatureConfiguration
+  stack?: WorldClassStackConfiguration
+  reviewer?: ReviewerFeatureConfiguration
+  tester?: TesterFeatureConfiguration
+  merger?: MergerFeatureConfiguration
+  coolify?: CoolifyHostingConfiguration
+  vercel?: VercelHostingConfiguration
+
+  // Architecture & Workflow Mode
+  workflowMode: EggyWorkflowMode
+  unifiedActionRef?: string
+  inlinePoliciesInEggyJson: boolean
+  publishGithubPackages: boolean
+
+  // GitOps & Branch Topology (`eggy-gitops` / `eggy.json`)
+  mainBranch: string
+  devBranch: string
+  releaseBranch?: string
+  hotfixBranch: string
+  mainAllowedSources: string[]
+  devAllowedSources: string[]
+  allowedTypes: string[]
+  devAllowedPrefixes: string[]
+  hotfixAllowedPrefixes: string[]
+  devAllowedBots: string[]
+  syncFloatingTags: boolean
+  branchAuthorAssociations: string[]
+  requiredChecks: string[]
+
+  // OIDC Token Broker & Setup (`eggy.sh`)
+  brokerUrl: string
+  audience: string
+  revokeOnPost: boolean
+  timeoutMs: number
+  tokenPolicies: DynamicPolicyRule[]
+
+  // Self-Hosted Server Env (`eggy.sh` / `api.eggy.sh`)
+  githubAppId: string
+  allowedOwnerIds: string
+  allowedRepoIds: string
+  blockedOwnerIds: string
+  blockedRepoIds: string
+  rateLimitPerMinute: number
+  ownerRateLimitPerMinute: number
+  globalRateLimitPerMinute: number
+}
+
+export function createDefaultTokenPolicies(mainBranch = 'main'): DynamicPolicyRule[] {
+  return [
+    {
+      workflow: 'issue.yml',
+      branch: mainBranch,
+      events: ['issues'],
+      permissions: {
+        contents: 'write',
+        issues: 'write'
+      }
+    },
+    {
+      workflow: 'pr.yml',
+      branch: mainBranch,
+      events: ['issue_comment'],
+      permissions: {
+        contents: 'write',
+        issues: 'write',
+        pull_requests: 'write'
+      }
+    },
+    {
+      workflow: 'release.yml',
+      branch: mainBranch,
+      events: ['push'],
+      permissions: {
+        contents: 'write',
+        issues: 'write',
+        pull_requests: 'write'
+      }
+    }
+  ]
+}
+
+export function createDefaultUserConfiguration(
+  projectType: EggyProjectType = 'fullstack'
+): EggyUserConfiguration {
+  const validProjectType = validateProjectType(projectType)
+  return {
+    owner: 'mnrendra',
+    repoName: 'my-awesome-repo',
+    description: 'Created by Eggy.',
+    visibility: 'public',
+    accountType: 'personal',
+    botReviewer: 'coderabbit',
+    license: 'MIT',
+    hashAlgorithm: 'sha-1',
+    eggyAppSlug: 'eggysh',
+    projectType: validProjectType,
+    shadcn: createDefaultShadcnConfiguration(),
+    backend: createDefaultBackendConfiguration(),
+    auth: createDefaultAuthFeatureConfiguration(validProjectType),
+    email: createDefaultEmailFeatureConfiguration(validProjectType),
+    monitoring: createDefaultMonitoringFeatureConfiguration(validProjectType),
+    stack: createDefaultStackFeatureConfiguration(validProjectType),
+    reviewer: createDefaultReviewerFeatureConfiguration(),
+    tester: createDefaultTesterFeatureConfiguration(),
+    merger: createDefaultMergerFeatureConfiguration(),
+    coolify: createDefaultCoolifyHostingConfiguration('my-awesome-repo'),
+    vercel: createDefaultVercelHostingConfiguration('my-awesome-repo'),
+
+    workflowMode: 'split-actions',
+    inlinePoliciesInEggyJson: false,
+    publishGithubPackages: true,
+
+    mainBranch: 'main',
+    devBranch: 'dev',
+    releaseBranch: DEFAULT_RELEASE_BRANCH_PATTERN,
+    hotfixBranch: DEFAULT_HOTFIX_BRANCH_PATTERN,
+    mainAllowedSources: ['dev', 'development', 'hotfix', 'release'],
+    devAllowedSources: ['main'],
+    allowedTypes: [...DEFAULT_COMMIT_TYPES],
+    devAllowedPrefixes: DEFAULT_COMMIT_TYPES.map((t) => `${t}/`),
+    hotfixAllowedPrefixes: ['fix/'],
+    devAllowedBots: [...DEFAULT_DEV_ALLOWED_BOTS],
+    syncFloatingTags: true,
+    branchAuthorAssociations: [...DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS],
+    requiredChecks: ['test'],
+
+    brokerUrl: 'https://api.eggy.sh',
+    audience: '',
+    revokeOnPost: true,
+    timeoutMs: 15000,
+    tokenPolicies: createDefaultTokenPolicies('main'),
+
+    githubAppId: '',
+    allowedOwnerIds: '',
+    allowedRepoIds: '',
+    blockedOwnerIds: '',
+    blockedRepoIds: '',
+    rateLimitPerMinute: 30,
+    ownerRateLimitPerMinute: 60,
+    globalRateLimitPerMinute: 500
+  }
+}
+
+export interface GeneratedConfigFile {
+  path: string
+  category: 'config' | 'workflow' | 'governance' | 'server'
+  description: string
+  content: string
+  encoding?: 'utf-8' | 'base64'
+}
+
+export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
+  const defaultTypesCsv = DEFAULT_COMMIT_TYPES.join(',')
+  const currentTypesCsv = cfg.allowedTypes.join(',')
+  const defaultBotsCsv = DEFAULT_DEV_ALLOWED_BOTS.join(',')
+  const currentBotsCsv = cfg.devAllowedBots.join(',')
+  const defaultAssocCsv = DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS.join(',')
+  const currentAssocCsv = cfg.branchAuthorAssociations.join(',')
+
+  const obj: Record<string, unknown> = {
+    gitopsMode:
+      cfg.workflowMode === 'app'
+        ? 'app'
+        : cfg.workflowMode === 'unified-action'
+          ? 'unified-action'
+          : 'actions',
+    mainBranch: cfg.mainBranch,
+    devBranch: cfg.devBranch,
+    releaseBranch: formatVersionedBranchPattern(cfg.releaseBranch, 'release', 'release-branch'),
+    hotfixBranch:
+      cfg.hotfixBranch === 'none' || !cfg.hotfixBranch.trim()
+        ? null
+        : formatOptionalHotfixBranchPattern(cfg.hotfixBranch, 'hotfix')
+  }
+
+  if (cfg.accountType === 'organization') {
+    obj.accountType = 'organization'
+    obj.devQueueLock = 'ready-only'
+  }
+  const validReviewer = validateReviewerFeatureConfiguration(
+    cfg.reviewer ?? {
+      provider:
+        cfg.botReviewer.trim().toLowerCase() === 'none' || !cfg.botReviewer.trim()
+          ? 'none'
+          : 'coderabbit'
+    }
+  )
+  const resolvedBotSlug =
+    validReviewer.provider !== 'none'
+      ? resolveReviewerGitHubAppSlug(validReviewer.provider)
+      : resolveReviewerGitHubAppSlug(cfg.botReviewer)
+  if (resolvedBotSlug) {
+    obj.botReviewer = resolvedBotSlug
+  }
+  obj.reviewer = validReviewer
+  const validTester = validateTesterFeatureConfiguration(cfg.tester)
+  obj.tester = validTester
+  const validMerger = validateMergerFeatureConfiguration(cfg.merger)
+  if (validMerger.provider !== 'builtin') {
+    obj.merger = validMerger
+  }
+  if (currentTypesCsv !== defaultTypesCsv) {
+    obj.allowedTypes = cfg.allowedTypes
+  }
+  if (cfg.mainAllowedSources.join(',') !== 'dev,development,hotfix,release') {
+    obj.mainAllowedSources = cfg.mainAllowedSources
+  }
+  if (cfg.devAllowedSources.join(',') !== cfg.mainBranch) {
+    obj.devAllowedSources = cfg.devAllowedSources
+  }
+  if (currentBotsCsv !== defaultBotsCsv) {
+    obj.devAllowedBots = cfg.devAllowedBots
+  }
+  if (currentAssocCsv !== defaultAssocCsv) {
+    obj.branchAuthorAssociations = cfg.branchAuthorAssociations
+  }
+  obj.syncFloatingTags = cfg.syncFloatingTags
+  obj.requiredChecks = cfg.requiredChecks
+
+  const projectType = validateProjectType(cfg.projectType ?? 'fullstack')
+  if (projectType !== 'general') {
+    obj.projectType = projectType
+  }
+  if (projectHasWebFrontend(projectType)) {
+    obj.shadcn = validateShadcnConfiguration(cfg.shadcn ?? {})
+  }
+  if (projectHasBackend(projectType)) {
+    obj.backend = validateBackendConfiguration(cfg.backend ?? {})
+  }
+  const validAuth = validateAuthFeatureConfiguration(cfg.auth, projectType)
+  if (validAuth.enabled) {
+    obj.auth = validAuth
+  }
+  const validEmail = validateEmailFeatureConfiguration(cfg.email, projectType)
+  if (validEmail.provider !== 'none') {
+    obj.email = validEmail
+  }
+  const validMonitoring = validateMonitoringFeatureConfiguration(cfg.monitoring, projectType)
+  if (validMonitoring.provider !== 'none') {
+    obj.monitoring = validMonitoring
+  }
+  const validStack = validateStackFeatureConfiguration(cfg.stack, projectType)
+  const hasActiveStack = Object.values(validStack).some((v) => v !== 'none')
+  if (hasActiveStack) {
+    obj.stack = validStack
+  }
+
+  if (
+    cfg.inlinePoliciesInEggyJson &&
+    cfg.workflowMode !== 'app' &&
+    !isLegacyStandaloneTokenBroker(cfg.brokerUrl)
+  ) {
+    obj.tokenPolicies = cfg.tokenPolicies
+  }
+
+  return `${JSON.stringify(obj, null, 2)}\n`
+}
+
+export function buildTokenPolicyJsonContent(cfg: EggyUserConfiguration): string {
+  return `${JSON.stringify({ policies: cfg.tokenPolicies }, null, 2)}\n`
+}

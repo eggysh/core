@@ -1,0 +1,108 @@
+{
+  "name": "@eggysh/core",
+  "version": "0.0.1",
+  "description": "Zero-dependency Node 24 core library for Eggy — SemVer 2.0 & 3-Tier Zero-Sync-Commit GitFlow validators, 9-char Eggy & shadcn/ui preset codecs, OIDC policy rules, and hardened CI/CD workflow builders.",
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Eggy",
+    "url": "https://github.com/eggysh"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eggysh/core.git"
+  },
+  "homepage": "https://github.com/eggysh/core#readme",
+  "bugs": {
+    "url": "https://github.com/eggysh/core/issues"
+  },
+  "keywords": [
+    "eggy",
+    "eggysh",
+    "gitops",
+    "gitflow",
+    "semver",
+    "conventional-commits",
+    "shadcn",
+    "oidc",
+    "github-actions",
+    "scaffolding"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./enums": {
+      "types": "./dist/enums/index.d.ts",
+      "default": "./dist/enums/index.js"
+    },
+    "./presets": {
+      "types": "./dist/presets/index.d.ts",
+      "default": "./dist/presets/index.js"
+    },
+    "./distribution": {
+      "types": "./dist/distribution/index.d.ts",
+      "default": "./dist/distribution/index.js"
+    },
+    "./blueprints": {
+      "types": "./dist/blueprints/index.d.ts",
+      "default": "./dist/blueprints/index.js"
+    },
+    "./errors": {
+      "types": "./dist/errors.d.ts",
+      "default": "./dist/errors.js"
+    },
+    "./gitops": {
+      "types": "./dist/gitops.d.ts",
+      "default": "./dist/gitops.js"
+    },
+    "./policy": {
+      "types": "./dist/policy.d.ts",
+      "default": "./dist/policy.js"
+    },
+    "./governance": {
+      "types": "./dist/governance.d.ts",
+      "default": "./dist/governance.js"
+    },
+    "./scaffolding": {
+      "types": "./dist/scaffolding.d.ts",
+      "default": "./dist/scaffolding.js"
+    },
+    "./oidc-client": {
+      "types": "./dist/oidc-client.d.ts",
+      "default": "./dist/oidc-client.js"
+    },
+    "./github-client": {
+      "types": "./dist/github-client.d.ts",
+      "default": "./dist/github-client.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CODE_OF_CONDUCT.md"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "sync:consumers": "node scripts/sync-consumers.mjs",
+    "check:sync": "node scripts/sync-consumers.mjs --check",
+    "check:production": "node scripts/verify-production-readiness.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "rm -rf .test-build && tsc -p tsconfig.test.json && node --test \".test-build/test/*.test.js\" && rm -rf .test-build",
+    "verify": "pnpm check:production && pnpm check:sync && pnpm typecheck && pnpm build && pnpm test"
+  },
+  "packageManager": "pnpm@12.26.0",
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
