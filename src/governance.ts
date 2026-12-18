@@ -1,0 +1,522 @@
+/**
+ * Repository security hardening, Branch & Tag Rulesets payload builder, and
+ * server-usable governance provisioner (consolidated from `eggy-cli`).
+ */
+
+import type { AllowedMergeMethod, GovernanceAccountMode } from './enums/index.ts'
+
+export const GITHUB_ACTIONS_INTEGRATION_ID = 15368
+
+export type { AllowedMergeMethod, GovernanceAccountMode }
+
+export interface BranchRulesetOptions {
+  mode: GovernanceAccountMode
+  botReviewer?: string
+  mainBranch: string
+  devBranch: string
+  releaseBranch?: string | null
+  hotfixBranch?: string | null
+  requiredStatusChecks?: string[]
+  statusCheckIntegrationId?: number | null
+  gitopsMode?: 'app' | 'actions'
+  /** Optional installed Eggy GitHub App ID granted bypass ONLY on `dev`/`hotfix`/`release` for post-release `main -> dev` hash sync (`main` & tags remain 0-bypass). */
+  eggyAppId?: number | null
+}
+
+export interface RulesetPayload {
+  name: string
+  target: 'branch' | 'tag'
+  enforcement: 'active'
+  bypass_actors: unknown[]
+  conditions: {
+    ref_name: {
+      include: string[]
+      exclude: string[]
+    }
+  }
+  rules: Array<Record<string, unknown>>
+}
+
+export function buildRulesetPayloads(options: BranchRulesetOptions): RulesetPayload[] {
+  const cleanBot = options.botReviewer?.trim().toLowerCase() ?? ''
+  const hasBotReviewer = Boolean(cleanBot && cleanBot !== 'none')
+  const isOrg = options.mode === 'organization'
+  // Solo developers on personal repos keep `required_approving_review_count: 0` (GitHub forbids PR self-approval
+  // and bot reviews do not increment GitHub's human approval count) while enforcing `required_review_thread_resolution: true`
+  // so CodeRabbit review findings still block merges until resolved.
+  const requiredApprovals = isOrg ? 1 : 0
+
+  const sharedPrReviewParams = {
+    required_approving_review_count: requiredApprovals,
+    dismiss_stale_reviews_on_push: isOrg || hasBotReviewer,
+    require_code_owner_review: isOrg,
+    require_last_push_approval: isOrg,
+    required_review_thread_resolution: isOrg || hasBotReviewer
+  }
+
+  const integrationId =
+    options.statusCheckIntegrationId === undefined
+      ? GITHUB_ACTIONS_INTEGRATION_ID
+      : options.statusCheckIntegrationId
+  const validEggyAppId =
+    typeof options.eggyAppId === 'number' &&
+    Number.isSafeInteger(options.eggyAppId) &&
+    options.eggyAppId >= 1
+      ? options.eggyAppId
+      : null
+
+  const statusContexts = [
+    ...new Set(
+      (options.requiredStatusChecks ?? ['validate'])
+        .map((ctx) => ctx.trim())
+        .filter(Boolean)
+    )
+  ]
+
+  const resolveContextIntegrationId = (context: string): number | null => {
+    if (context === 'validate' && options.gitopsMode === 'app') {
+      return validEggyAppId
+    }
+    return typeof integrationId === 'number' ? integrationId : null
+  }
+
+  const statusChecksRules: Array<Record<string, unknown>> =
+    statusContexts.length > 0
+      ? [
+          {
+            type: 'required_status_checks',
+            parameters: {
+              strict_required_status_checks_policy: true,
+              do_not_enforce_on_create: true,
+              required_status_checks: statusContexts.map((context) => {
+                const resolvedId = resolveContextIntegrationId(context)
+                return typeof resolvedId === 'number'
+                  ? { context, integration_id: resolvedId }
+                  : { context }
+              })
+            }
+          }
+        ]
+      : []
+
+  const mainRuleset: RulesetPayload = {
+    name: `Eggy ${options.mainBranch} Protection`,
+    target: 'branch',
+    enforcement: 'active',
+    bypass_actors: [],
+    conditions: {
+      ref_name: {
+        include: [`refs/heads/${options.mainBranch}`],
+        exclude: []
+      }
+    },
+    rules: [
+      { type: 'deletion' },
+      { type: 'non_fast_forward' },
+      { type: 'required_signatures' },
+      {
+        type: 'pull_request',
+        parameters: {
+          ...sharedPrReviewParams,
+          allowed_merge_methods: ['merge'] satisfies AllowedMergeMethod[]
+        }
+      },
+      ...statusChecksRules
+    ]
+  }
+
+  // `dev` stays permanently protected against deletion (`deletion` rule) and requires Squash-only PRs (`allowed_merge_methods: ['squash']`).
+  // `hotfix` and `release/*` are ephemeral branches (deleted automatically once merged into `main` via Signed Merge Commit),
+  // so they live together in `releaseRuleset` without a `deletion` lock while still enforcing `non_fast_forward`, `required_signatures`, and Squash-only `fix/*` PRs!
+  const devIncludeRefs = [`refs/heads/${options.devBranch}`]
+
+  const devBypassActors =
+    typeof options.eggyAppId === 'number' &&
+    Number.isSafeInteger(options.eggyAppId) &&
+    options.eggyAppId >= 1
+      ? [
+          {
+            actor_id: options.eggyAppId,
+            actor_type: 'Integration',
+            bypass_mode: 'always'
+          }
+        ]
+      : []
+
+  const devRuleset: RulesetPayload = {
+    name: `Eggy ${options.devBranch} Protection`,
+    target: 'branch',
+    enforcement: 'active',
+    bypass_actors: devBypassActors,
+    conditions: {
+      ref_name: {
+        include: devIncludeRefs,
+        exclude: []
+      }
+    },
+    rules: [
+      { type: 'deletion' },
+      { type: 'non_fast_forward' },
+      { type: 'required_signatures' },
+      {
+        type: 'pull_request',
+        parameters: {
+          ...sharedPrReviewParams,
+          allowed_merge_methods: ['squash'] satisfies AllowedMergeMethod[]
+        }
+      },
+      ...statusChecksRules
+    ]
+  }
+
+  const stripBranchGlob = (val: string): string => {
+    let s = val.trim()
+    if (s.endsWith('/v*')) s = s.slice(0, -3)
+    else if (s.endsWith('/*')) s = s.slice(0, -2)
+    let end = s.length
+    while (end > 0 && s.charCodeAt(end - 1) === 47) end -= 1
+    return s.slice(0, end)
+  }
+  const resolvedHotfixStem =
+    options.hotfixBranch === undefined
+      ? 'hotfix'
+      : options.hotfixBranch && options.hotfixBranch.trim().toLowerCase() !== 'none'
+        ? stripBranchGlob(options.hotfixBranch) || 'hotfix'
+        : null
+  const resolvedReleaseStem =
+    options.releaseBranch && options.releaseBranch.trim()
+      ? stripBranchGlob(options.releaseBranch) || 'release'
+      : 'release'
+  const releaseAndHotfixIncludeRefs = [
+    `refs/heads/${resolvedReleaseStem}/v*`,
+    `refs/heads/${resolvedReleaseStem}/*`
+  ]
+  if (
+    resolvedHotfixStem &&
+    resolvedHotfixStem !== options.mainBranch &&
+    resolvedHotfixStem !== options.devBranch
+  ) {
+    releaseAndHotfixIncludeRefs.push(
+      `refs/heads/${resolvedHotfixStem}/v*`,
+      `refs/heads/${resolvedHotfixStem}/*`,
+      `refs/heads/${resolvedHotfixStem}`
+    )
+  }
+
+  const releaseRuleset: RulesetPayload = {
+    name: 'Eggy release Protection',
+    target: 'branch',
+    enforcement: 'active',
+    bypass_actors: devBypassActors,
+    conditions: {
+      ref_name: {
+        include: releaseAndHotfixIncludeRefs,
+        exclude: []
+      }
+    },
+    rules: [
+      { type: 'non_fast_forward' },
+      { type: 'required_signatures' },
+      {
+        type: 'pull_request',
+        parameters: {
+          ...sharedPrReviewParams,
+          allowed_merge_methods: ['squash'] satisfies AllowedMergeMethod[]
+        }
+      },
+      ...statusChecksRules
+    ]
+  }
+
+  const semverTagRuleset: RulesetPayload = {
+    name: 'Eggy SemVer Tag Protection',
+    target: 'tag',
+    enforcement: 'active',
+    bypass_actors: [],
+    conditions: {
+      ref_name: {
+        include: ['refs/tags/v*.*.*'],
+        exclude: []
+      }
+    },
+    rules: [{ type: 'deletion' }, { type: 'non_fast_forward' }, { type: 'required_signatures' }]
+  }
+
+  const floatingTagRuleset: RulesetPayload = {
+    name: 'Eggy Floating Tag Protection',
+    target: 'tag',
+    enforcement: 'active',
+    bypass_actors: [],
+    conditions: {
+      ref_name: {
+        include: ['refs/tags/v*'],
+        exclude: ['refs/tags/v*.*.*']
+      }
+    },
+    rules: [{ type: 'deletion' }, { type: 'required_signatures' }]
+  }
+
+  return [mainRuleset, devRuleset, releaseRuleset, semverTagRuleset, floatingTagRuleset]
+}
+
+export function buildRepositorySecuritySettings(options: { isPublic: boolean }) {
+  const repoPatch: Record<string, unknown> = {
+    allow_squash_merge: true,
+    squash_merge_commit_title: 'PR_TITLE',
+    squash_merge_commit_message: 'PR_BODY',
+    allow_merge_commit: true,
+    merge_commit_title: 'PR_TITLE',
+    merge_commit_message: 'PR_BODY',
+    allow_rebase_merge: false,
+    delete_branch_on_merge: true,
+    ...(options.isPublic
+      ? {
+          security_and_analysis: {
+            secret_scanning: { status: 'enabled' },
+            secret_scanning_push_protection: { status: 'enabled' }
+          }
+        }
+      : {})
+  }
+
+  const actionsPermissions = {
+    enabled: true,
+    allowed_actions: 'all',
+    sha_pinning_required: true
+  }
+
+  const workflowPermissions = {
+    default_workflow_permissions: 'read',
+    can_approve_pull_request_reviews: false
+  }
+
+  return { repoPatch, actionsPermissions, workflowPermissions }
+}
+
+export interface GovernanceRestLike {
+  repository: string
+  rest: <T = unknown>(
+    path: string,
+    init?: { method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'; body?: unknown }
+  ) => Promise<{ status: number; ok: boolean; data: T | null }>
+}
+
+export interface GovernanceProvisionResult {
+  devBranchReady: boolean
+  settingsHardened: boolean
+  rulesetsApplied: boolean
+  createdRulesets: string[]
+  skippedExistingRulesets: string[]
+  warnings: string[]
+}
+
+const encodeRef = (ref: string): string => ref.split('/').map(encodeURIComponent).join('/')
+
+/**
+ * Provision repository governance directly from Eggy App (`/eggy setup` or
+ * `installation` / `installation_repositories` onboarding when granted `administration: write`):
+ * 1. Ensures `<devBranch>` exists (branching from `<mainBranch>` if missing).
+ * 2. Applies repository merge & Actions SHA-pinning / read-only `GITHUB_TOKEN` settings.
+ * 3. Idempotently applies the 4 Branch & Tag Rulesets (skipping already-existing rulesets by name,
+ *    with Free-plan private repo `delete_branch_on_merge: false` safety rollback on HTTP 403).
+ */
+export async function applyRepositoryGovernance(
+  gh: GovernanceRestLike,
+  options: BranchRulesetOptions & { isPublic?: boolean }
+): Promise<GovernanceProvisionResult> {
+  const warnings: string[] = []
+  let devBranchReady = false
+  let settingsHardened = false
+  const createdRulesets: string[] = []
+  const skippedExistingRulesets: string[] = []
+
+  const repoMeta = await gh.rest<{ private?: unknown; default_branch?: unknown }>(
+    `/repos/${gh.repository}`
+  )
+  const isPublic = options.isPublic ?? (repoMeta.ok ? repoMeta.data?.private === false : true)
+
+  // 1. Ensure `<devBranch>` exists on the repository
+  const devRefRes = await gh.rest<{ object?: { sha?: unknown } }>(
+    `/repos/${gh.repository}/git/ref/heads/${encodeRef(options.devBranch)}`
+  )
+  if (devRefRes.ok && typeof devRefRes.data?.object?.sha === 'string') {
+    devBranchReady = true
+  } else {
+    const mainRefRes = await gh.rest<{ object?: { sha?: unknown } }>(
+      `/repos/${gh.repository}/git/ref/heads/${encodeRef(options.mainBranch)}`
+    )
+    if (mainRefRes.ok && typeof mainRefRes.data?.object?.sha === 'string') {
+      const createDev = await gh.rest(`/repos/${gh.repository}/git/refs`, {
+        method: 'POST',
+        body: {
+          ref: `refs/heads/${options.devBranch}`,
+          sha: mainRefRes.data.object.sha
+        }
+      })
+      if (createDev.status === 201 || createDev.status === 422) {
+        devBranchReady = true
+      } else {
+        warnings.push(`Could not create '${options.devBranch}' branch (HTTP ${createDev.status}).`)
+      }
+    } else {
+      warnings.push(
+        `Main branch '${options.mainBranch}' has no initial commit yet; create README.md before provisioning '${options.devBranch}'.`
+      )
+    }
+  }
+
+  // 2. Harden repository settings (requires `administration: write` on the GitHub App installation)
+  const { repoPatch, actionsPermissions, workflowPermissions } = buildRepositorySecuritySettings({
+    isPublic
+  })
+  const patchRes = await gh.rest(`/repos/${gh.repository}`, {
+    method: 'PATCH',
+    body: repoPatch
+  })
+  if (patchRes.ok) {
+    settingsHardened = true
+  } else if (patchRes.status === 403 || patchRes.status === 404) {
+    warnings.push(
+      "Repository settings hardening requires 'Administration: Read and write' permission on the Eggy GitHub App installation."
+    )
+    return {
+      devBranchReady,
+      settingsHardened: false,
+      rulesetsApplied: false,
+      createdRulesets,
+      skippedExistingRulesets,
+      warnings
+    }
+  } else if (isPublic) {
+    const fallbackPatch = { ...repoPatch }
+    delete fallbackPatch.security_and_analysis
+    const retry = await gh.rest(`/repos/${gh.repository}`, {
+      method: 'PATCH',
+      body: fallbackPatch
+    })
+    settingsHardened = retry.ok
+  }
+
+  await gh.rest(`/repos/${gh.repository}/actions/permissions`, {
+    method: 'PUT',
+    body: actionsPermissions
+  })
+  await gh.rest(`/repos/${gh.repository}/actions/permissions/workflow`, {
+    method: 'PUT',
+    body: workflowPermissions
+  })
+  if (isPublic) {
+    await gh.rest(`/repos/${gh.repository}/private-vulnerability-reporting`, { method: 'PUT' })
+  }
+  await gh.rest(`/repos/${gh.repository}/vulnerability-alerts`, { method: 'PUT' })
+  await gh.rest(`/repos/${gh.repository}/automated-security-fixes`, { method: 'PUT' })
+
+  // 3. Idempotently apply Rulesets (and upgrade existing `Eggy <dev> Protection` when `eggyAppId` is provided)
+  const existingRes = await gh.rest<Array<{ id?: unknown; name?: unknown }>>(
+    `/repos/${gh.repository}/rulesets?per_page=100`
+  )
+  const existingByName = new Map<string, number | null>()
+  if (Array.isArray(existingRes.data)) {
+    for (const r of existingRes.data) {
+      const name = typeof r?.name === 'string' ? r.name.trim() : ''
+      if (!name) continue
+      const id =
+        typeof r?.id === 'number' && Number.isSafeInteger(r.id) && r.id >= 1 ? r.id : null
+      existingByName.set(name, id)
+    }
+  }
+
+  const upgradableBypassRulesetNames = new Set([
+    `Eggy ${options.devBranch} Protection`,
+    'Eggy release Protection'
+  ])
+  const payloads = buildRulesetPayloads(options)
+  for (const ruleset of payloads) {
+    if (existingByName.has(ruleset.name)) {
+      const existingId = existingByName.get(ruleset.name) ?? null
+      if (
+        upgradableBypassRulesetNames.has(ruleset.name) &&
+        existingId !== null &&
+        Array.isArray(ruleset.bypass_actors) &&
+        ruleset.bypass_actors.length > 0
+      ) {
+        let updateRes = await gh.rest<{ message?: unknown }>(
+          `/repos/${gh.repository}/rulesets/${existingId}`,
+          {
+            method: 'PUT',
+            body: ruleset
+          }
+        )
+        if (updateRes.status === 422) {
+          updateRes = await gh.rest<{ message?: unknown }>(
+            `/repos/${gh.repository}/rulesets/${existingId}`,
+            {
+              method: 'PUT',
+              body: { ...ruleset, bypass_actors: [] }
+            }
+          )
+        }
+        if (!updateRes.ok) {
+          warnings.push(
+            `Failed to update ruleset '${ruleset.name}' with Eggy App bypass (HTTP ${updateRes.status}).`
+          )
+        }
+      }
+      skippedExistingRulesets.push(ruleset.name)
+      continue
+    }
+
+    let createRes = await gh.rest<{ message?: unknown }>(`/repos/${gh.repository}/rulesets`, {
+      method: 'POST',
+      body: ruleset
+    })
+
+    if (
+      createRes.status === 422 &&
+      Array.isArray(ruleset.bypass_actors) &&
+      ruleset.bypass_actors.length > 0
+    ) {
+      createRes = await gh.rest<{ message?: unknown }>(`/repos/${gh.repository}/rulesets`, {
+        method: 'POST',
+        body: { ...ruleset, bypass_actors: [] }
+      })
+    }
+
+    const errMsg = typeof createRes.data?.message === 'string' ? createRes.data.message : ''
+    if (
+      createRes.status === 403 &&
+      /upgrade to github pro|make this repository public/i.test(errMsg)
+    ) {
+      await gh.rest(`/repos/${gh.repository}`, {
+        method: 'PATCH',
+        body: { delete_branch_on_merge: false }
+      })
+      warnings.push(
+        `Skipped private-repo ruleset '${ruleset.name}' (requires GitHub Pro/Team or public repo); disabled delete_branch_on_merge to protect '${options.devBranch}'.`
+      )
+      return {
+        devBranchReady,
+        settingsHardened,
+        rulesetsApplied: false,
+        createdRulesets,
+        skippedExistingRulesets,
+        warnings
+      }
+    }
+
+    if (createRes.ok) {
+      createdRulesets.push(ruleset.name)
+    } else {
+      warnings.push(`Failed to create ruleset '${ruleset.name}' (HTTP ${createRes.status}).`)
+    }
+  }
+
+  return {
+    devBranchReady,
+    settingsHardened,
+    rulesetsApplied: createdRulesets.length + skippedExistingRulesets.length === payloads.length,
+    createdRulesets,
+    skippedExistingRulesets,
+    warnings
+  }
+}
