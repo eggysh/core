@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency Single Source of Truth synchronizer & SHA-256 byte-parity verifier.
+ *
+ * Keeps `@eggysh/core` as the canonical Single Source of Truth while preserving:
+ *  1. Standalone Git repo builds & Next.js 16 `turbopack.root` boundaries in `@eggysh/platform`
+ *     (zero out-of-root symlinks).
+ *  2. Zero npm runtime dependencies in `@eggysh/cli` (`src/enums/*` compiled directly into `dist/`).
+ *
+ * Usage:
+ *   node scripts/sync-consumers.mjs          # syncs @eggysh/core -> @eggysh/platform & @eggysh/cli
+ *   node scripts/sync-consumers.mjs --check  # verifies 100% SHA-256 parity without writing
+ */
+
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const CORE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const CORE_SRC = join(CORE_ROOT, 'src')
+const WORKSPACE_PARENT = resolve(CORE_ROOT, '..')
+const PLATFORM_CORE_SRC = join(WORKSPACE_PARENT, 'platform', 'packages', 'core', 'src')
+const CLI_SRC = join(WORKSPACE_PARENT, 'cli', 'src')
+
+const CHECK_ONLY = process.argv.includes('--check')
+
+const PLATFORM_SHARED_FILES = [
+  'auth-types.ts',
+  'backend-preset.ts',
+  'cloud-gitops-types.ts',
+  'cloud-providers.ts',
+  'desktop-protocol.ts',
+  'eggy-blueprint.ts',
+  'errors.ts',
+  'features-preset.ts',
+  'github-client.ts',
+  'gitops.ts',
+  'governance.ts',
+  'integrations-catalog.ts',
+  'messaging-types.ts',
+  'mfa-webauthn.ts',
+  'monitoring-types.ts',
+  'notification-types.ts',
+  'oauth-providers.ts',
+  'oidc-client.ts',
+  'org-team-types.ts',
+  'policy.ts',
+  'qr-svg.ts',
+  'saas-types.ts',
+  'scaffolding.ts',
+  'shadcn-preset.ts',
+]
+
+const PLATFORM_SHARED_DIRS = [
+  'enums',
+  'presets',
+  'distribution',
+  'blueprints',
+  'scaffolding',
+]
+
+function sha256(content) {
+  return createHash('sha256').update(content, 'utf8').digest('hex')
+}
+
+function listTsFilesRecursive(dir, prefix = '') {
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  )
+  const out = []
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...listTsFilesRecursive(full, rel))
+    } else if (entry.isFile() && entry.name.endsWith('.ts')) {
+      out.push(rel)
+    }
+  }
+  return out
+}
+
+function rewriteRelativeTsToJs(source) {
+  return source.replace(
+    /(from\s+['"])(\.\.?\/[^'"]+)\.ts(['"])/g,
+    '$1$2.js$3'
+  )
+}
+
+const driftErrors = []
+let syncedCount = 0
+
+function syncOrVerifyFile(targetFullPath, expectedContent, label) {
+  const currentExists = existsSync(targetFullPath)
+  const currentContent = currentExists ? readFileSync(targetFullPath, 'utf8') : null
+  if (currentContent !== null && sha256(currentContent) === sha256(expectedContent)) {
+    syncedCount += 1
+    return
+  }
+  if (CHECK_ONLY) {
+    driftErrors.push(
+      currentExists
+        ? `SHA-256 drift detected in ${label}`
+        : `Missing synchronized consumer file ${label}`
+    )
+    return
+  }
+  mkdirSync(dirname(targetFullPath), { recursive: true })
+  writeFileSync(targetFullPath, expectedContent, 'utf8')
+  syncedCount += 1
+}
+
+// 1. Sync / verify `@eggysh/platform/packages/core/src`
+if (existsSync(PLATFORM_CORE_SRC)) {
+  for (const relFile of PLATFORM_SHARED_FILES) {
+    const srcContent = readFileSync(join(CORE_SRC, relFile), 'utf8')
+    syncOrVerifyFile(
+      join(PLATFORM_CORE_SRC, relFile),
+      srcContent,
+      `platform/packages/core/src/${relFile}`
+    )
+  }
+
+  for (const dirName of PLATFORM_SHARED_DIRS) {
+    const subFiles = listTsFilesRecursive(join(CORE_SRC, dirName), dirName)
+    for (const relSub of subFiles) {
+      const srcContent = readFileSync(join(CORE_SRC, relSub), 'utf8')
+      syncOrVerifyFile(
+        join(PLATFORM_CORE_SRC, relSub),
+        srcContent,
+        `platform/packages/core/src/${relSub}`
+      )
+    }
+  }
+}
+
+// 2. Sync / verify `@eggysh/cli/src/{enums,blueprints}/*` + `eggy-blueprint.ts`
+if (existsSync(CLI_SRC)) {
+  for (const dirName of ['enums', 'blueprints']) {
+    const dirFiles = listTsFilesRecursive(join(CORE_SRC, dirName), dirName)
+    for (const relFile of dirFiles) {
+      const raw = readFileSync(join(CORE_SRC, relFile), 'utf8')
+      const cliTransformed = rewriteRelativeTsToJs(raw)
+      syncOrVerifyFile(
+        join(CLI_SRC, relFile),
+        cliTransformed,
+        `cli/src/${relFile}`
+      )
+    }
+  }
+  const bpBarrel = rewriteRelativeTsToJs(
+    readFileSync(join(CORE_SRC, 'eggy-blueprint.ts'), 'utf8')
+  )
+  syncOrVerifyFile(
+    join(CLI_SRC, 'eggy-blueprint.ts'),
+    bpBarrel,
+    'cli/src/eggy-blueprint.ts'
+  )
+}
+
+if (driftErrors.length > 0) {
+  console.error('Single Source of Truth consumer parity check failed:')
+  for (const err of driftErrors) {
+    console.error(`  - ${err}`)
+  }
+  console.error('Run `node scripts/sync-consumers.mjs` in `@eggysh/core` to synchronize.')
+  process.exit(1)
+}
+
+console.log(
+  CHECK_ONLY
+    ? `Single Source of Truth SHA-256 parity verified across ${syncedCount} consumer files.`
+    : `Synchronized ${syncedCount} Single Source of Truth files from @eggysh/core to consumers.`
+)

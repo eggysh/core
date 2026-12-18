@@ -1,0 +1,1677 @@
+/**
+ * Pure, browser- and server-safe GitOps validation, configurable branch topology matrix,
+ * trusted GitHub Bot rules, SemVer 2.0, and Conventional Commits changelog generator.
+ */
+
+import {
+  DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
+  DEFAULT_COMMIT_TYPES,
+  DEFAULT_DEV_ALIASES,
+  DEFAULT_DEV_ALLOWED_SOURCES,
+  DEFAULT_MAIN_ALLOWED_PREFIXES,
+  DEFAULT_MAIN_ALLOWED_SOURCES,
+  type DevQueueLockMode,
+  type GitopsEngineMode,
+  type TargetBranchKind,
+} from './enums/index.ts'
+
+export {
+  DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
+  DEFAULT_COMMIT_TYPES,
+  DEFAULT_DEV_ALIASES,
+  DEFAULT_DEV_ALLOWED_SOURCES,
+  DEFAULT_MAIN_ALLOWED_PREFIXES,
+  DEFAULT_MAIN_ALLOWED_SOURCES,
+  type DevQueueLockMode,
+  type GitopsEngineMode,
+  type TargetBranchKind,
+}
+export const DEFAULT_DEV_ALLOWED_PREFIXES = DEFAULT_COMMIT_TYPES.flatMap((t) => [
+  `${t}/`,
+  `${t}-breaking/`
+])
+export const DEFAULT_HOTFIX_ALLOWED_PREFIXES = ['fix/']
+export const DEFAULT_RELEASE_BRANCH_ALLOWED_PREFIXES = ['fix/']
+export const DEFAULT_RELEASE_BRANCH_PATTERN = 'release/v*'
+export const DEFAULT_HOTFIX_BRANCH_PATTERN = 'hotfix/v*'
+
+export const DEFAULT_DEV_ALLOWED_BOTS = [
+  'dependabot[bot]:dependabot/',
+  'renovate[bot]:renovate/',
+  'step-security-bot[bot]:stepsecurity/'
+]
+
+const TYPE_SECTIONS: ReadonlyArray<readonly [string, string]> = [
+  ['feat', 'Features'],
+  ['fix', 'Bug Fixes'],
+  ['security', 'Security'],
+  ['perf', 'Performance Improvements'],
+  ['revert', 'Reverts'],
+  ['refactor', 'Code Refactoring'],
+  ['docs', 'Documentation'],
+  ['build', 'Build System'],
+  ['ci', 'Continuous Integration'],
+  ['chore', 'Maintenance'],
+  ['test', 'Tests'],
+  ['style', 'Styles']
+]
+
+const MAX_TITLE_LENGTH = 256
+const MAX_BODY_LENGTH = 65_536
+const MAX_EGGY_CONFIG_BYTES = 16_384
+const VALID_TYPE_TOKEN_RE = /^[a-z][a-z0-9-]{0,31}$/
+const VALID_BRANCH_NAME_RE = /^[A-Za-z0-9._/-]{1,255}$/
+const VALID_BOT_ACTOR_RE = /^[A-Za-z0-9_.-]+(?:\[bot\])?$/
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const SEMVER_PART = '(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(alpha|beta|rc)\\.(0|[1-9]\\d*))?'
+const SEMVER_RE = new RegExp(`^v?${SEMVER_PART}$`)
+const RELEASE_TITLE_RE = new RegExp(`^release: v(${SEMVER_PART})$`)
+const RELEASE_BRANCH_RE = new RegExp(`^release/v(${SEMVER_PART})$`)
+const RELEASE_COMMIT_SUBJECT_RE = new RegExp(`^release: v(${SEMVER_PART})(?:\\s*\\(#\\d+\\))?$`)
+
+const UTF8_ENCODER = new TextEncoder()
+
+export class GitOpsError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'GitOpsError'
+  }
+}
+
+export interface BotRule {
+  actor: string | null
+  prefix: string
+}
+
+export interface TargetBranchRule {
+  kind: TargetBranchKind
+  allowedSources: string[]
+  allowedPrefixes: string[]
+  allowedBots: BotRule[]
+  sameRepoForSources: boolean
+}
+
+export interface BranchMatrix {
+  mainBranch: string
+  devBranch: string
+  releaseBranch?: string
+  hotfixBranch: string | null
+  devCandidates: string[]
+  targets: Map<string, TargetBranchRule>
+}
+
+export interface ParsedSemver {
+  version: string
+  major: number
+  minor: number
+  patch: number
+  prereleaseChannel: string | null
+  prereleaseNumber: number | null
+}
+
+export type ParsedIssueOrPrTitle =
+  | {
+      kind: 'release'
+      title: string
+      version: string
+      tag: string
+      semver: ParsedSemver
+    }
+  | {
+      kind: 'work'
+      title: string
+      type: string
+      scope: string | null
+      breaking: boolean
+      description: string
+      branchName: string
+    }
+
+export interface LinkedIssueRef {
+  number: number
+  title: string
+  state?: string
+  authorAssociation?: string
+  isPullRequest: boolean
+  missing?: boolean
+}
+
+export interface ResolvedGitopsConfig {
+  mainBranch: string
+  devBranch: string
+  releaseBranch?: string
+  hotfixBranch: string | null
+  branchMatrix: BranchMatrix
+  allowedTypes: string[]
+  syncFloatingTags: boolean
+  branchAuthorAssociations: Set<string>
+  requiredChecks: string[]
+  botReviewer?: string
+  accountType?: 'personal' | 'organization'
+  gitopsMode?: GitopsEngineMode
+  devQueueLock?: DevQueueLockMode
+  autoMerge?: boolean
+}
+
+function isNoneKeyword(raw: unknown): boolean {
+  const normalized = String(raw ?? '').trim().toLowerCase()
+  return normalized === 'none' || normalized === 'false' || normalized === '-'
+}
+
+export function validateBranchName(name: unknown, label = 'branch'): string {
+  const value = String(name ?? '').trim()
+  const segments = value.split('/')
+  const hasInvalidSegment = segments.some(
+    (seg) =>
+      !seg ||
+      seg.startsWith('.') ||
+      seg.startsWith('-') ||
+      seg.endsWith('.') ||
+      seg.endsWith('.lock')
+  )
+  if (
+    !VALID_BRANCH_NAME_RE.test(value) ||
+    value === '@' ||
+    value.includes('..') ||
+    value.includes('//') ||
+    value.includes('@{') ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.startsWith('-') ||
+    hasInvalidSegment
+  ) {
+    throw new GitOpsError(`Invalid ${label} name: '${value}'.`)
+  }
+  return value
+}
+
+export function validateBranchPrefix(prefix: unknown, label = 'branch prefix'): string {
+  const raw = String(prefix ?? '').trim()
+  const withSlash = raw.endsWith('/') ? raw : `${raw}/`
+  const stem = withSlash.slice(0, -1)
+  validateBranchName(stem, label)
+  return withSlash
+}
+
+export function extractVersionedBranchStem(
+  raw: unknown,
+  label = 'branch'
+): string | null {
+  if (raw === undefined || raw === null) return null
+  const trimmed = String(raw).trim()
+  if (!trimmed || isNoneKeyword(trimmed)) return null
+  let candidate = trimmed
+  if (candidate.endsWith('/v*')) candidate = candidate.slice(0, -3)
+  else if (candidate.endsWith('/*')) candidate = candidate.slice(0, -2)
+  let end = candidate.length
+  while (end > 0 && candidate.charCodeAt(end - 1) === 47) end -= 1
+  const stripped = candidate.slice(0, end)
+  if (!stripped) {
+    throw new GitOpsError(`Invalid ${label} pattern: '${trimmed}'.`)
+  }
+  return validateBranchName(stripped, label)
+}
+
+export function formatVersionedBranchPattern(
+  raw: unknown,
+  fallbackStem = 'release',
+  label = 'branch pattern'
+): string {
+  const stem =
+    raw === undefined || raw === null || String(raw).trim() === ''
+      ? validateBranchName(fallbackStem, label)
+      : extractVersionedBranchStem(raw, label)
+  if (!stem) {
+    return `${validateBranchName(fallbackStem, label)}/v*`
+  }
+  return `${stem}/v*`
+}
+
+export function formatOptionalHotfixBranchPattern(
+  raw: unknown,
+  fallbackStem = 'hotfix'
+): string {
+  if (raw !== undefined && (raw === null || isNoneKeyword(raw) || String(raw).trim() === '')) {
+    return 'none'
+  }
+  const stem =
+    raw === undefined
+      ? validateBranchName(fallbackStem, 'hotfix-branch')
+      : extractVersionedBranchStem(raw, 'hotfix-branch')
+  return stem ? `${stem}/v*` : 'none'
+}
+
+export function parseBranchList(raw: unknown, fallback: string[] = [], label = 'branch list'): string[] {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return [...fallback]
+  }
+  if (isNoneKeyword(raw)) return []
+  const list = Array.isArray(raw) ? raw : String(raw).split(',')
+  const items = list
+    .map((s) => String(s).trim())
+    .filter(Boolean)
+    .map((s) => validateBranchName(s, label))
+  return [...new Set(items)]
+}
+
+export function parsePrefixList(raw: unknown, fallback: string[] = [], label = 'prefix list'): string[] {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return [...fallback]
+  }
+  if (isNoneKeyword(raw)) return []
+  const list = Array.isArray(raw) ? raw : String(raw).split(',')
+  const items = list
+    .map((s) => String(s).trim())
+    .filter(Boolean)
+    .map((s) => validateBranchPrefix(s, label))
+  return [...new Set(items)]
+}
+
+export function parseBotRules(
+  raw: unknown,
+  fallback: string[] = DEFAULT_DEV_ALLOWED_BOTS
+): BotRule[] {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return fallback.length > 0 ? parseBotRules(fallback.join(','), []) : []
+  }
+  if (isNoneKeyword(raw)) return []
+
+  const list = Array.isArray(raw) ? raw : String(raw).split(',')
+  const rules: BotRule[] = []
+  for (const item of list) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const obj = item as { actor?: unknown; prefix?: unknown }
+      const actor = obj.actor ? String(obj.actor).trim() : null
+      if (actor && (!VALID_BOT_ACTOR_RE.test(actor) || actor.length > 64)) {
+        throw new GitOpsError(`Invalid bot actor in rule: '${actor}'.`)
+      }
+      const prefix = validateBranchPrefix(obj.prefix, 'bot branch prefix')
+      rules.push({ actor, prefix })
+      continue
+    }
+
+    const entry = String(item ?? '').trim()
+    if (!entry) continue
+    const colonIdx = entry.indexOf(':')
+    if (colonIdx > 0) {
+      const actor = entry.slice(0, colonIdx).trim()
+      const rawPrefix = entry.slice(colonIdx + 1).trim()
+      if (!VALID_BOT_ACTOR_RE.test(actor) || actor.length > 64) {
+        throw new GitOpsError(`Invalid bot actor '${actor}' in dev-allowed-bots.`)
+      }
+      const prefix = validateBranchPrefix(rawPrefix, 'bot branch prefix')
+      rules.push({ actor, prefix })
+    } else {
+      const prefix = validateBranchPrefix(entry, 'bot branch prefix')
+      rules.push({ actor: null, prefix })
+    }
+  }
+  return rules
+}
+
+export function matchTrustedBotRule(options: {
+  headRef: string
+  authorLogin?: string
+  authorType?: string
+  isSameRepo?: boolean
+  botRules?: BotRule[]
+}): BotRule | null {
+  const { headRef, authorLogin = '', authorType = '', isSameRepo = true, botRules = [] } = options
+  if (!isSameRepo || String(authorType).trim() !== 'Bot') return null
+  const branch = String(headRef ?? '').trim()
+  const login = String(authorLogin ?? '').trim().toLowerCase()
+
+  for (const rule of botRules) {
+    if (rule.actor && rule.actor.toLowerCase() !== login) continue
+    if (branch.startsWith(rule.prefix) && branch.length > rule.prefix.length) {
+      return rule
+    }
+  }
+  return null
+}
+
+export function buildBranchMatrix(options: {
+  mainBranch?: string
+  devBranch?: string
+  releaseBranch?: string | null
+  hotfixBranch?: string | null
+  mainAllowedSources?: unknown
+  mainAllowedPrefixes?: unknown
+  devAllowedSources?: unknown
+  devAllowedPrefixes?: unknown
+  hotfixAllowedPrefixes?: unknown
+  devAllowedBots?: unknown
+  branchMatrixJson?: string
+  allowedTypes?: readonly string[]
+} = {}): BranchMatrix {
+  const {
+    mainBranch = 'main',
+    devBranch = 'dev',
+    releaseBranch = 'release/v*',
+    hotfixBranch = 'hotfix',
+    mainAllowedSources,
+    mainAllowedPrefixes,
+    devAllowedSources,
+    devAllowedPrefixes,
+    hotfixAllowedPrefixes,
+    devAllowedBots,
+    branchMatrixJson = '',
+    allowedTypes = DEFAULT_COMMIT_TYPES
+  } = options
+
+  const validMain = validateBranchName(mainBranch, 'main-branch')
+  const validDev = validateBranchName(devBranch, 'dev-branch')
+  if (validDev === validMain) {
+    throw new GitOpsError("'dev-branch' and 'main-branch' must be different branches.")
+  }
+
+  const validReleaseStem =
+    releaseBranch === undefined || releaseBranch === null || String(releaseBranch).trim() === ''
+      ? 'release'
+      : extractVersionedBranchStem(releaseBranch, 'release-branch') ?? 'release'
+  if (validReleaseStem === validMain || validReleaseStem === validDev) {
+    throw new GitOpsError("'release-branch' stem must be different from 'main-branch' and 'dev-branch'.")
+  }
+
+  let validHotfix: string | null = null
+  if (
+    hotfixBranch !== undefined &&
+    hotfixBranch !== null &&
+    String(hotfixBranch).trim() !== '' &&
+    !isNoneKeyword(hotfixBranch)
+  ) {
+    validHotfix = extractVersionedBranchStem(hotfixBranch, 'hotfix-branch')
+    if (validHotfix === validMain || validHotfix === validDev) {
+      throw new GitOpsError("'hotfix-branch' must be different from 'main-branch' and 'dev-branch'.")
+    }
+  }
+
+  const devTargetCandidates =
+    validDev === 'dev'
+      ? ['dev', 'development']
+      : validDev === 'development'
+        ? ['development', 'dev']
+        : [validDev]
+
+  const defaultMainSources = [...new Set([...(validHotfix ? [validHotfix] : [])])]
+  const defaultMainPrefixes = [
+    ...new Set([
+      `${validReleaseStem}/`,
+      ...(validHotfix ? [...DEFAULT_MAIN_ALLOWED_PREFIXES, `${validHotfix}/`] : []),
+    ]),
+  ]
+
+  const resolvedMainSources = parseBranchList(
+    mainAllowedSources,
+    defaultMainSources,
+    'main-allowed-sources'
+  )
+  const resolvedMainPrefixes = parsePrefixList(
+    mainAllowedPrefixes,
+    defaultMainPrefixes,
+    'main-allowed-prefixes'
+  )
+  const resolvedDevSources = parseBranchList(devAllowedSources, [validMain], 'dev-allowed-sources')
+  const defaultDevPrefixes = allowedTypes.flatMap((t) => [`${t}/`, `${t}-breaking/`])
+  const resolvedDevPrefixes = parsePrefixList(
+    devAllowedPrefixes,
+    defaultDevPrefixes,
+    'dev-allowed-prefixes'
+  )
+  const resolvedHotfixPrefixes = parsePrefixList(
+    hotfixAllowedPrefixes,
+    DEFAULT_HOTFIX_ALLOWED_PREFIXES,
+    'hotfix-allowed-prefixes'
+  )
+  const resolvedDevBots = parseBotRules(devAllowedBots, DEFAULT_DEV_ALLOWED_BOTS)
+
+  const targets = new Map<string, TargetBranchRule>()
+
+  for (const devTarget of devTargetCandidates) {
+    targets.set(devTarget, {
+      kind: 'integration',
+      allowedSources: [...resolvedDevSources],
+      allowedPrefixes: [...resolvedDevPrefixes],
+      allowedBots: [...resolvedDevBots],
+      sameRepoForSources: true
+    })
+  }
+
+  if (validHotfix) {
+    targets.set(validHotfix, {
+      kind: 'hotfix',
+      allowedSources: [],
+      allowedPrefixes: [...resolvedHotfixPrefixes],
+      allowedBots: [],
+      sameRepoForSources: true
+    })
+  }
+
+  targets.set(validMain, {
+    kind: 'release',
+    allowedSources: [...resolvedMainSources],
+    allowedPrefixes: [...resolvedMainPrefixes],
+    allowedBots: [],
+    sameRepoForSources: true
+  })
+
+  if (branchMatrixJson && String(branchMatrixJson).trim()) {
+    let parsedJson: unknown
+    try {
+      parsedJson = JSON.parse(String(branchMatrixJson))
+    } catch {
+      throw new GitOpsError("Invalid JSON in 'branch-matrix' input.")
+    }
+    if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
+      throw new GitOpsError("'branch-matrix' must be a JSON object mapping target branches to rules.")
+    }
+
+    for (const [rawTarget, rawRule] of Object.entries(parsedJson as Record<string, unknown>)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(rawTarget)) {
+        throw new GitOpsError(`Forbidden key '${rawTarget}' in 'branch-matrix'.`)
+      }
+      const targetName = validateBranchName(rawTarget, 'branch-matrix target')
+      if (rawRule === null || rawRule === false) {
+        targets.delete(targetName)
+        continue
+      }
+      if (typeof rawRule !== 'object' || Array.isArray(rawRule)) {
+        throw new GitOpsError(`Rule for '${targetName}' in 'branch-matrix' must be an object.`)
+      }
+      const ruleObj = rawRule as Record<string, unknown>
+      const existing: TargetBranchRule = targets.get(targetName) || {
+        kind: 'integration',
+        allowedSources: [],
+        allowedPrefixes: [],
+        allowedBots: [],
+        sameRepoForSources: true
+      }
+      const kind = ruleObj.kind ? String(ruleObj.kind).trim() : existing.kind
+      if (kind !== 'release' && kind !== 'hotfix' && kind !== 'integration') {
+        throw new GitOpsError(
+          `Invalid kind '${kind}' for '${targetName}' in 'branch-matrix' (expected 'release', 'hotfix', or 'integration').`
+        )
+      }
+      targets.set(targetName, {
+        kind,
+        allowedSources:
+          ruleObj.allowedSources !== undefined
+            ? parseBranchList(ruleObj.allowedSources, [], `${targetName}.allowedSources`)
+            : existing.allowedSources,
+        allowedPrefixes:
+          ruleObj.allowedPrefixes !== undefined
+            ? parsePrefixList(ruleObj.allowedPrefixes, [], `${targetName}.allowedPrefixes`)
+            : existing.allowedPrefixes,
+        allowedBots:
+          ruleObj.allowedBots !== undefined
+            ? parseBotRules(ruleObj.allowedBots, [])
+            : existing.allowedBots,
+        sameRepoForSources:
+          ruleObj.sameRepoForSources !== undefined
+            ? Boolean(ruleObj.sameRepoForSources)
+            : existing.sameRepoForSources
+      })
+    }
+  }
+
+  return {
+    mainBranch: validMain,
+    devBranch: validDev,
+    releaseBranch: validReleaseStem,
+    hotfixBranch: validHotfix,
+    devCandidates: devTargetCandidates,
+    targets
+  }
+}
+
+export function parseAllowedTypes(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return parseAllowedTypes(raw.join(','))
+  }
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return [...DEFAULT_COMMIT_TYPES]
+
+  const items = trimmed
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+
+  if (items.length === 0) {
+    throw new GitOpsError(`Invalid allowed-types: '${raw}'.`)
+  }
+
+  for (const token of items) {
+    if (!VALID_TYPE_TOKEN_RE.test(token) || token === 'release') {
+      throw new GitOpsError(`Invalid commit type '${token}' in allowed-types.`)
+    }
+  }
+
+  return [...new Set(items)]
+}
+
+export function parseAuthorAssociations(raw: unknown): Set<string> {
+  if (Array.isArray(raw)) {
+    return parseAuthorAssociations(raw.join(','))
+  }
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return new Set(DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS)
+  const items = trimmed
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean)
+  if (items.includes('ALL') || items.includes('*')) return new Set(['*'])
+  const valid = items.filter((s) => /^[A-Z_]{2,32}$/.test(s))
+  if (valid.length === 0) {
+    throw new GitOpsError(`Invalid branch-author-associations: '${raw}'.`)
+  }
+  return new Set(valid)
+}
+
+export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsConfig {
+  if (!rawJson || !rawJson.trim()) {
+    const allowedTypes = [...DEFAULT_COMMIT_TYPES]
+    const branchMatrix = buildBranchMatrix({ allowedTypes })
+    return {
+      mainBranch: branchMatrix.mainBranch,
+      devBranch: branchMatrix.devBranch,
+      releaseBranch: branchMatrix.releaseBranch,
+      hotfixBranch: branchMatrix.hotfixBranch,
+      branchMatrix,
+      allowedTypes,
+      syncFloatingTags: true,
+      branchAuthorAssociations: new Set(DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS),
+      requiredChecks: []
+    }
+  }
+
+  if (UTF8_ENCODER.encode(rawJson).byteLength > MAX_EGGY_CONFIG_BYTES) {
+    throw new GitOpsError(`.github/eggy.json exceeds ${MAX_EGGY_CONFIG_BYTES} bytes limit.`)
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawJson)
+  } catch {
+    throw new GitOpsError('Invalid JSON in .github/eggy.json.')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new GitOpsError('.github/eggy.json must be a JSON object.')
+  }
+
+  const cfg = parsed as Record<string, unknown>
+  const allowedTypes = parseAllowedTypes(cfg.allowedTypes)
+  const branchMatrix = buildBranchMatrix({
+    mainBranch: typeof cfg.mainBranch === 'string' ? cfg.mainBranch : 'main',
+    devBranch: typeof cfg.devBranch === 'string' ? cfg.devBranch : 'dev',
+    releaseBranch: typeof cfg.releaseBranch === 'string' ? cfg.releaseBranch : 'release/v*',
+    hotfixBranch:
+      cfg.hotfixBranch === null
+        ? null
+        : typeof cfg.hotfixBranch === 'string'
+          ? cfg.hotfixBranch
+          : 'hotfix',
+    mainAllowedSources: cfg.mainAllowedSources,
+    mainAllowedPrefixes: cfg.mainAllowedPrefixes,
+    devAllowedSources: cfg.devAllowedSources,
+    devAllowedPrefixes: cfg.devAllowedPrefixes,
+    hotfixAllowedPrefixes: cfg.hotfixAllowedPrefixes,
+    devAllowedBots: cfg.devAllowedBots,
+    branchMatrixJson: cfg.branchMatrix ? JSON.stringify(cfg.branchMatrix) : '',
+    allowedTypes
+  })
+
+  const requiredChecks = Array.isArray(cfg.requiredChecks)
+    ? cfg.requiredChecks.map((s) => String(s).trim()).filter(Boolean)
+    : typeof cfg.requiredChecks === 'string'
+      ? cfg.requiredChecks
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : []
+
+  const botReviewer =
+    typeof cfg.botReviewer === 'string' && cfg.botReviewer.trim() ? cfg.botReviewer.trim() : undefined
+  const accountType =
+    cfg.accountType === 'organization'
+      ? 'organization'
+      : cfg.accountType === 'personal'
+        ? 'personal'
+        : undefined
+  const gitopsMode: GitopsEngineMode | undefined =
+    cfg.gitopsMode === 'app' || cfg.gitopsMode === 'actions' || cfg.gitopsMode === 'unified-action'
+      ? cfg.gitopsMode
+      : undefined
+  const devQueueLock: DevQueueLockMode | undefined =
+    cfg.devQueueLock === 'all' || cfg.devQueueLock === 'ready-only' || cfg.devQueueLock === 'off'
+      ? cfg.devQueueLock
+      : accountType === 'organization'
+        ? 'ready-only'
+        : undefined
+  const mergerObj =
+    cfg.merger && typeof cfg.merger === 'object' && !Array.isArray(cfg.merger)
+      ? (cfg.merger as { provider?: unknown })
+      : null
+  const autoMerge =
+    typeof cfg.autoMerge === 'boolean'
+      ? cfg.autoMerge
+      : mergerObj?.provider === 'none' || mergerObj?.provider === 'mergify'
+        ? false
+        : true
+
+  return {
+    mainBranch: branchMatrix.mainBranch,
+    devBranch: branchMatrix.devBranch,
+    releaseBranch: branchMatrix.releaseBranch,
+    hotfixBranch: branchMatrix.hotfixBranch,
+    branchMatrix,
+    allowedTypes,
+    syncFloatingTags: cfg.syncFloatingTags !== false,
+    branchAuthorAssociations: parseAuthorAssociations(cfg.branchAuthorAssociations),
+    requiredChecks,
+    botReviewer,
+    accountType,
+    autoMerge,
+    ...(gitopsMode ? { gitopsMode } : {}),
+    ...(devQueueLock ? { devQueueLock } : {})
+  }
+}
+
+function boundedBody(rawBody: unknown): string {
+  const str = String(rawBody ?? '')
+  return str.length > MAX_BODY_LENGTH ? str.slice(0, MAX_BODY_LENGTH) : str
+}
+
+export function parseSemver(raw: unknown): ParsedSemver | null {
+  const text = String(raw ?? '').trim()
+  if (text.length > 64) return null
+  const match = text.match(SEMVER_RE)
+  if (!match) return null
+  return {
+    version: `${match[1]}.${match[2]}.${match[3]}${match[4] ? `-${match[4]}.${match[5]}` : ''}`,
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prereleaseChannel: match[4] || null,
+    prereleaseNumber: match[5] !== undefined ? Number(match[5]) : null
+  }
+}
+
+export function compareSemver(a: string | ParsedSemver, b: string | ParsedSemver): number {
+  const pa = typeof a === 'string' ? parseSemver(a) : a
+  const pb = typeof b === 'string' ? parseSemver(b) : b
+  if (!pa || !pb) {
+    throw new GitOpsError(`Invalid SemVer comparison: '${String(a)}' vs '${String(b)}'.`)
+  }
+
+  for (const field of ['major', 'minor', 'patch'] as const) {
+    if (pa[field] !== pb[field]) return pa[field] > pb[field] ? 1 : -1
+  }
+
+  if (!pa.prereleaseChannel && !pb.prereleaseChannel) return 0
+  if (!pa.prereleaseChannel) return 1
+  if (!pb.prereleaseChannel) return -1
+
+  if (pa.prereleaseChannel !== pb.prereleaseChannel) {
+    return pa.prereleaseChannel > pb.prereleaseChannel ? 1 : -1
+  }
+  if ((pa.prereleaseNumber ?? 0) !== (pb.prereleaseNumber ?? 0)) {
+    return (pa.prereleaseNumber ?? 0) > (pb.prereleaseNumber ?? 0) ? 1 : -1
+  }
+  return 0
+}
+
+export function findLatestVersion(
+  tagNames: ReadonlyArray<string | { name: string }>,
+  options: { stableOnly?: boolean } = {}
+): ParsedSemver | null {
+  const parsed: ParsedSemver[] = []
+  for (const raw of tagNames) {
+    const text = String(typeof raw === 'string' ? raw : raw?.name ?? '').trim()
+    if (!text.startsWith('v')) continue
+    const sv = parseSemver(text.slice(1))
+    if (!sv || `v${sv.version}` !== text) continue
+    if (options.stableOnly && sv.prereleaseChannel) continue
+    parsed.push(sv)
+  }
+  if (parsed.length === 0) return null
+  parsed.sort((a, b) => compareSemver(b, a))
+  return parsed[0]!
+}
+
+export function parseReleaseBranchVersion(
+  rawBranch: unknown,
+  releaseStem = 'release'
+): { version: string; tag: string; semver: ParsedSemver } | null {
+  const text = String(rawBranch ?? '').trim()
+  const cleanStem = extractVersionedBranchStem(releaseStem, 'release-branch') ?? 'release'
+  const prefix = `${cleanStem}/v`
+  if (!text.startsWith(prefix)) return null
+  const candidate = text.slice(prefix.length)
+  const semver = parseSemver(candidate)
+  if (!semver || `${prefix}${semver.version}` !== text) return null
+  return { version: semver.version, tag: `v${semver.version}`, semver }
+}
+
+export function isReleaseStagingBranch(rawBranch: unknown, releaseStem = 'release'): boolean {
+  return parseReleaseBranchVersion(rawBranch, releaseStem) !== null
+}
+
+export function parseHotfixBranchVersion(
+  rawBranch: unknown,
+  hotfixStem = 'hotfix'
+): { version: string; tag: string; semver: ParsedSemver } | null {
+  const text = String(rawBranch ?? '').trim()
+  const cleanStem = extractVersionedBranchStem(hotfixStem, 'hotfix-branch')
+  if (!cleanStem) return null
+  const prefix = `${cleanStem}/v`
+  if (!text.startsWith(prefix)) return null
+  const candidate = text.slice(prefix.length)
+  const semver = parseSemver(candidate)
+  if (!semver || `${prefix}${semver.version}` !== text) return null
+  return { version: semver.version, tag: `v${semver.version}`, semver }
+}
+
+export function isHotfixStagingBranch(rawBranch: unknown, hotfixStem = 'hotfix'): boolean {
+  return parseHotfixBranchVersion(rawBranch, hotfixStem) !== null
+}
+
+export interface SemanticVersionCalculation {
+  previousVersion: string | null
+  previousTag: string | null
+  nextVersion: string
+  nextTag: string
+  semver: ParsedSemver
+  bump: 'initial' | 'initial-major' | 'major' | 'minor' | 'patch' | 'prerelease' | 'explicit'
+  breakingNotes: string[]
+  reason: string
+}
+
+export function calculateNextSemanticVersion(options: {
+  existingTagNames?: ReadonlyArray<string | { name: string }>
+  commits?: ReadonlyArray<{ sha?: string; message?: string }>
+  forceBreaking?: boolean
+  forceMinor?: boolean
+  prereleaseChannel?: 'alpha' | 'beta' | 'rc' | null
+  explicitVersion?: string | null
+}): SemanticVersionCalculation {
+  const {
+    existingTagNames = [],
+    commits = [],
+    forceBreaking = false,
+    forceMinor = false,
+    prereleaseChannel = null,
+    explicitVersion = null
+  } = options
+
+  const latest = findLatestVersion(existingTagNames)
+  const previousVersion = latest ? latest.version : null
+  const previousTag = latest ? `v${latest.version}` : null
+
+  const breakingNotes: string[] = []
+  let featCount = 0
+  let fixCount = 0
+  let otherCount = 0
+
+  for (const c of commits) {
+    const msg = boundedBody(c?.message).trim()
+    if (!msg) continue
+    const [firstLine = '', ...rest] = msg.split(/\r?\n/)
+    for (const note of extractBreakingNotes(rest.join('\n'))) {
+      if (!breakingNotes.includes(note)) breakingNotes.push(note)
+    }
+    const headerMatch = firstLine
+      .trim()
+      .match(/^([a-z][a-z0-9-]*)(?:\([^)]+\))?(!)?:\s*(.+)$/)
+    if (headerMatch) {
+      const [, cType, bang, subj] = headerMatch
+      if (cType === 'release' || cType === 'merge') continue
+      if (bang && subj && !breakingNotes.includes(subj.trim())) {
+        breakingNotes.push(subj.trim())
+      }
+      if (cType === 'feat') featCount += 1
+      else if (cType === 'fix') fixCount += 1
+      else otherCount += 1
+    } else {
+      otherCount += 1
+    }
+  }
+
+  if (explicitVersion && String(explicitVersion).trim()) {
+    const parsedExplicit = parseSemver(String(explicitVersion).trim())
+    if (!parsedExplicit) {
+      throw new GitOpsError(
+        `Invalid explicit SemVer version '${explicitVersion}'. Expected 'v<major>.<minor>.<patch>' (or '-alpha.N' / '-beta.N' / '-rc.N').`
+      )
+    }
+    if (latest && compareSemver(parsedExplicit, latest) <= 0) {
+      throw new GitOpsError(
+        `Explicit release version v${parsedExplicit.version} must be strictly higher than latest tag v${latest.version}.`
+      )
+    }
+    if (forceBreaking && breakingNotes.length === 0) {
+      breakingNotes.push(`Major breaking release v${parsedExplicit.version}`)
+    }
+    return {
+      previousVersion,
+      previousTag,
+      nextVersion: parsedExplicit.version,
+      nextTag: `v${parsedExplicit.version}`,
+      semver: parsedExplicit,
+      bump: 'explicit',
+      breakingNotes,
+      reason: `explicit version override (v${parsedExplicit.version})`
+    }
+  }
+
+  const isBreaking = Boolean(forceBreaking) || breakingNotes.length > 0
+  const hasFeat = Boolean(forceMinor) || featCount > 0
+
+  let nextVersionStr: string
+  let bump: SemanticVersionCalculation['bump']
+  let reason: string
+
+  if (!latest) {
+    if (prereleaseChannel) {
+      nextVersionStr = isBreaking
+        ? `1.0.0-${prereleaseChannel}.0`
+        : `0.1.0-${prereleaseChannel}.0`
+      bump = 'prerelease'
+      reason = `initial ${prereleaseChannel} pre-release`
+    } else if (isBreaking) {
+      nextVersionStr = '1.0.0'
+      bump = 'initial-major'
+      reason = forceBreaking
+        ? 'initial major release (--breaking flag)'
+        : 'initial major release (breaking change commit)'
+    } else {
+      nextVersionStr = '0.1.0'
+      bump = 'initial'
+      reason = 'initial release (no existing SemVer tags)'
+    }
+  } else if (prereleaseChannel) {
+    if (latest.prereleaseChannel === prereleaseChannel) {
+      nextVersionStr = `${latest.major}.${latest.minor}.${latest.patch}-${prereleaseChannel}.${(latest.prereleaseNumber ?? 0) + 1}`
+    } else if (isBreaking) {
+      nextVersionStr = `${latest.major + 1}.0.0-${prereleaseChannel}.0`
+    } else if (hasFeat) {
+      nextVersionStr = `${latest.major}.${latest.minor + 1}.0-${prereleaseChannel}.0`
+    } else {
+      nextVersionStr = `${latest.major}.${latest.minor}.${latest.patch + 1}-${prereleaseChannel}.0`
+    }
+    bump = 'prerelease'
+    reason = `${prereleaseChannel} pre-release bump from v${latest.version}`
+  } else if (latest.prereleaseChannel) {
+    if (isBreaking && latest.major === 0) {
+      nextVersionStr = '1.0.0'
+      bump = 'major'
+      reason = `major breaking promotion from v${latest.version}`
+    } else if (isBreaking && !(latest.minor === 0 && latest.patch === 0)) {
+      nextVersionStr = `${latest.major + 1}.0.0`
+      bump = 'major'
+      reason = `major breaking bump from v${latest.version}`
+    } else {
+      nextVersionStr = `${latest.major}.${latest.minor}.${latest.patch}`
+      bump = isBreaking ? 'major' : hasFeat ? 'minor' : 'patch'
+      reason = `graduating pre-release v${latest.version} to stable`
+    }
+  } else if (isBreaking) {
+    nextVersionStr = `${latest.major + 1}.0.0`
+    bump = 'major'
+    reason = forceBreaking
+      ? `major bump (--breaking flag from v${latest.version})`
+      : `major bump (${breakingNotes.length} breaking change${breakingNotes.length === 1 ? '' : 's'} since v${latest.version})`
+  } else if (hasFeat) {
+    nextVersionStr = `${latest.major}.${latest.minor + 1}.0`
+    bump = 'minor'
+    reason = forceMinor
+      ? `minor bump (--minor flag from v${latest.version})`
+      : `minor bump (${featCount} feat commit${featCount === 1 ? '' : 's'} since v${latest.version})`
+  } else {
+    nextVersionStr = `${latest.major}.${latest.minor}.${latest.patch + 1}`
+    bump = 'patch'
+    reason =
+      fixCount > 0
+        ? `patch bump (${fixCount} fix commit${fixCount === 1 ? '' : 's'} since v${latest.version})`
+        : `patch bump (${otherCount || 1} maintenance/chore/docs commit${(otherCount || 1) === 1 ? '' : 's'} since v${latest.version})`
+  }
+
+  const nextSemver = parseSemver(nextVersionStr)!
+  if (forceBreaking && breakingNotes.length === 0) {
+    breakingNotes.push(`Major version release v${nextSemver.version}`)
+  }
+
+  return {
+    previousVersion,
+    previousTag,
+    nextVersion: nextSemver.version,
+    nextTag: `v${nextSemver.version}`,
+    semver: nextSemver,
+    bump,
+    breakingNotes,
+    reason
+  }
+}
+
+export function suggestNextPatchVersion(latest: string | ParsedSemver | null): string {
+  const sv = typeof latest === 'string' ? parseSemver(latest) : latest
+  if (!sv) return '0.1.0'
+  if (sv.prereleaseChannel) {
+    return `${sv.major}.${sv.minor}.${sv.patch}-${sv.prereleaseChannel}.${(sv.prereleaseNumber ?? 0) + 1}`
+  }
+  return `${sv.major}.${sv.minor}.${sv.patch + 1}`
+}
+
+export function toBranchSlug(description: unknown): string {
+  const raw = String(description ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+  let start = 0
+  let end = raw.length
+  while (start < end && raw.charCodeAt(start) === 45) start += 1
+  while (end > start && raw.charCodeAt(end - 1) === 45) end -= 1
+  const bounded = raw.slice(start, end).slice(0, 56)
+  let bEnd = bounded.length
+  while (bEnd > 0 && bounded.charCodeAt(bEnd - 1) === 45) bEnd -= 1
+  const slug = bounded.slice(0, bEnd)
+  return slug || 'task'
+}
+
+export function parseIssueOrPrTitle(
+  rawTitle: unknown,
+  allowedTypes: readonly string[] = DEFAULT_COMMIT_TYPES
+): ParsedIssueOrPrTitle {
+  const title = String(rawTitle ?? '').trim()
+  if (!title || title.length > MAX_TITLE_LENGTH) {
+    throw new GitOpsError(`Issue/PR title must be between 1 and ${MAX_TITLE_LENGTH} characters.`)
+  }
+
+  const safeTypes = allowedTypes.filter((t) => VALID_TYPE_TOKEN_RE.test(t) && t !== 'release')
+  const types = safeTypes.length > 0 ? safeTypes : [...DEFAULT_COMMIT_TYPES]
+
+  const releaseMatch = title.match(RELEASE_TITLE_RE)
+  if (releaseMatch?.[1]) {
+    const semver = parseSemver(releaseMatch[1])!
+    return {
+      kind: 'release',
+      title,
+      version: semver.version,
+      tag: `v${semver.version}`,
+      semver
+    }
+  }
+
+  const workRe = new RegExp(`^(${types.join('|')})(?:\\(([a-z0-9._-]{1,32})\\))?(!)?: ([^\\s].*)$`)
+  const workMatch = title.match(workRe)
+  if (workMatch) {
+    const [, type, scope, bang, description] = workMatch
+    const cleanDesc = description!.trim()
+    const typePrefix = bang ? `${type!}-breaking` : type!
+    return {
+      kind: 'work',
+      title,
+      type: type!,
+      scope: scope || null,
+      breaking: Boolean(bang),
+      description: cleanDesc,
+      branchName: scope
+        ? `${typePrefix}/${toBranchSlug(scope)}/${toBranchSlug(cleanDesc)}`
+        : `${typePrefix}/${toBranchSlug(cleanDesc)}`
+    }
+  }
+
+  throw new GitOpsError(
+    `Invalid title "${title}". Regular titles must start with a Conventional Commit prefix (${types.join(', ')}) — e.g. "chore: update md files" — and release titles must use "release: v<major>.<minor>.<patch>" (e.g. "release: v1.0.0").`
+  )
+}
+
+export function parseReleaseCommitSubject(
+  rawSubject: unknown,
+  mainBranch = 'main'
+): { version: string; tag: string; semver: ParsedSemver } {
+  const subject = String(rawSubject ?? '').trim()
+  if (!subject || subject.length > MAX_TITLE_LENGTH) {
+    throw new GitOpsError(`Invalid release commit subject length on '${mainBranch}'.`)
+  }
+  const match = subject.match(RELEASE_COMMIT_SUBJECT_RE)
+  if (!match?.[1]) {
+    throw new GitOpsError(
+      `HEAD commit on '${mainBranch}' must follow "release: v<version>" (got "${subject}").`
+    )
+  }
+  const semver = parseSemver(match[1])!
+  return { version: semver.version, tag: `v${semver.version}`, semver }
+}
+
+export function stripHtmlComments(text: unknown): string {
+  let current = boundedBody(text)
+  while (true) {
+    const start = current.indexOf('<!--')
+    if (start === -1) break
+    const endStd = current.indexOf('-->', start + 4)
+    const endBang = current.indexOf('--!>', start + 4)
+    let endIdx = -1
+    let endLen = 0
+    if (endStd !== -1 && (endBang === -1 || endStd < endBang)) {
+      endIdx = endStd
+      endLen = 3
+    } else if (endBang !== -1) {
+      endIdx = endBang
+      endLen = 4
+    }
+    if (endIdx === -1) {
+      current = current.slice(0, start)
+      break
+    }
+    current = current.slice(0, start) + current.slice(endIdx + endLen)
+  }
+  return current
+}
+
+export function extractLinkedIssueNumbers(rawBody: unknown): number[] {
+  const clean = stripHtmlComments(rawBody)
+  const fromIssuesBlock = new Set<number>()
+
+  const lines = clean.split(/\r?\n/)
+  let inIssuesBlock = false
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (/^issues\s*:/i.test(trimmed)) {
+      inIssuesBlock = true
+      for (const m of trimmed.matchAll(/#(\d+)\b/g)) fromIssuesBlock.add(Number(m[1]))
+      continue
+    }
+    if (inIssuesBlock) {
+      if (/^(?:commits?|release\s+notes?|summary|---+|##+\s)/i.test(trimmed)) {
+        inIssuesBlock = false
+        continue
+      }
+      if (trimmed === '') {
+        if (fromIssuesBlock.size > 0) inIssuesBlock = false
+        continue
+      }
+      if (!/^[-*]\s/.test(trimmed)) {
+        inIssuesBlock = false
+        continue
+      }
+      for (const m of trimmed.matchAll(/#(\d+)\b/g)) fromIssuesBlock.add(Number(m[1]))
+    }
+  }
+
+  if (fromIssuesBlock.size > 0) {
+    return [...fromIssuesBlock]
+  }
+
+  const fromKeywords = new Set<number>()
+  for (const match of clean.matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b/gi)) {
+    fromKeywords.add(Number(match[1]))
+  }
+  return [...fromKeywords]
+}
+
+export function extractReleaseSummary(
+  rawBody: unknown,
+  options: { stripBreakingLines?: boolean } = {}
+): string {
+  const clean = stripHtmlComments(rawBody)
+  const lines = clean.split(/\r?\n/)
+  const kept: string[] = []
+  let skippingListBlock = false
+  let sawListItem = false
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+
+    if (/^\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(?:#\d+)?\s*$/i.test(trimmed)) {
+      continue
+    }
+    if (options.stripBreakingLines && /^BREAKING[ -]CHANGES?\s*:/i.test(trimmed)) {
+      continue
+    }
+    if (/^(?:issues?|commits?)\s*:/i.test(trimmed)) {
+      skippingListBlock = true
+      sawListItem = false
+      continue
+    }
+    if (skippingListBlock) {
+      if (/^[-*]\s/.test(trimmed)) {
+        sawListItem = true
+        continue
+      }
+      if (trimmed === '' && !sawListItem) {
+        continue
+      }
+      skippingListBlock = false
+      sawListItem = false
+      if (trimmed === '') continue
+    }
+    if (/^release\s+notes?\s*:\s*$/i.test(trimmed) || /^##+\s*release\s+notes?\s*$/i.test(trimmed)) {
+      continue
+    }
+    const inlineMatch = trimmed.match(/^release\s+notes?\s*:\s*(.+)$/i)
+    if (inlineMatch?.[1]) {
+      kept.push(inlineMatch[1].trim())
+      continue
+    }
+    kept.push(line)
+  }
+
+  return kept.join('\n').trim()
+}
+
+export function extractBreakingNotes(text: unknown): string[] {
+  const clean = stripHtmlComments(text)
+  const notes: string[] = []
+  for (const line of clean.split(/\r?\n/)) {
+    const m = line.trim().match(/^BREAKING[ -]CHANGES?\s*:\s*(.+)$/)
+    if (m?.[1]) notes.push(m[1].trim())
+  }
+  return notes
+}
+
+export function hasBreakingChangeMarker(text: unknown): boolean {
+  return extractBreakingNotes(text).length > 0
+}
+
+export function hasBreakingCommit(commits: ReadonlyArray<{ message?: string }>): boolean {
+  return commits.some(
+    ({ message }) =>
+      /^[a-z][a-z0-9-]*(?:\([^)]+\))?!:/m.test(boundedBody(message)) ||
+      hasBreakingChangeMarker(message)
+  )
+}
+
+function singleLine(text: unknown): string {
+  return String(text ?? '')
+    .replace(/<!--/g, '< !--')
+    .replace(/--!?>/g, '-- >')
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+}
+
+export function buildPrDescription(options: {
+  issue: { number: number; title: string } | null
+  commits?: ReadonlyArray<{ sha: string; message: string }>
+  existingBody?: string
+  isRelease?: boolean
+}): string {
+  const { issue, commits = [], existingBody = '' } = options
+  const breakingSet: string[] = []
+  for (const note of extractBreakingNotes(existingBody)) {
+    const cleanNote = singleLine(note)
+    if (cleanNote && !breakingSet.includes(cleanNote)) breakingSet.push(cleanNote)
+  }
+  if (issue?.title) {
+    const bangIdx = issue.title.indexOf('!: ')
+    if (bangIdx > 0) {
+      const issueBreaking = singleLine(issue.title.slice(bangIdx + 3))
+      if (issueBreaking && !breakingSet.includes(issueBreaking)) breakingSet.push(issueBreaking)
+    }
+  }
+  for (const c of commits) {
+    const rawMsg = boundedBody(c?.message).trim()
+    if (!rawMsg) continue
+    const [firstLine = '', ...rest] = rawMsg.split(/\r?\n/)
+    const bangMatch = firstLine.trim().match(/^[a-z][a-z0-9-]*(?:\([^)]+\))?!:\s*(.+)$/)
+    if (bangMatch?.[1]) {
+      const subj = singleLine(bangMatch[1])
+      if (subj && !breakingSet.includes(subj)) breakingSet.push(subj)
+    }
+    for (const note of extractBreakingNotes(rest.join('\n'))) {
+      const cleanNote = singleLine(note)
+      if (cleanNote && !breakingSet.includes(cleanNote)) breakingSet.push(cleanNote)
+    }
+  }
+
+  const topSections: string[] = []
+  if (breakingSet.length > 0) {
+    topSections.push(breakingSet.map((n) => `BREAKING CHANGE: ${n}`).join('\n'))
+  }
+
+  const extraNotes = extractReleaseSummary(existingBody, { stripBreakingLines: true })
+  if (extraNotes) {
+    topSections.push(extraNotes)
+  }
+
+  const metaSections: string[] = []
+  if (issue && typeof issue.number === 'number' && issue.title) {
+    metaSections.push(`issues:\n- ${singleLine(issue.title)} (#${issue.number})`)
+  }
+
+  const commitLines = commits
+    .filter((c) => c && typeof c.sha === 'string' && c.sha.length >= 7)
+    .map((c) => {
+      const subject = singleLine(String(c.message || '').split(/\r?\n/)[0]) || 'commit'
+      return `- ${subject} (${c.sha.slice(0, 7)})`
+    })
+
+  if (commitLines.length > 0) {
+    metaSections.push(`commits:\n${commitLines.join('\n')}`)
+  }
+
+  return [...topSections, ...metaSections].filter(Boolean).join('\n\n')
+}
+
+function matchesAnyPrefix(branchName: string, prefixes: readonly string[]): boolean {
+  const value = String(branchName ?? '').trim()
+  return prefixes.some((prefix) => value.startsWith(prefix) && value.length > prefix.length)
+}
+
+export function resolveTargetBranchRule(
+  matrix: BranchMatrix,
+  baseRef: string
+): TargetBranchRule | undefined {
+  const direct = matrix.targets.get(baseRef)
+  if (direct) return direct
+  const releaseStem = matrix.releaseBranch || 'release'
+  if (isReleaseStagingBranch(baseRef, releaseStem)) {
+    return {
+      kind: 'hotfix',
+      allowedSources: [],
+      allowedPrefixes: [...DEFAULT_RELEASE_BRANCH_ALLOWED_PREFIXES],
+      allowedBots: [],
+      sameRepoForSources: true
+    }
+  }
+  if (matrix.hotfixBranch && isHotfixStagingBranch(baseRef, matrix.hotfixBranch)) {
+    return {
+      kind: 'hotfix',
+      allowedSources: [],
+      allowedPrefixes: [
+        ...(matrix.targets.get(matrix.hotfixBranch)?.allowedPrefixes ??
+          DEFAULT_HOTFIX_ALLOWED_PREFIXES)
+      ],
+      allowedBots: [],
+      sameRepoForSources: true
+    }
+  }
+  return undefined
+}
+
+export function validatePullRequest(options: {
+  prTitle: string
+  prBody: string
+  baseRef: string
+  headRef: string
+  mainBranch?: string
+  devBranch?: string
+  releaseBranch?: string | null
+  hotfixBranch?: string | null
+  allowedTypes?: readonly string[]
+  branchMatrix?: BranchMatrix | null
+  isSameRepo?: boolean
+  authorLogin?: string
+  authorType?: string
+  linkedIssues?: LinkedIssueRef[]
+  existingTagNames?: ReadonlyArray<string | { name: string }>
+  allowedIssueAuthorAssociations?: Set<string> | null
+}): {
+  ok: boolean
+  errors: string[]
+  parsedTitle: ParsedIssueOrPrTitle | null
+  isTrustedBot?: boolean
+} {
+  const {
+    prTitle,
+    prBody,
+    baseRef,
+    headRef,
+    mainBranch = 'main',
+    devBranch = 'dev',
+    releaseBranch = 'release/v*',
+    hotfixBranch = 'hotfix',
+    allowedTypes = DEFAULT_COMMIT_TYPES,
+    branchMatrix = null,
+    isSameRepo = true,
+    authorLogin = '',
+    authorType = '',
+    linkedIssues = [],
+    existingTagNames = [],
+    allowedIssueAuthorAssociations = null
+  } = options
+
+  const errors: string[] = []
+  const title = String(prTitle ?? '').trim()
+  const matrix =
+    branchMatrix ||
+    buildBranchMatrix({
+      mainBranch,
+      devBranch,
+      releaseBranch,
+      hotfixBranch,
+      allowedTypes
+    })
+  const releaseStem =
+    matrix.releaseBranch || extractVersionedBranchStem(releaseBranch, 'release-branch') || 'release'
+
+  const targetRule = resolveTargetBranchRule(matrix, baseRef)
+  if (!targetRule) {
+    const allowedTargets = [
+      ...[...matrix.targets.keys()].map((b) => `'${b}'`),
+      ...(matrix.hotfixBranch ? [`'${matrix.hotfixBranch}/v<semver>'`] : []),
+      `'${releaseStem}/v<semver>'`
+    ].join(', ')
+    errors.push(`Pull Requests may only target ${allowedTargets} (got '${baseRef}').`)
+    return { ok: false, errors, parsedTitle: null }
+  }
+
+  const matchedBot = matchTrustedBotRule({
+    headRef,
+    authorLogin,
+    authorType,
+    isSameRepo,
+    botRules: targetRule.allowedBots
+  })
+  if (matchedBot) {
+    if (!title || title.length > MAX_TITLE_LENGTH) {
+      errors.push(`Bot Pull Request title must be between 1 and ${MAX_TITLE_LENGTH} characters.`)
+    } else if (RELEASE_TITLE_RE.test(title) && targetRule.kind !== 'release') {
+      errors.push(`Bot Pull Request targeting '${baseRef}' must not use a 'release: v...' title.`)
+    }
+    return { ok: errors.length === 0, errors, parsedTitle: null, isTrustedBot: true }
+  }
+
+  const isExactAllowedIntegrationSource =
+    targetRule.kind === 'integration' && targetRule.allowedSources.includes(headRef)
+  if (isExactAllowedIntegrationSource) {
+    if (targetRule.sameRepoForSources && !isSameRepo) {
+      errors.push(
+        `Pull Requests from '${headRef}' into '${baseRef}' must originate from the same repository, not a fork.`
+      )
+      return { ok: false, errors, parsedTitle: null }
+    }
+    if (linkedIssues.length > 1) {
+      errors.push(
+        `1 Pull Request may link at most 1 Issue (found ${linkedIssues.length}: ${linkedIssues.map((i) => `#${i.number}`).join(', ')}).`
+      )
+    } else if (linkedIssues.length === 1) {
+      const issue = linkedIssues[0]!
+      if (issue.isPullRequest) {
+        errors.push(`#${issue.number} is a Pull Request, not an Issue.`)
+      } else if (String(issue.title).trim() !== title) {
+        errors.push(
+          `Pull Request title "${title}" must match Issue #${issue.number} title "${String(issue.title).trim()}" (1 PR = 1 Issue).`
+        )
+      }
+    }
+    if (!title || title.length > MAX_TITLE_LENGTH) {
+      errors.push(`Pull Request title must be between 1 and ${MAX_TITLE_LENGTH} characters.`)
+    }
+    return {
+      ok: errors.length === 0,
+      errors,
+      parsedTitle: null,
+      ...(String(authorType).trim() === 'Bot' ? { isTrustedBot: true } : {})
+    }
+  }
+
+  if (String(authorType).trim() === 'Bot' && !matchedBot) {
+    errors.push(`Bot '${authorLogin}' from branch '${headRef}' is not permitted to target '${baseRef}'.`)
+    return { ok: false, errors, parsedTitle: null }
+  }
+
+  let parsedTitle: ParsedIssueOrPrTitle | null = null
+  try {
+    parsedTitle = parseIssueOrPrTitle(title, allowedTypes)
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err))
+  }
+
+  if (linkedIssues.length === 0) {
+    errors.push(
+      'Every Pull Request must link to 1 relevant Issue (e.g. `Closes #12` or `issues:\\n- <issue-title> (#12)`).'
+    )
+  } else if (linkedIssues.length > 1) {
+    errors.push(
+      `1 Pull Request must link to exactly 1 Issue (found ${linkedIssues.length}: ${linkedIssues.map((i) => `#${i.number}`).join(', ')}).`
+    )
+  } else {
+    const issue = linkedIssues[0]!
+    if (issue.isPullRequest) {
+      errors.push(`#${issue.number} is a Pull Request, not an Issue. Link the relevant Issue instead.`)
+    } else {
+      if (issue.state && String(issue.state).trim().toLowerCase() !== 'open') {
+        errors.push(
+          `Issue #${issue.number} is already ${issue.state}. Open a new Issue or reopen #${issue.number} to satisfy 1 Issue = 1 PR.`
+        )
+      }
+      if (String(issue.title).trim() !== title) {
+        errors.push(
+          `Pull Request title "${title}" must match Issue #${issue.number} title "${String(issue.title).trim()}" (1 PR = 1 Issue).`
+        )
+      }
+    }
+  }
+
+  const sourceMatched =
+    targetRule.allowedSources.includes(headRef) && (!targetRule.sameRepoForSources || isSameRepo)
+  const prefixMatched =
+    matchesAnyPrefix(headRef, targetRule.allowedPrefixes) &&
+    (!targetRule.sameRepoForSources || targetRule.kind !== 'release' || isSameRepo)
+
+  if (!sourceMatched && !prefixMatched) {
+    const allowedDesc = [
+      ...targetRule.allowedSources.map((s) => `'${s}'`),
+      ...targetRule.allowedPrefixes.map((p) => `'${p}*'`),
+      ...targetRule.allowedBots.map((b) => (b.actor ? `${b.actor} ('${b.prefix}*')` : `'${b.prefix}*'`))
+    ].join(', ')
+    errors.push(
+      `Branch '${baseRef}' only accepts Pull Requests from ${allowedDesc || 'configured sources'} (got '${headRef}'${!isSameRepo ? ' from fork' : ''}).`
+    )
+  }
+
+  if (targetRule.kind === 'release') {
+    if (parsedTitle && parsedTitle.kind !== 'release') {
+      errors.push(
+        `Pull Requests targeting '${baseRef}' must be named "release: v<version>" (e.g. "release: v1.0.0").`
+      )
+    }
+
+    if (headRef.startsWith(`${releaseStem}/`)) {
+      const branchRel = parseReleaseBranchVersion(headRef, releaseStem)
+      if (!branchRel) {
+        errors.push(
+          `Release branch '${headRef}' must follow "${releaseStem}/v<major>.<minor>.<patch>" (e.g. "${releaseStem}/v0.1.0").`
+        )
+      } else if (parsedTitle && parsedTitle.kind === 'release' && branchRel.tag !== parsedTitle.tag) {
+        errors.push(
+          `Release branch '${headRef}' must match Pull Request version '${parsedTitle.tag}' (expected branch '${releaseStem}/${parsedTitle.tag}').`
+        )
+      }
+    } else if (matrix.hotfixBranch && headRef.startsWith(`${matrix.hotfixBranch}/`)) {
+      const branchHf = parseHotfixBranchVersion(headRef, matrix.hotfixBranch)
+      if (!branchHf) {
+        errors.push(
+          `Hotfix branch '${headRef}' must follow "${matrix.hotfixBranch}/v<major>.<minor>.<patch>" (e.g. "${matrix.hotfixBranch}/v0.1.1").`
+        )
+      } else if (parsedTitle && parsedTitle.kind === 'release' && branchHf.tag !== parsedTitle.tag) {
+        errors.push(
+          `Hotfix branch '${headRef}' must match Pull Request version '${parsedTitle.tag}' (expected branch '${matrix.hotfixBranch}/${parsedTitle.tag}').`
+        )
+      }
+    }
+
+    if (
+      linkedIssues.length === 1 &&
+      !linkedIssues[0]!.isPullRequest &&
+      allowedIssueAuthorAssociations &&
+      !allowedIssueAuthorAssociations.has('*') &&
+      linkedIssues[0]!.authorAssociation &&
+      !allowedIssueAuthorAssociations.has(String(linkedIssues[0]!.authorAssociation).trim().toUpperCase())
+    ) {
+      errors.push(
+        `Release Pull Request cannot link Issue #${linkedIssues[0]!.number} opened by untrusted author association '${linkedIssues[0]!.authorAssociation}'.`
+      )
+    }
+
+    if (parsedTitle && parsedTitle.kind === 'release') {
+      const latest = findLatestVersion(existingTagNames)
+      if (latest && compareSemver(parsedTitle.semver, latest) <= 0) {
+        const nextSuggested = suggestNextPatchVersion(latest)
+        errors.push(
+          `Release version v${parsedTitle.version} must be strictly higher than existing release v${latest.version}. Please rename this Pull Request (and its linked Issue) to a higher version such as "release: v${nextSuggested}".`
+        )
+      }
+
+      if (latest && parsedTitle.semver.major > latest.major && !hasBreakingChangeMarker(prBody)) {
+        errors.push(
+          `Release v${parsedTitle.version} increments the MAJOR version from v${latest.version}; you must include "BREAKING CHANGE: <explanation>" at the top of the Pull Request description.`
+        )
+      }
+    }
+  } else if (targetRule.kind === 'hotfix') {
+    const hotfixCommitTypes = targetRule.allowedPrefixes
+      .map((p) => p.slice(0, -1))
+      .filter((t) => allowedTypes.includes(t))
+    if (parsedTitle && parsedTitle.kind !== 'work') {
+      errors.push(`Pull Requests targeting '${baseRef}' must use a 'fix: ...' commit title, not "${title}".`)
+    } else if (parsedTitle && parsedTitle.kind === 'work') {
+      if (parsedTitle.breaking && !targetRule.allowedPrefixes.includes(`${parsedTitle.type}-breaking/`)) {
+        errors.push(
+          `Pull Requests targeting '${baseRef}' must not introduce breaking changes ("${title}"). Ship breaking changes via '${devBranch}' and a new major release instead.`
+        )
+      } else if (hotfixCommitTypes.length > 0 && !hotfixCommitTypes.includes(parsedTitle.type)) {
+        errors.push(
+          `Pull Requests targeting '${baseRef}' must use ${hotfixCommitTypes.map((t) => `'${t}: ...'`).join(' or ')} (got "${title}").`
+        )
+      } else if (
+        !sourceMatched &&
+        prefixMatched &&
+        !(
+          headRef.startsWith(`${parsedTitle.type}/`) ||
+          (parsedTitle.breaking && headRef.startsWith(`${parsedTitle.type}-breaking/`))
+        )
+      ) {
+        const expectedHotfixPrefix = parsedTitle.breaking
+          ? `${parsedTitle.type}-breaking/`
+          : `${parsedTitle.type}/`
+        errors.push(
+          `Branch '${headRef}' must match commit type '${parsedTitle.type}${parsedTitle.breaking ? '!' : ''}:' (expected prefix '${expectedHotfixPrefix}').`
+        )
+      }
+    }
+  } else if (targetRule.kind === 'integration') {
+    if (parsedTitle && parsedTitle.kind === 'release') {
+      errors.push(
+        `Pull Requests targeting '${baseRef}' must use a Conventional Commit title (e.g. "feat: ..."), not "${title}".`
+      )
+    } else if (parsedTitle && parsedTitle.kind === 'work' && !sourceMatched && prefixMatched) {
+      const typedPrefixes = targetRule.allowedPrefixes.filter((p) =>
+        allowedTypes.includes(p.slice(0, -1))
+      )
+      if (typedPrefixes.length > 0) {
+        const expectedPrefix = `${parsedTitle.type}/`
+        const breakingPrefix = `${parsedTitle.type}-breaking/`
+        if (!targetRule.allowedPrefixes.includes(expectedPrefix)) {
+          errors.push(
+            `Pull Requests targeting '${baseRef}' must use ${typedPrefixes.map((p) => `'${p.slice(0, -1)}: ...'`).join(', ')} (got "${title}").`
+          )
+        } else if (
+          !(
+            headRef.startsWith(expectedPrefix) ||
+            (parsedTitle.breaking && headRef.startsWith(breakingPrefix))
+          )
+        ) {
+          errors.push(
+            `Branch '${headRef}' must match commit type '${parsedTitle.type}${parsedTitle.breaking ? '!' : ''}:' (expected prefix '${parsedTitle.breaking ? breakingPrefix : expectedPrefix}').`
+          )
+        }
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors, parsedTitle }
+}
+
+function linkifySubject(subject: string, repoWebUrl: string): string {
+  return subject.replace(/#(\d+)\b/g, `[#$1](${repoWebUrl}/issues/$1)`)
+}
+
+export function generateChangelogMarkdown(options: {
+  version: string
+  previousTag?: string | null
+  currentTag: string
+  repoWebUrl: string
+  dateIso?: string
+  commits?: ReadonlyArray<{ sha?: string; hash?: string; message?: string }>
+  headBody?: string
+}): string {
+  const {
+    version,
+    previousTag = null,
+    currentTag,
+    repoWebUrl,
+    dateIso = new Date().toISOString().slice(0, 10),
+    commits = [],
+    headBody = ''
+  } = options
+
+  const datePart = String(dateIso).slice(0, 10)
+  const headingTitle = previousTag
+    ? `[${version}](${repoWebUrl}/compare/${previousTag}...${currentTag})`
+    : version
+  const sections = new Map<string, string[]>(TYPE_SECTIONS.map(([type]) => [type, []]))
+  const otherSection: string[] = []
+  const breakingItems = [...extractBreakingNotes(headBody)]
+
+  for (const item of commits) {
+    const hash = String(item.hash || item.sha || '').trim()
+    const shortHash = hash.slice(0, 7)
+    const fullMessage = boundedBody(item.message).trim()
+    if (!fullMessage) continue
+
+    const [firstLine, ...restLines] = fullMessage.split(/\r?\n/)
+    const bodyText = restLines.join('\n')
+    for (const note of extractBreakingNotes(bodyText)) {
+      if (!breakingItems.includes(note)) breakingItems.push(note)
+    }
+
+    const m = firstLine!.trim().match(/^([a-z][a-z0-9-]*)(?:\(([^)]+)\))?(!)?:\s*(.+)$/)
+    if (!m) continue
+    const [, type, scope, bang, rawSubject] = m
+    if (type === 'release' || type === 'merge') continue
+
+    const cleanSubj = rawSubject!.trim()
+    const subject = linkifySubject(cleanSubj, repoWebUrl)
+    if (bang && !breakingItems.includes(cleanSubj)) {
+      breakingItems.push(cleanSubj)
+    }
+
+    const scopePrefix = scope ? `**${scope}:** ` : ''
+    const commitLink = /^[0-9a-f]{7,64}$/i.test(hash)
+      ? ` ([${shortHash}](${repoWebUrl}/commit/${hash}))`
+      : ''
+    const bullet = `* ${scopePrefix}${subject}${commitLink}`
+
+    const list = sections.get(type!)
+    if (list) {
+      list.push(bullet)
+    } else {
+      otherSection.push(bullet)
+    }
+  }
+
+  const out = [`## ${headingTitle} (${datePart})`]
+
+  if (breakingItems.length > 0) {
+    out.push(
+      '',
+      '### ⚠ BREAKING CHANGES',
+      '',
+      ...breakingItems.map((n) => `* ${linkifySubject(n, repoWebUrl)}`)
+    )
+  }
+
+  for (const [type, sectionTitle] of TYPE_SECTIONS) {
+    const items = sections.get(type)
+    if (items && items.length > 0) {
+      out.push('', `### ${sectionTitle}`, '', ...items)
+    }
+  }
+
+  if (otherSection.length > 0) {
+    out.push('', '### Other Changes', '', ...otherSection)
+  }
+
+  return out.join('\n')
+}
