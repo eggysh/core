@@ -504,6 +504,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       checks: write
+      contents: write
       issues: write
       pull-requests: write
     steps:
@@ -781,13 +782,14 @@ ${validateStep}
           github-token: \${{ steps.token.outputs.token }}${branchBlock}
 
   close-linked-issue:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    if: github.event_name == 'pull_request_target' && github.event.action == 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
       group: pr-close-\${{ github.event.pull_request.number }}
       cancel-in-progress: false
     permissions:
+      contents: write
       issues: write
       pull-requests: read
     steps:
