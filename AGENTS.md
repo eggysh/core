@@ -1,3 +1,8 @@
+@eggy/GITFLOW_STRICT.md
+@eggy/AI_AUTOPILOT.md
+@eggy/PRODUCTION_READINESS.md
+@eggy/THIRD_PARTY_STACK.md
+
 # AGENTS.md
 
 Instructions for AI coding agents working in **@eggysh/core** (the zero-runtime-dependency Node 24 TypeScript Single Source of Truth library for the Eggy ecosystem).
@@ -17,4 +22,4 @@ Mandatory specifications referenced by this repository:
 
 1. **Zero npm runtime dependencies.** Never add `"dependencies"` to `package.json`; keep all modules strictly on Node 24 built-ins and pure TypeScript.
 2. **Fail closed & prevent shell/workflow injection.** Sanitize workflow messages, pin every generated GitHub Action to a 40-char commit SHA, and enforce `redirect: "error"` + `AbortSignal.timeout(...)` on HTTP helpers.
-3. **Strict Eggy GitFlow & post-task auto-commit (`eggy/GITFLOW_STRICT.md`).** Run `pnpm verify` before finishing. Never commit directly on protected branches (`main`, `dev`, `release/*`, `hotfix/*`) and never push, tag, release, or publish unless explicitly requested by the user. Whenever a task on an active work branch (`<type>/<slug>`) passes 100% of unit tests, security checks, typechecks, and verifiers, always sync from `origin/dev` first, resolve any conflicts semantically, re-check uncommitted files (`eggy commit --check`) until 100% pass, and auto-commit locally via `eggy commit` (without pushing).
+3. **Strict Eggy GitFlow & per-prompt local auto-commit (`1 prompt completed = 1 new commit` via `eggy commit` — `eggy/GITFLOW_STRICT.md`).** Run `pnpm verify` before finishing. Never commit directly on protected branches (`main`, `dev`, `release/*`, `hotfix/*`) and never push, tag, release, or publish unless explicitly requested by the user. Every single time you finish executing **any** user prompt that modifies, adds, or deletes any file (`git status --porcelain` non-empty; pure read-only Q&A with 0 changed files skips committing) and passes 100% of unit tests, security checks, SSoT parity checks, typechecks, and verifiers, always sync from `origin/dev` first, resolve any conflicts semantically, fast re-check uncommitted files (`eggy commit --check`) until 100% pass, and **before ending your reply**, auto-commit locally via `eggy commit --check` (or `npx --yes @eggysh/cli commit --check` if `eggy` is not globally in `PATH`, without pushing).

@@ -243,6 +243,9 @@ for (const [docPath, marker] of [
   ["AGENTS.md", "eggy/GITFLOW_STRICT.md"],
   ["AGENTS.md", "eggy/PRODUCTION_READINESS.md"],
   ["AGENTS.md", "eggy/AI_AUTOPILOT.md"],
+  ["AGENTS.md", "eggy commit"],
+  ["eggy/GITFLOW_STRICT.md", "eggy commit"],
+  ["eggy/AI_AUTOPILOT.md", "eggy commit"],
   ["CLAUDE.md", "@eggy/GITFLOW_STRICT.md"],
   ["CLAUDE.md", "@eggy/PRODUCTION_READINESS.md"],
   ["CLAUDE.md", "@eggy/AI_AUTOPILOT.md"],
@@ -251,6 +254,7 @@ for (const [docPath, marker] of [
   ["GEMINI.md", "@eggy/AI_AUTOPILOT.md"],
   [".github/copilot-instructions.md", "eggy/GITFLOW_STRICT.md"],
   [".github/copilot-instructions.md", "eggy/PRODUCTION_READINESS.md"],
+  [".github/copilot-instructions.md", "eggy commit"],
 ]) {
   const full = join(ROOT_DIR, docPath);
   if (existsSync(full)) {
