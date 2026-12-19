@@ -753,6 +753,13 @@ updates:
       prefix: "chore"
     schedule:
       interval: weekly
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
+      github-actions:
+        patterns:
+          - "*"
   - package-ecosystem: npm
     directory: /
     target-branch: ${JSON.stringify(devBranch)}

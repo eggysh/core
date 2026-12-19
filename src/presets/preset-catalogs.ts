@@ -884,13 +884,25 @@ export function isValidNpmPackageName(raw: string | undefined | null): boolean {
   return /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(clean)
 }
 
+function trimLeadingChar(value: string, charCode: number): string {
+  let start = 0
+  while (start < value.length && value.charCodeAt(start) === charCode) {
+    start += 1
+  }
+  return value.slice(start)
+}
+
+function trimTrailingChar(value: string, charCode: number): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === charCode) {
+    end -= 1
+  }
+  return value.slice(0, end)
+}
+
 export function normalizeNpmPackageScope(raw: string | undefined | null): string {
-  return String(raw ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^@+/, '')
-    .replace(/\/+$/, '')
-    .replace(/\s+/g, '')
+  const base = String(raw ?? '').trim().toLowerCase()
+  return trimTrailingChar(trimLeadingChar(base, 64), 47).replace(/\s+/g, '')
 }
 
 export function isValidNpmPackageScope(raw: string | undefined | null): boolean {
@@ -934,7 +946,7 @@ export function resolveEffectiveNpmPackageName(params: {
 
   const strippedBare = rawName.startsWith('@') && rawName.includes('/')
     ? rawName.slice(rawName.indexOf('/') + 1)
-    : rawName.replace(/^@+/, '')
+    : trimLeadingChar(rawName, 64)
   const bareSlug =
     strippedBare && isValidNpmPackageName(strippedBare)
       ? strippedBare

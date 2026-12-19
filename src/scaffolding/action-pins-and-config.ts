@@ -153,12 +153,12 @@ export const PUBLISHED_ACTION_REFS = {
     'sigstore/cosign-installer@3454372f43399081ed03b604cbefbe029fe80a16 # v3.8.1',
   tailscale:
     'tailscale/github-action@39453e845c2eb9bdd8fb9bf2fb2ad6b8be93640a # v3.2.0',
-  codecov: 'codecov/codecov-action@671740ac38dd9b0130fbe1cec585b89eea48d3de # v5.5.2',
+  codecov: 'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1',
   dependencyReview:
-    'actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0',
-  codeqlInit: 'github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+    'actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1',
+  codeqlInit: 'github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7',
   codeqlAnalyze:
-    'github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+    'github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7',
   tokenSetup: 'mnrendra/eggy-token-setup@6398dd3fea1f931eb2cfbdfa073aa44992135f49 # v0.1.0',
   gitops: 'mnrendra/eggy-gitops@2ab9954e11e7c3f341d5043d3dcd012f1b813652 # v0.1.1',
   eggyAppPlaceholder: 'eggysh/gitops@0000000000000000000000000000000000000000 # v0.1.0'

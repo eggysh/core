@@ -526,14 +526,12 @@ export interface GitHubAppStageManifestSpec {
 }
 
 function normalizeGitHubAppSlug(raw: string): string {
-  return (
-    raw
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/-{2,}/g, '-')
-      .replace(/^-+|-+$/g, '') || 'github-app'
-  )
+  const collapsed = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+  return trimEdgeHyphensMkt(collapsed) || 'github-app'
 }
 
 export function buildGitHubAppManifestJson(params: {
