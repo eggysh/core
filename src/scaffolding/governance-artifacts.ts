@@ -23,6 +23,7 @@ import {
 import {
   buildEggyAiAutopilotMarkdown,
   buildEggyDirectoryReadme,
+  buildEggyGitflowStrictMarkdown,
   buildFullstackAppBlueprintMarkdown,
   buildFullstackUiBlocksTsx,
   buildIntegrationsBlueprintTs,
@@ -674,6 +675,7 @@ export function generateAllConfigurationArtifacts(
     `/.github/ @${cleanHandle}`,
     `/.githooks/ @${cleanHandle}`,
     `/eggy/ @${cleanHandle}`,
+    `/eggy/GITFLOW_STRICT.md @${cleanHandle}`,
     `/.gitattributes @${cleanHandle}`,
     `/.editorconfig @${cleanHandle}`,
     `/SECURITY.md @${cleanHandle}`,
@@ -723,7 +725,10 @@ export function generateAllConfigurationArtifacts(
       codeownersLines.push(`/action.yml @${cleanHandle}`)
     }
     if (projectPublishesGitHubApp(projectType)) {
-      codeownersLines.push(`/app-manifest.json @${cleanHandle}`)
+      codeownersLines.push(
+        `/app-manifest.json @${cleanHandle}`,
+        `/github-apps/ @${cleanHandle}`
+      )
     }
   }
   codeownersLines.push('')
@@ -748,6 +753,13 @@ updates:
       prefix: "chore"
     schedule:
       interval: weekly
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
+      github-actions:
+        patterns:
+          - "*"
   - package-ecosystem: npm
     directory: /
     target-branch: ${JSON.stringify(devBranch)}
@@ -884,6 +896,18 @@ changelog:
     description:
       'Centralized Eggy World-Class Production Hub index (Non-AI CLI mode + Prompt-Only AI Autopilot mode).',
     content: buildEggyDirectoryReadme(blueprintParams)
+  })
+  out.push({
+    path: 'eggy/GITFLOW_STRICT.md',
+    category: 'governance',
+    description:
+      'Zero-exception Eggy GitFlow & deployment discipline specification prohibiting out-of-band deployments before governed PR merge & SemVer release.',
+    content: buildEggyGitflowStrictMarkdown({
+      repoName: safeRepoName,
+      mainBranch,
+      devBranch,
+      hotfixBranch
+    })
   })
   out.push({
     path: 'eggy/AI_AUTOPILOT.md',
@@ -1241,6 +1265,7 @@ changelog:
     }
 
     const importHeaders = [
+      '@eggy/GITFLOW_STRICT.md',
       '@eggy/AI_AUTOPILOT.md',
       ...(validShadcn ? ['@eggy/DESIGN_SYSTEM.md'] : []),
       ...(hasNextJs ? ['@eggy/NEXTJS_BEST_PRACTICES.md'] : []),
@@ -1273,8 +1298,8 @@ changelog:
 
     const ruleItems = [
       '1. **Exclusive `pnpm`, GitHub supply-chain, & production safety (`eggy/PRODUCTION_READINESS.md` & `eggy/THIRD_PARTY_STACK.md`).** Use `pnpm` exclusively (`package-lock.json` and `yarn.lock` are forbidden). Never commit secrets (`.env*`, `*.pem`), never bypass `.githooks/pre-commit`, pin third-party GitHub Actions to full 40-char commit SHAs with `persist-credentials: false`, keep CodeQL & Dependency Review active, reuse zero-bloat blueprints in `eggy/scaffolding/*`, and pass `node scripts/verify-production-readiness.mjs`.',
-      `2. **Prompt-first AI Autopilot & GitOps discipline (\`eggy/AI_AUTOPILOT.md\`).** Direct commits and local merges on ${protectedList.map((b) => `\`${b}\``).join(', ')} are blocked; work on linked topic branches from \`${devBranch}\` (\`<type>: <summary>\` for work tasks, \`release: v<version>\` for releases into \`${mainBranch}\`). For urgent production fixes, run \`eggy hotfix <slug>\` to branch \`fix/<slug>\` from \`${hotfixBranch ?? 'hotfix'}\` (cut from \`${mainBranch}\`), squash-merge \`fix/<slug> -> ${hotfixBranch ?? 'hotfix'}\` via \`eggy push\` (ensuring GitHub-signed commits even when local commits are unsigned), and release \`${hotfixBranch ?? 'hotfix'} -> ${mainBranch}\` (which automatically syncs 100% of \`${mainBranch}\` commit hashes back into \`${devBranch}\`). Do not commit, tag, or push unless explicitly requested by the user.`,
-      `3. **Base-branch (\`origin/${devBranch}\`) up-to-date invariant & AI automated conflict resolution.** Before pushing, the active work branch MUST be 100% up to date with \`origin/${devBranch}\` (\`HEAD..origin/${devBranch} == 0\`). \`eggy push\` intentionally fails closed (exit code \`1\`, zero CLI auto-resolution) on Git conflicts. Whenever asked to run \`eggy push\`, sync \`${devBranch}\`, or fix conflicts — or whenever \`eggy push\` / \`git merge origin/${devBranch}\` stops on conflicts — the AI coding agent MUST automatically resolve all \`<<<<<<< / ======= / >>>>>>>\` markers by semantically preserving both upstream \`origin/${devBranch}\` changes and the branch's intent (never blindly dropping changes with \`--ours\`/\`--theirs\`), run verification (\`pnpm test\` / verifiers), conclude the merge (\`git add <files> && git commit --no-edit\`), and re-run \`eggy push\` if pushing was requested (escalating to the user only on genuine business-logic contradictions).`
+      `2. **Strict Eggy GitFlow, Zero Out-of-Band Deployments, & AI Autopilot (\`eggy/GITFLOW_STRICT.md\` & \`eggy/AI_AUTOPILOT.md\`).** Direct commits and local merges on ${protectedList.map((b) => `\`${b}\``).join(', ')} are blocked; work on linked topic branches from \`${devBranch}\` (\`<type>: <summary>\` or \`<type>(<scope>): <summary>\` for work tasks, \`release: v<version>\` for releases into \`${mainBranch}\`). For urgent production fixes, run \`eggy hotfix <slug>\` to branch \`fix/<slug>\` from \`${hotfixBranch ?? 'hotfix'}\` (cut from \`${mainBranch}\`), squash-merge \`fix/<slug> -> ${hotfixBranch ?? 'hotfix'}\` via \`eggy push\` (ensuring GitHub-signed commits even when local commits are unsigned), and release \`${hotfixBranch ?? 'hotfix'} -> ${mainBranch}\` (which automatically syncs 100% of \`${mainBranch}\` commit hashes back into \`${devBranch}\`). NEVER deploy uncommitted or unmerged code to \`dev\`, \`stg\`, \`hot\`, or \`prod\` via ad-hoc CLI commands (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`, etc.) before governed PR merge & SemVer release, and NEVER tag, push, merge into protected branches, release, or deploy (\`eggy push\`, \`git push\`, \`eggy release\`, \`eggy production\`) unless explicitly requested by the user.`,
+      `3. **Mandatory Per-Prompt Remote-First Base Sync, Conflict Resolution, Fast Uncommitted Re-Check, & Local Auto-Commit (\`1 Prompt Completed = 1 New Commit\` via \`eggy commit\`).** Every single time you finish executing **any** user prompt that modifies, adds, or deletes any file (\`git status --porcelain\` non-empty; pure read-only Q&A with 0 changed files skips committing) on a governed work branch (\`<type>/<slug>\` or \`<type>/<scope>/<slug>\`; if dirty edits occurred on a protected branch, rescue them first via \`eggy task feat "<short-task-title>" --carry\`) and **100%** of unit tests, security checks, lint, typechecks, and verifiers pass: (a) always sync/pull from its base branch first — prioritizing remote \`origin/${devBranch}\` (falling back to local \`${devBranch}\` only when offline); (b) if any conflict markers (\`<<<<<<< / ======= / >>>>>>>\`) occur, immediately resolve all conflicts semantically preserving both upstream \`origin/${devBranch}\` changes and the branch's intent (never blindly drop code with \`--ours\`/\`--theirs\`); (c) re-run checks scoped strictly to **only the uncommitted / newly affected files** (\`eggy commit --check\`, incremental lint/security/typecheck, and targeted unit tests) so checking stays fast while guaranteeing **100% pass**; and (d) **before ending your reply**, auto-commit locally via \`eggy commit --check --title "<type>[(<scope>)]: <summary>" --desc "<concise change description>"\` (or \`npx --yes @eggysh/cli commit --check ...\` if \`eggy\` is not globally in \`PATH\`; following the task's scope when applicable or omitting scope when unscoped/unrelated, without pushing — **1 completed prompt = 1 new local commit**, all squashing cleanly when merged into \`${devBranch}\`).`
     ]
     if (validShadcn) {
       ruleItems.push(
@@ -1316,6 +1341,7 @@ ${ruleItems.join('\n')}
 
     const agentEntrypointImports = [
       '@AGENTS.md',
+      '@eggy/GITFLOW_STRICT.md',
       '@eggy/AI_AUTOPILOT.md',
       ...(validShadcn ? ['@eggy/DESIGN_SYSTEM.md'] : []),
       ...(hasNextJs ? ['@eggy/NEXTJS_BEST_PRACTICES.md'] : []),
@@ -1357,7 +1383,7 @@ ${ruleItems.join('\n')}
 
 # Web Application UI Rule (\`apps/web\`)
 
-All pages, layouts, charts, and components in \`apps/web\` MUST strictly follow \`eggy/DESIGN_SYSTEM.md\` (official \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`, \`pointer: ${validShadcn.pointer}\`)${webAgentsNextTail}
+All pages, layouts, charts, and components in \`apps/web\` MUST strictly follow \`eggy/DESIGN_SYSTEM.md\` (official \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`, \`pointer: ${validShadcn.pointer}\`)${webAgentsNextTail} Whenever a completed prompt modifies any file, finish by running \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\`) from the repository root without pushing (\`1 prompt completed = 1 new local commit\`).
 `
       })
 
@@ -1370,7 +1396,7 @@ All pages, layouts, charts, and components in \`apps/web\` MUST strictly follow 
 
 # Shared UI Package Rule (\`packages/ui\`)
 
-\`packages/ui\` is locked to official \`shadcn\` preset \`${validShadcn.presetCode}\` (\`rtl: ${validShadcn.rtl}\`, \`pointer: ${validShadcn.pointer}\`). Never drift from \`eggy/DESIGN_SYSTEM.md\` and always verify with \`node scripts/verify-design-system.mjs\`.
+\`packages/ui\` is locked to official \`shadcn\` preset \`${validShadcn.presetCode}\` (\`rtl: ${validShadcn.rtl}\`, \`pointer: ${validShadcn.pointer}\`). Never drift from \`eggy/DESIGN_SYSTEM.md\`, always verify with \`node scripts/verify-design-system.mjs\`, and finish every prompt that changes files with \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\`) without pushing (\`1 prompt completed = 1 new local commit\`).
 `
       })
     }
@@ -1385,7 +1411,7 @@ All pages, layouts, charts, and components in \`apps/web\` MUST strictly follow 
 
 # NestJS Monorepo Backend Rule (\`apps/api\`)
 
-All modules, controllers, services, database schemas, and serverless entrypoints in \`apps/api\` MUST strictly follow \`eggy/BACKEND_ARCHITECTURE.md\` (\`${validBackend.framework}\`, \`${validBackend.packageManager}\`, \`${validBackend.database}/${validBackend.orm}/${validBackend.databaseProvider}\`, \`${validBackend.deployment}\`) and pass \`node scripts/verify-backend-architecture.mjs\`.
+All modules, controllers, services, database schemas, and serverless entrypoints in \`apps/api\` MUST strictly follow \`eggy/BACKEND_ARCHITECTURE.md\` (\`${validBackend.framework}\`, \`${validBackend.packageManager}\`, \`${validBackend.database}/${validBackend.orm}/${validBackend.databaseProvider}\`, \`${validBackend.deployment}\`), pass \`node scripts/verify-backend-architecture.mjs\`, and finish every prompt that changes files with \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\`) without pushing (\`1 prompt completed = 1 new local commit\`).
 `
       })
     }
@@ -1396,6 +1422,7 @@ All modules, controllers, services, database schemas, and serverless entrypoints
         : ''
     const copilotRefs = [
       '[AGENTS.md](../AGENTS.md)',
+      '[eggy/GITFLOW_STRICT.md](../eggy/GITFLOW_STRICT.md)',
       '[eggy/AI_AUTOPILOT.md](../eggy/AI_AUTOPILOT.md)',
       ...(validShadcn ? ['[eggy/DESIGN_SYSTEM.md](../eggy/DESIGN_SYSTEM.md)'] : []),
       ...(hasNextJs ? ['[eggy/NEXTJS_BEST_PRACTICES.md](../eggy/NEXTJS_BEST_PRACTICES.md)'] : []),
@@ -1404,6 +1431,7 @@ All modules, controllers, services, database schemas, and serverless entrypoints
       '[eggy/PRODUCTION_READINESS.md](../eggy/PRODUCTION_READINESS.md)'
     ].join(', ')
     const copilotPresetBullets = [
+      `- **Strict Eggy GitFlow & Zero Out-of-Band Deployments (\`eggy/GITFLOW_STRICT.md\`)**: Never violate Eggy GitFlow — never commit directly on protected branches, never run ad-hoc CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) before governed PR merge & SemVer release, and never tag, push, merge into protected branches, release, or deploy unless explicitly requested by the user.`,
       `- **GitHub & Production Readiness (\`eggy/PRODUCTION_READINESS.md\` & \`eggy/THIRD_PARTY_STACK.md\`)**: Keep CodeQL, Dependency Review, 40-char SHA workflow pins, security headers, rate limiting, and \`X-Request-Id\` correlation passing \`node scripts/verify-production-readiness.mjs\`.`,
       ...(validShadcn
         ? [
@@ -1437,7 +1465,7 @@ See ${copilotRefs} for full repository rules.
 - Pin all GitHub Actions in \`.github/workflows/*.yml\` to full 40-char commit SHAs with minimal \`permissions\` and \`persist-credentials: false\`.
 ${copilotPresetBullets}
 - Follow governed GitFlow branch rules: squash-merge \`<type>: <summary>\` PRs into \`${devBranch}\`, use \`eggy hotfix <slug>\` (\`fix/<slug> -> ${hotfixBranch ?? 'hotfix'} -> ${mainBranch}\`) for signed production hotfixes (auto-syncing all \`${mainBranch}\` commit hashes into \`${devBranch}\`), and merge-commit \`release: v<version>\` PRs into \`${mainBranch}\`.
-- **Up-to-Date Base Sync & AI Conflict Resolution**: Ensure every work branch is up to date with \`origin/${devBranch}\` before pushing (\`eggy push\` fails closed on conflicts); when conflicts occur, resolve them semantically preserving both \`origin/${devBranch}\` and branch intent, verify all checks/tests pass, and conclude the merge (\`git add <files> && git commit --no-edit\`).${reviewerBullet}
+- **Per-Prompt Base-Branch Sync, Fast Uncommitted Re-Check, & Local Auto-Commit (\`1 Prompt Completed = 1 New Commit\` via \`eggy commit\`)**: Every single time you finish executing **any** user prompt that changes files (\`git status --porcelain\` non-empty) and passes 100% of unit tests, security checks, lint, and verifiers, always sync from \`origin/${devBranch}\` first (resolving any conflicts semantically while preserving both \`origin/${devBranch}\` and branch intent), re-run fast checks scoped to uncommitted changes (\`eggy commit --check\`) until 100% pass, and auto-commit locally before ending your reply via \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\` if \`eggy\` is not globally installed; following task scope when relevant or omitting unrelated scope, without pushing unless requested).${reviewerBullet}
 `
     })
   }

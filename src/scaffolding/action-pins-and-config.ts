@@ -153,12 +153,12 @@ export const PUBLISHED_ACTION_REFS = {
     'sigstore/cosign-installer@3454372f43399081ed03b604cbefbe029fe80a16 # v3.8.1',
   tailscale:
     'tailscale/github-action@39453e845c2eb9bdd8fb9bf2fb2ad6b8be93640a # v3.2.0',
-  codecov: 'codecov/codecov-action@671740ac38dd9b0130fbe1cec585b89eea48d3de # v5.5.2',
+  codecov: 'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1',
   dependencyReview:
-    'actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0',
-  codeqlInit: 'github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+    'actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1',
+  codeqlInit: 'github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7',
   codeqlAnalyze:
-    'github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+    'github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7',
   tokenSetup: 'mnrendra/eggy-token-setup@6398dd3fea1f931eb2cfbdfa073aa44992135f49 # v0.1.0',
   gitops: 'mnrendra/eggy-gitops@2ab9954e11e7c3f341d5043d3dcd012f1b813652 # v0.1.1',
   eggyAppPlaceholder: 'eggysh/gitops@0000000000000000000000000000000000000000 # v0.1.0'
@@ -185,8 +185,8 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
    - Never interpolate untrusted GitHub event expressions (\`github.event.issue.title\`, \`github.event.issue.body\`, \`github.event.pull_request.title\`, \`github.event.pull_request.body\`, \`github.event.comment.body\`, \`github.head_ref\`) directly inside \`run:\` shell scripts. Pass values exclusively through \`env:\` variables or verified Node 24 actions.
 4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
    - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates targeting \`${options.devBranch}\` active.
-5. **Repository Governance & Signed GitOps Discipline:**
-   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, and run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`).
+5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`):**
+   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
 ---
 
@@ -219,6 +219,7 @@ function fail(msg) {
 
 for (const reqFile of [
   "eggy/README.md",
+  "eggy/GITFLOW_STRICT.md",
   "eggy/AI_AUTOPILOT.md",
   "eggy/PRODUCTION_READINESS.md",
   "eggy/THIRD_PARTY_STACK.md",
@@ -239,13 +240,21 @@ for (const reqFile of [
 }
 
 for (const [docPath, marker] of [
+  ["AGENTS.md", "eggy/GITFLOW_STRICT.md"],
   ["AGENTS.md", "eggy/PRODUCTION_READINESS.md"],
   ["AGENTS.md", "eggy/AI_AUTOPILOT.md"],
+  ["AGENTS.md", "eggy commit"],
+  ["eggy/GITFLOW_STRICT.md", "eggy commit"],
+  ["eggy/AI_AUTOPILOT.md", "eggy commit"],
+  ["CLAUDE.md", "@eggy/GITFLOW_STRICT.md"],
   ["CLAUDE.md", "@eggy/PRODUCTION_READINESS.md"],
   ["CLAUDE.md", "@eggy/AI_AUTOPILOT.md"],
+  ["GEMINI.md", "@eggy/GITFLOW_STRICT.md"],
   ["GEMINI.md", "@eggy/PRODUCTION_READINESS.md"],
   ["GEMINI.md", "@eggy/AI_AUTOPILOT.md"],
+  [".github/copilot-instructions.md", "eggy/GITFLOW_STRICT.md"],
   [".github/copilot-instructions.md", "eggy/PRODUCTION_READINESS.md"],
+  [".github/copilot-instructions.md", "eggy commit"],
 ]) {
   const full = join(ROOT_DIR, docPath);
   if (existsSync(full)) {

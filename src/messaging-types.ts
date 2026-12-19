@@ -697,6 +697,7 @@ const TIMEZONE_TO_COUNTRY_ISO: Readonly<Record<string, string>> = {
   'Asia/Phnom_Penh': 'KH',
   'Asia/Vientiane': 'LA',
   'Asia/Yangon': 'MM',
+  'Asia/Rangoon': 'MM',
   'Asia/Dili': 'TL',
   'Asia/Tokyo': 'JP',
   'Asia/Seoul': 'KR',
@@ -704,12 +705,19 @@ const TIMEZONE_TO_COUNTRY_ISO: Readonly<Record<string, string>> = {
   'Asia/Hong_Kong': 'HK',
   'Asia/Macau': 'MO',
   'Asia/Shanghai': 'CN',
+  'Asia/Chongqing': 'CN',
+  'Asia/Urumqi': 'CN',
   'Asia/Kolkata': 'IN',
   'Asia/Calcutta': 'IN',
   'Asia/Karachi': 'PK',
   'Asia/Dhaka': 'BD',
   'Asia/Colombo': 'LK',
   'Asia/Kathmandu': 'NP',
+  'Asia/Katmandu': 'NP',
+  'Asia/Tashkent': 'UZ',
+  'Asia/Baku': 'AZ',
+  'Asia/Tbilisi': 'GE',
+  'Asia/Yerevan': 'AM',
   'Asia/Dubai': 'AE',
   'Asia/Riyadh': 'SA',
   'Asia/Qatar': 'QA',
@@ -755,12 +763,20 @@ const TIMEZONE_TO_COUNTRY_ISO: Readonly<Record<string, string>> = {
   'Australia/Brisbane': 'AU',
   'Australia/Perth': 'AU',
   'Australia/Adelaide': 'AU',
+  'Australia/Darwin': 'AU',
+  'Australia/Hobart': 'AU',
   'Pacific/Auckland': 'NZ',
+  'Pacific/Honolulu': 'US',
   'Africa/Cairo': 'EG',
   'Africa/Johannesburg': 'ZA',
   'Africa/Lagos': 'NG',
   'Africa/Nairobi': 'KE',
   'Africa/Casablanca': 'MA',
+  'Africa/Accra': 'GH',
+  'Africa/Addis_Ababa': 'ET',
+  'Africa/Dar_es_Salaam': 'TZ',
+  'Africa/Algiers': 'DZ',
+  'Africa/Tunis': 'TN',
   'America/Toronto': 'CA',
   'America/Vancouver': 'CA',
   'America/Edmonton': 'CA',
@@ -772,11 +788,25 @@ const TIMEZONE_TO_COUNTRY_ISO: Readonly<Record<string, string>> = {
   'America/Bogota': 'CO',
   'America/Santiago': 'CL',
   'America/Lima': 'PE',
+  'America/Montevideo': 'UY',
+  'America/Guayaquil': 'EC',
+  'America/Caracas': 'VE',
+  'America/Panama': 'PA',
+  'America/Costa_Rica': 'CR',
   'America/New_York': 'US',
   'America/Chicago': 'US',
   'America/Denver': 'US',
   'America/Los_Angeles': 'US',
   'America/Phoenix': 'US',
+  'America/Anchorage': 'US',
+  'America/Detroit': 'US',
+  'America/Indiana/Indianapolis': 'US',
+  'America/Kentucky/Louisville': 'US',
+  'US/Eastern': 'US',
+  'US/Central': 'US',
+  'US/Mountain': 'US',
+  'US/Pacific': 'US',
+  'Europe/Belfast': 'GB',
 }
 
 const LANGUAGE_TO_COUNTRY_ISO: Readonly<Record<string, string>> = {
@@ -810,22 +840,41 @@ const LANGUAGE_TO_COUNTRY_ISO: Readonly<Record<string, string>> = {
 export function detectCountryFromTimezoneOrLocale(options: {
   timeZone?: string | null
   locale?: string | null
+  locales?: readonly string[] | null
 }): PhoneCountryDescriptor | null {
   const tz = options.timeZone?.trim()
   if (tz && TIMEZONE_TO_COUNTRY_ISO[tz]) {
     const found = findPhoneCountryDescriptor({ countryIso: TIMEZONE_TO_COUNTRY_ISO[tz] })
     if (found) return found
   }
-  const loc = options.locale?.trim()
-  if (loc) {
+  const candidateLocales: string[] = []
+  if (options.locale?.trim()) {
+    candidateLocales.push(options.locale.trim())
+  }
+  if (Array.isArray(options.locales)) {
+    for (const entry of options.locales) {
+      const trimmedEntry = typeof entry === 'string' ? entry.trim() : ''
+      if (trimmedEntry && !candidateLocales.includes(trimmedEntry)) {
+        candidateLocales.push(trimmedEntry)
+      }
+    }
+  }
+  // Pass 1: explicit ISO-3166-1 alpha-2 region subtag (ignoring BCP-47 singleton extensions like `-u-`, `-x-`, `-t-`)
+  for (const loc of candidateLocales) {
     const parts = loc.replace(/_/g, '-').split('-')
-    if (parts.length >= 2) {
-      const region = parts[parts.length - 1]!.toUpperCase()
+    const extIdx = parts.findIndex((p, idx) => idx > 0 && p.length === 1)
+    const coreParts = extIdx > 0 ? parts.slice(0, extIdx) : parts
+    for (let i = 1; i < coreParts.length; i += 1) {
+      const region = coreParts[i]!.toUpperCase()
       if (/^[A-Z]{2}$/.test(region)) {
         const byRegion = findPhoneCountryDescriptor({ countryIso: region })
         if (byRegion) return byRegion
       }
     }
+  }
+  // Pass 2: primary language subtag fallback (e.g. `id` -> `ID`, `ja` -> `JP`)
+  for (const loc of candidateLocales) {
+    const parts = loc.replace(/_/g, '-').split('-')
     const lang = parts[0]?.toLowerCase()
     if (lang && LANGUAGE_TO_COUNTRY_ISO[lang]) {
       const byLang = findPhoneCountryDescriptor({ countryIso: LANGUAGE_TO_COUNTRY_ISO[lang] })

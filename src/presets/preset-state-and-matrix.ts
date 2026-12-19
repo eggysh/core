@@ -449,13 +449,24 @@ export function buildRecommendedInitialAiPrompt(params: {
   ].join('\n')
 }
 
+function trimEdgeChar(value: string, charCode: number, trimStart = true, trimEnd = true): string {
+  let start = 0
+  let end = value.length
+  if (trimStart) {
+    while (start < end && value.charCodeAt(start) === charCode) start += 1
+  }
+  if (trimEnd) {
+    while (end > start && value.charCodeAt(end - 1) === charCode) end -= 1
+  }
+  return value.slice(start, end)
+}
+
 export function sanitizeSubdomainLabel(raw: string | undefined, fallback: string): string {
-  const clean = String(raw ?? '')
+  const collapsed = String(raw ?? '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32)
+  const clean = trimEdgeChar(collapsed, 45).slice(0, 32)
   return clean || fallback
 }
 
@@ -471,7 +482,7 @@ export function sanitizeCustomLanguageLabel(raw: string): string {
  * ASCII alphanumeric or single internal hyphens, cannot start/end with hyphen).
  */
 export function isValidGitHubOwnerHandle(raw: string): boolean {
-  const clean = String(raw ?? '').trim().replace(/^@+/, '')
+  const clean = trimEdgeChar(String(raw ?? '').trim(), 64, true, false)
   if (!clean || clean.length > 39) return false
   if (clean.includes('--')) return false
   return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(clean)
@@ -482,7 +493,7 @@ export function isValidGitHubOwnerHandle(raw: string): boolean {
  * Strictly rejects spaces, shell metacharacters, slashes, and control characters.
  */
 export function isValidGitHubAssigneeHandle(raw: string): boolean {
-  const clean = String(raw ?? '').trim().replace(/^@+/, '')
+  const clean = trimEdgeChar(String(raw ?? '').trim(), 64, true, false)
   if (!clean || clean.length > 44) return false
   const withoutBot = clean.endsWith('[bot]') ? clean.slice(0, -5) : clean
   return isValidGitHubOwnerHandle(withoutBot)
@@ -831,14 +842,16 @@ export function buildVercelEnvSubdomainHost(
 ): string {
   const cleanSuffix = sanitizeSubdomainLabel(envSuffix, 'env').slice(0, 24)
   const cleanBase =
-    String(baseProjectSlug ?? '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'my-app'
+    trimEdgeChar(
+      String(baseProjectSlug ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/-+/g, '-'),
+      45
+    ) || 'my-app'
   const maxBaseLen = Math.max(1, 63 - cleanSuffix.length - 1)
-  const clampedBase = cleanBase.slice(0, maxBaseLen).replace(/-+$/g, '') || 'app'
+  const clampedBase = trimEdgeChar(cleanBase.slice(0, maxBaseLen), 45, false, true) || 'app'
   return `${clampedBase}-${cleanSuffix}.vercel.app`
 }
 
@@ -888,15 +901,16 @@ export function resolveZeroDomainFallbackPreview(
   }
 
   if (options.deploymentTarget === 'vercel') {
-    const cleanSlug =
+    const rawSlug = trimEdgeChar(
       String(options.projectSlug ?? '')
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9-]+/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 58)
-        .replace(/-+$/g, '') || 'my-app'
+        .replace(/-+/g, '-'),
+      45
+    )
+    const cleanSlug =
+      trimEdgeChar(rawSlug.slice(0, 58), 45, false, true) || 'my-app'
     const root = `${cleanSlug}.vercel.app`
     const prodHost = root
 

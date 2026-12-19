@@ -79,9 +79,11 @@ test('@eggysh/core preset codecs, signed rulesets, eggysh/gitops workflow refs, 
   const shadcn = decodeShadcnPresetToken('b44FiwNyC')
   assert.equal(shadcn.style, 'maia')
 
-  const decodedPreset = decodeEggyCreatePresetToken('e09m')
-  const reencoded = encodeEggyCreatePresetToken(decodedPreset)
-  assert.equal(decodeEggyCreatePresetToken(reencoded).architecture, decodedPreset.architecture)
+  const decodedLegacyPreset = decodeEggyCreatePresetToken('e09m')
+  const reencoded = encodeEggyCreatePresetToken(decodedLegacyPreset)
+  assert.equal(reencoded.length, 9)
+  assert.match(reencoded, /^e[0-9A-Za-z]{8}$/)
+  assert.equal(decodeEggyCreatePresetToken(reencoded).architecture, decodedLegacyPreset.architecture)
 
   assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@0{40}/)
 
@@ -158,4 +160,68 @@ test('@eggysh/core Single Source of Truth enums (Rules A + B) & modular domain s
   assert.equal(typeof DistributionModule.buildFourStageDockerPublishWorkflowYaml, 'function')
   assert.equal(typeof BlueprintsModule.buildEggyDirectoryReadme, 'function')
   assert.equal(typeof ScaffoldingModule.generateAllConfigurationArtifacts, 'function')
+})
+
+test('@eggysh/core 5-Stage GitHub App manifests (1 Public + 4 Private) & auto-provisioner script', () => {
+  const manifests = DistributionModule.buildFiveStageGitHubAppManifests({
+    repoName: 'my-github-app',
+    description: 'Automated PR reviewer',
+    stageUrls: {
+      prod: 'https://my-app.eggy.sh',
+      hot: 'https://hot.my-app.eggy.sh',
+      stg: 'https://stg.my-app.eggy.sh',
+      dev: 'https://dev.my-app.eggy.sh',
+    },
+    permissionPreset: 'checks-and-prs',
+    webhookEvents: 'pull_request,push',
+  })
+
+  assert.deepEqual(
+    manifests.map((m) => m.stage),
+    ['prod', 'hot', 'stg', 'dev', 'local']
+  )
+  assert.equal(manifests[0]!.isPublic, true)
+  assert.equal(manifests.slice(1).every((m) => m.isPublic === false), true)
+  assert.equal(manifests[4]!.webhookActive, false)
+  assert.equal(manifests[4]!.appUrl, 'http://localhost:3000')
+  assert.equal(manifests[4]!.envFile, '.env')
+
+  for (const m of manifests) {
+    assert.ok(m.name.length >= 1 && m.name.length <= 34)
+    const parsed = JSON.parse(m.manifestJson) as {
+      name: string
+      public: boolean
+      hook_attributes: { url: string; active: boolean }
+      callback_urls: string[]
+    }
+    assert.equal(parsed.name, m.name)
+    assert.equal(parsed.public, m.isPublic)
+    assert.ok(parsed.hook_attributes.url.startsWith('https://'))
+    assert.equal(parsed.hook_attributes.active, m.webhookActive)
+    assert.equal(parsed.callback_urls[0], m.callbackUrl)
+  }
+
+  const eggySpecs = DistributionModule.buildFiveStageGitHubAppManifests({
+    repoName: 'eggysh',
+    exactBaseSlug: 'eggysh',
+    stageUrls: {
+      prod: 'https://eggy.sh',
+      hot: 'https://hot.eggy.sh',
+      stg: 'https://stg.eggy.sh',
+      dev: 'https://dev.eggy.sh',
+    },
+  })
+  assert.deepEqual(
+    eggySpecs.map((s) => s.name),
+    ['eggysh', 'eggysh-hot', 'eggysh-stg', 'eggysh-dev', 'eggysh-local']
+  )
+
+  const provisionScript = DistributionModule.buildGitHubAppProvisionScriptMjs({
+    defaultOrg: 'eggysh',
+    defaultRepoName: 'eggysh',
+  })
+  assert.equal(provisionScript.includes('shell: true'), false)
+  assert.equal(provisionScript.includes("redirect: 'error'"), true)
+  assert.equal(provisionScript.includes('AbortSignal.timeout'), true)
+  assert.equal(provisionScript.includes('timingSafeEqual'), true)
 })
