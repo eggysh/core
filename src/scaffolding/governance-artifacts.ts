@@ -725,7 +725,10 @@ export function generateAllConfigurationArtifacts(
       codeownersLines.push(`/action.yml @${cleanHandle}`)
     }
     if (projectPublishesGitHubApp(projectType)) {
-      codeownersLines.push(`/app-manifest.json @${cleanHandle}`)
+      codeownersLines.push(
+        `/app-manifest.json @${cleanHandle}`,
+        `/github-apps/ @${cleanHandle}`
+      )
     }
   }
   codeownersLines.push('')
