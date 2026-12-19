@@ -79,9 +79,11 @@ test('@eggysh/core preset codecs, signed rulesets, eggysh/gitops workflow refs, 
   const shadcn = decodeShadcnPresetToken('b44FiwNyC')
   assert.equal(shadcn.style, 'maia')
 
-  const decodedPreset = decodeEggyCreatePresetToken('e09m')
-  const reencoded = encodeEggyCreatePresetToken(decodedPreset)
-  assert.equal(decodeEggyCreatePresetToken(reencoded).architecture, decodedPreset.architecture)
+  const decodedLegacyPreset = decodeEggyCreatePresetToken('e09m')
+  const reencoded = encodeEggyCreatePresetToken(decodedLegacyPreset)
+  assert.equal(reencoded.length, 9)
+  assert.match(reencoded, /^e[0-9A-Za-z]{8}$/)
+  assert.equal(decodeEggyCreatePresetToken(reencoded).architecture, decodedLegacyPreset.architecture)
 
   assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@0{40}/)
 
