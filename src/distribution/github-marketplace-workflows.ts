@@ -648,9 +648,11 @@ export function buildFiveStageGitHubAppManifests(params: {
 
   // GitHub Manifest API rejects non-HTTPS hook_attributes.url even when active=false;
   // local therefore points hook_attributes.url at an HTTPS fallback with active: false.
-  const localWebhookFallbackBase = trimTrailingSlashesMkt(
-    params.apiStageUrls?.dev || devOrigin || params.apiStageUrls?.prod || prodOrigin
-  )
+  const firstHttpsFallback =
+    [params.apiStageUrls?.dev, devOrigin, params.apiStageUrls?.prod, prodOrigin]
+      .map((u) => trimTrailingSlashesMkt(String(u ?? '').trim()))
+      .find((u) => u.startsWith('https://')) || 'https://example.com'
+  const localWebhookFallbackBase = firstHttpsFallback
 
   const stageMeta: Array<{
     stage: GitHubAppEnvironmentStage
@@ -794,7 +796,7 @@ export function buildGitHubAppProvisionScriptMjs(params: {
  */
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 
@@ -899,20 +901,45 @@ function upsertEnvKeys(envFilePath, updates) {
   const existing = existsSync(envFilePath) ? readFileSync(envFilePath, 'utf8') : ''
   const lines = existing ? existing.split(/\\r?\\n/) : []
   const remaining = new Map(Object.entries(updates))
-  const nextLines = lines.map((line) => {
+  const seenKeys = new Set()
+  const nextLines = []
+  for (const line of lines) {
     const match = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line)
-    if (!match) return line
+    if (!match) {
+      nextLines.push(line)
+      continue
+    }
     const key = match[1]
-    if (!remaining.has(key)) return line
+    if (!remaining.has(key)) {
+      if (!seenKeys.has(key)) {
+        nextLines.push(line)
+      }
+      continue
+    }
+    if (seenKeys.has(key)) {
+      continue
+    }
+    seenKeys.add(key)
     const val = String(remaining.get(key) ?? '')
     remaining.delete(key)
-    return \`\${key}=\${val}\`
-  })
+    nextLines.push(\`\${key}=\${val}\`)
+  }
   for (const [key, val] of remaining.entries()) {
     nextLines.push(\`\${key}=\${val}\`)
   }
   const out = \`\${nextLines.join('\\n').replace(/\\n+$/, '')}\\n\`
-  writeFileSync(envFilePath, out, { encoding: 'utf8', mode: 0o600 })
+  const tmpPath = \`\${envFilePath}.tmp-\${process.pid}-\${Date.now()}\`
+  try {
+    writeFileSync(tmpPath, out, { encoding: 'utf8', mode: 0o600 })
+    renameSync(tmpPath, envFilePath)
+  } catch (err) {
+    try {
+      if (existsSync(tmpPath)) unlinkSync(tmpPath)
+    } catch {
+      // Best-effort temp cleanup
+    }
+    throw err
+  }
   try {
     chmodSync(envFilePath, 0o600)
   } catch {
@@ -943,13 +970,14 @@ function syncSecretsToGitHubEnv(githubEnv, updates) {
 
 function openBrowser(url) {
   try {
-    if (process.platform === 'darwin') {
-      spawn('open', [url], { detached: true, stdio: 'ignore' }).unref()
-    } else if (process.platform === 'win32') {
-      spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref()
-    } else {
-      spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref()
-    }
+    const child =
+      process.platform === 'darwin'
+        ? spawn('open', [url], { detached: true, stdio: 'ignore' })
+        : process.platform === 'win32'
+          ? spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' })
+          : spawn('xdg-open', [url], { detached: true, stdio: 'ignore' })
+    child.on('error', () => {})
+    child.unref()
   } catch {
     // Fallback: URL is always printed to stdout
   }
@@ -1829,7 +1857,7 @@ if (REQUIRE_APP) {
         if (!stageManifest.name || String(stageManifest.name).length > 34) {
           errors.push(\`\${stageRel} "name" must be 1..34 characters.\`)
         }
-        if (Boolean(stageManifest.public) !== expectedPublic) {
+        if (stageManifest.public !== expectedPublic) {
           errors.push(\`\${stageRel} "public" must be \${expectedPublic} (1 Public prod + 4 Private non-prod).\`)
         }
         if (!stageManifest?.hook_attributes?.url || !String(stageManifest.hook_attributes.url).startsWith('https://')) {

@@ -859,11 +859,13 @@ export function detectCountryFromTimezoneOrLocale(options: {
       }
     }
   }
-  // Pass 1: explicit ISO-3166-1 alpha-2 region subtag (e.g. `en-SG`, `id-ID`, `en-GB`, `en-US`)
+  // Pass 1: explicit ISO-3166-1 alpha-2 region subtag (ignoring BCP-47 singleton extensions like `-u-`, `-x-`, `-t-`)
   for (const loc of candidateLocales) {
     const parts = loc.replace(/_/g, '-').split('-')
-    if (parts.length >= 2) {
-      const region = parts[parts.length - 1]!.toUpperCase()
+    const extIdx = parts.findIndex((p, idx) => idx > 0 && p.length === 1)
+    const coreParts = extIdx > 0 ? parts.slice(0, extIdx) : parts
+    for (let i = 1; i < coreParts.length; i += 1) {
+      const region = coreParts[i]!.toUpperCase()
       if (/^[A-Z]{2}$/.test(region)) {
         const byRegion = findPhoneCountryDescriptor({ countryIso: region })
         if (byRegion) return byRegion

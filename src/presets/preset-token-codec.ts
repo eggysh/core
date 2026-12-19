@@ -4225,45 +4225,41 @@ export function decodeEggyCreatePresetToken(rawToken: string): EggyCreatePresetS
       const checksum5 = Number(raw & 0x1fn)
       const inlinePayload = raw >> 5n
       if (
-        checksum5 !==
+        checksum5 ===
         (computeFnv1a8(`e6a:${inlinePayload.toString(36)}`) & 0x1f)
       ) {
-        throw new Error(
-          'Invalid Eggy preset token checksum. The token appears truncated or modified.'
+        const decodedV6 = decodeEggyV6InlinePayload(inlinePayload)
+        decodedV6.paymentGateways = (decodedV6.paymentGateways ?? []).slice(
+          0,
+          MAX_PAYMENT_GATEWAYS
         )
+        return decodedV6
       }
-      const decodedV6 = decodeEggyV6InlinePayload(inlinePayload)
-      decodedV6.paymentGateways = (decodedV6.paymentGateways ?? []).slice(
-        0,
-        MAX_PAYMENT_GATEWAYS
-      )
-      return decodedV6
-    }
-
-    if (raw >= V6_SUBSPACE_A_LIMIT) {
+    } else if (raw >= V6_SUBSPACE_A_LIMIT) {
       const offsetB = raw - V6_SUBSPACE_A_LIMIT
       const checksum5 = Number(offsetB & 0x1fn)
       const digest38 = offsetB >> 5n
       if (
-        checksum5 !==
+        checksum5 ===
         (computeFnv1a8(`e6b:${digest38.toString(36)}`) & 0x1f)
       ) {
-        throw new Error(
-          'Invalid Eggy preset token checksum. The token appears truncated or modified.'
-        )
+        const registeredPayload = inMemoryPresetTokenRegistry.get(trimmed)
+        if (!registeredPayload) {
+          throw new Error(
+            'Invalid or unrecognized Eggy preset token checksum. The token appears truncated, modified, or not yet synced.'
+          )
+        }
+        return decodeNonV6EggyPresetToken(registeredPayload)
       }
-      const registeredPayload = inMemoryPresetTokenRegistry.get(trimmed)
-      if (!registeredPayload) {
-        throw new Error(
-          'Invalid or unrecognized Eggy preset token checksum. The token appears truncated, modified, or not yet synced.'
-        )
-      }
-      return decodeNonV6EggyPresetToken(registeredPayload)
     }
 
-    throw new Error(
-      'Invalid Eggy preset token checksum. The token appears truncated or modified.'
-    )
+    try {
+      return decodeNonV6EggyPresetToken(trimmed)
+    } catch {
+      throw new Error(
+        'Invalid Eggy preset token checksum. The token appears truncated or modified.'
+      )
+    }
   }
 
   return decodeNonV6EggyPresetToken(trimmed)

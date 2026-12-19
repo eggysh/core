@@ -927,19 +927,22 @@ export function resolveEffectiveNpmPackageName(params: {
 
   if (mode === 'auto') {
     if (rawName && isValidNpmPackageName(rawName)) {
-      if (rawName.startsWith('@') || !customScope) {
+      if (rawName.startsWith('@') || !customScope || !isValidNpmPackageScope(customScope)) {
         return rawName
       }
-      return `@${customScope}/${rawName}`
+      const scopedCandidate = `@${customScope}/${rawName}`
+      return isValidNpmPackageName(scopedCandidate) ? scopedCandidate : rawName
     }
     if (customScope && isValidNpmPackageScope(customScope)) {
-      return `@${customScope}/${defaultBareSlug}`
+      const scopedCandidate = `@${customScope}/${defaultBareSlug}`
+      return isValidNpmPackageName(scopedCandidate) ? scopedCandidate : defaultBareSlug
     }
     if (params.projectType === 'npm-library') {
       const fallbackOwner = isValidNpmPackageScope(ownerScope)
         ? ownerScope
         : 'myorg'
-      return `@${fallbackOwner}/${defaultBareSlug}`
+      const scopedCandidate = `@${fallbackOwner}/${defaultBareSlug}`
+      return isValidNpmPackageName(scopedCandidate) ? scopedCandidate : defaultBareSlug
     }
     return defaultBareSlug
   }
@@ -966,7 +969,12 @@ export function resolveEffectiveNpmPackageName(params: {
       : isValidNpmPackageScope(ownerScope)
         ? ownerScope
         : 'myorg'
-  return `@${activeScope}/${bareSlug}`
+  const scoped = `@${activeScope}/${bareSlug}`
+  if (scoped.length <= 214 && isValidNpmPackageName(scoped)) {
+    return scoped
+  }
+  const maxBareLen = Math.max(1, 214 - activeScope.length - 2)
+  return `@${activeScope}/${bareSlug.slice(0, maxBareLen)}`
 }
 
 export function isValidDockerImageNamespace(
