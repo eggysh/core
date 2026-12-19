@@ -100,12 +100,19 @@ export interface ActiveCliDeviceSummary {
   createdAt: string
 }
 
+export interface InstalledGitHubAppSummary {
+  installationId: string
+  appSlug: string
+  manageUrl: string
+}
+
 export interface SaaSDashboardSnapshot {
   user: PublicUserProfile
   personalPlan: SaaSPlanTier
   stripeConfigured: boolean
   githubAppUrl: string
   installations: WorkspaceInstallationSummary[]
+  installedGitHubAppsByOwner?: Record<string, Record<string, InstalledGitHubAppSummary>>
   subscriptions: WorkspaceSubscriptionSummary[]
   webhookAudits: WebhookAuditEntry[]
   tokenAudits: TokenAuditEntry[]

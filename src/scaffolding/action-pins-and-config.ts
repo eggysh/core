@@ -185,8 +185,8 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
    - Never interpolate untrusted GitHub event expressions (\`github.event.issue.title\`, \`github.event.issue.body\`, \`github.event.pull_request.title\`, \`github.event.pull_request.body\`, \`github.event.comment.body\`, \`github.head_ref\`) directly inside \`run:\` shell scripts. Pass values exclusively through \`env:\` variables or verified Node 24 actions.
 4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
    - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates targeting \`${options.devBranch}\` active.
-5. **Repository Governance & Signed GitOps Discipline:**
-   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, and run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`).
+5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`):**
+   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
 ---
 
@@ -219,6 +219,7 @@ function fail(msg) {
 
 for (const reqFile of [
   "eggy/README.md",
+  "eggy/GITFLOW_STRICT.md",
   "eggy/AI_AUTOPILOT.md",
   "eggy/PRODUCTION_READINESS.md",
   "eggy/THIRD_PARTY_STACK.md",
@@ -239,12 +240,16 @@ for (const reqFile of [
 }
 
 for (const [docPath, marker] of [
+  ["AGENTS.md", "eggy/GITFLOW_STRICT.md"],
   ["AGENTS.md", "eggy/PRODUCTION_READINESS.md"],
   ["AGENTS.md", "eggy/AI_AUTOPILOT.md"],
+  ["CLAUDE.md", "@eggy/GITFLOW_STRICT.md"],
   ["CLAUDE.md", "@eggy/PRODUCTION_READINESS.md"],
   ["CLAUDE.md", "@eggy/AI_AUTOPILOT.md"],
+  ["GEMINI.md", "@eggy/GITFLOW_STRICT.md"],
   ["GEMINI.md", "@eggy/PRODUCTION_READINESS.md"],
   ["GEMINI.md", "@eggy/AI_AUTOPILOT.md"],
+  [".github/copilot-instructions.md", "eggy/GITFLOW_STRICT.md"],
   [".github/copilot-instructions.md", "eggy/PRODUCTION_READINESS.md"],
 ]) {
   const full = join(ROOT_DIR, docPath);

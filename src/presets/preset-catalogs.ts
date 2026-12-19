@@ -466,6 +466,18 @@ export const NON_FREE_THIRD_PARTY_PRICING: Readonly<
     pricingUrl: 'https://www.twilio.com/en-us/verify/pricing',
     note: 'No monthly fee & free trial credits; telecom carrier usage applies after trial.',
   },
+  'whatsapp-gateway': {
+    isFree: false,
+    startsFrom: 'Free service conversations · Authentication OTP billed per template',
+    pricingUrl: 'https://business.whatsapp.com/products/platform-pricing',
+    note: 'Official Meta WhatsApp Business Platform pricing per delivered authentication/utility template message.',
+  },
+  'twilio-whatsapp': {
+    isFree: false,
+    startsFrom: 'Twilio $0.005/msg + Meta WhatsApp template rate',
+    pricingUrl: 'https://www.twilio.com/en-us/whatsapp/pricing',
+    note: 'Twilio WhatsApp Business API pay-as-you-go pricing.',
+  },
   stripe: {
     isFree: false,
     startsFrom: 'Starts from 2.9% + $0.30/transaction',
@@ -738,8 +750,18 @@ export interface EggyCreateDesktopDistributionConfig {
   homebrewTap: boolean
 }
 
+export const CREATE_NPM_SCOPE_MODES = [
+  'auto',
+  'owner',
+  'unscoped',
+  'custom',
+] as const
+export type EggyCreateNpmScopeMode = (typeof CREATE_NPM_SCOPE_MODES)[number]
+
 export interface EggyCreateNpmDistributionConfig {
   registryTarget: EggyCreateNpmRegistryTarget
+  scopeMode?: EggyCreateNpmScopeMode
+  packageScope?: string
   packageName: string
   access: 'public' | 'restricted'
   oidcProvenance: boolean
@@ -860,6 +882,79 @@ export function isValidNpmPackageName(raw: string | undefined | null): boolean {
   const clean = String(raw ?? '').trim()
   if (!clean || clean.length > 214) return false
   return /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(clean)
+}
+
+export function normalizeNpmPackageScope(raw: string | undefined | null): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\s+/g, '')
+}
+
+export function isValidNpmPackageScope(raw: string | undefined | null): boolean {
+  const clean = normalizeNpmPackageScope(raw)
+  if (!clean || clean.length > 64) return false
+  return /^[a-z0-9-~][a-z0-9-._~]*$/.test(clean)
+}
+
+export function resolveEffectiveNpmPackageName(params: {
+  npm: EggyCreateNpmDistributionConfig
+  owner: string
+  repoName: string
+  projectType: EggyProjectType
+}): string {
+  const mode: EggyCreateNpmScopeMode = params.npm.scopeMode ?? 'auto'
+  const rawName = String(params.npm.packageName ?? '').trim().toLowerCase()
+  const ownerScope = normalizeNpmPackageScope(params.owner)
+  const customScope = normalizeNpmPackageScope(params.npm.packageScope)
+  const defaultBareSlug =
+    String(params.repoName ?? '').trim().toLowerCase() ||
+    (params.projectType === 'cli' ? 'my-cli' : 'my-pkg')
+
+  if (mode === 'auto') {
+    if (rawName && isValidNpmPackageName(rawName)) {
+      if (rawName.startsWith('@') || !customScope) {
+        return rawName
+      }
+      return `@${customScope}/${rawName}`
+    }
+    if (customScope && isValidNpmPackageScope(customScope)) {
+      return `@${customScope}/${defaultBareSlug}`
+    }
+    if (params.projectType === 'npm-library') {
+      const fallbackOwner = isValidNpmPackageScope(ownerScope)
+        ? ownerScope
+        : 'myorg'
+      return `@${fallbackOwner}/${defaultBareSlug}`
+    }
+    return defaultBareSlug
+  }
+
+  const strippedBare = rawName.startsWith('@') && rawName.includes('/')
+    ? rawName.slice(rawName.indexOf('/') + 1)
+    : rawName.replace(/^@+/, '')
+  const bareSlug =
+    strippedBare && isValidNpmPackageName(strippedBare)
+      ? strippedBare
+      : defaultBareSlug
+
+  if (mode === 'unscoped') {
+    return bareSlug
+  }
+
+  const activeScope =
+    mode === 'custom'
+      ? isValidNpmPackageScope(customScope)
+        ? customScope
+        : isValidNpmPackageScope(ownerScope)
+          ? ownerScope
+          : 'myorg'
+      : isValidNpmPackageScope(ownerScope)
+        ? ownerScope
+        : 'myorg'
+  return `@${activeScope}/${bareSlug}`
 }
 
 export function isValidDockerImageNamespace(
@@ -1169,6 +1264,8 @@ export function createDefaultDistributionConfig(): EggyCreateDistributionConfig 
     },
     npm: {
       registryTarget: 'npmjs-and-github',
+      scopeMode: 'auto',
+      packageScope: '',
       packageName: '',
       access: 'public',
       oidcProvenance: true,
@@ -1184,7 +1281,7 @@ export function createDefaultDistributionConfig(): EggyCreateDistributionConfig 
       primaryCategory: 'continuous-integration',
       secondaryCategory: 'security',
       actionBrandingIcon: 'shield',
-      actionBrandingColor: 'purple',
+      actionBrandingColor: 'gray-dark',
       appPermissionPreset: 'checks-and-prs',
       appWebhookEvents: 'pull_request,issue_comment,push,release',
       syncFloatingMajorMinorTags: true,
@@ -1311,6 +1408,16 @@ export function sanitizeDistributionConfig(
       )
         ? (n.registryTarget as EggyCreateNpmRegistryTarget)
         : def.npm.registryTarget,
+      scopeMode: (CREATE_NPM_SCOPE_MODES as readonly string[]).includes(
+        String(n.scopeMode ?? '')
+      )
+        ? (n.scopeMode as EggyCreateNpmScopeMode)
+        : def.npm.scopeMode,
+      packageScope:
+        typeof n.packageScope === 'string' &&
+        isValidNpmPackageScope(n.packageScope)
+          ? normalizeNpmPackageScope(n.packageScope)
+          : '',
       packageName:
         typeof n.packageName === 'string' &&
         isValidNpmPackageName(n.packageName.trim().toLowerCase())
