@@ -88,6 +88,12 @@ function encodeUrlRefPath(ref: string): string {
     .join('/')
 }
 
+function stripTrailingSlashes(raw: string): string {
+  let end = raw.length
+  while (end > 0 && raw.charCodeAt(end - 1) === 47) end -= 1
+  return raw.slice(0, end)
+}
+
 /**
  * Builds the canonical clickable Markdown body for the `chore: dependabot` pool tracking Issue.
  */
@@ -99,7 +105,7 @@ export function buildDependabotPoolIssueBody(options: {
   issueTitle?: string
   githubBaseUrl?: string
 }): string {
-  const githubBase = (options.githubBaseUrl || 'https://github.com').replace(/\/+$/, '')
+  const githubBase = stripTrailingSlashes(options.githubBaseUrl || 'https://github.com')
   const devBranch = options.devBranch?.trim() || 'dev'
   const poolBranch = options.poolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
   const issueTitle = options.issueTitle?.trim() || DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE
@@ -962,8 +968,10 @@ export function isSafeDependabotAutoMergeFilePath(filename: string): boolean {
 
 const SECURITY_ALERT_RE =
   /\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|security\s+update|vulnerability)\b/i
-const MAJOR_BUMP_RANGE_RE = /\bfrom\s+v?(\d+)\.\d+(?:\.\d+)?[^\s]*\s+to\s+v?(\d+)\.\d+(?:\.\d+)?/i
-const MAJOR_BUMP_ARROW_RE = /\bv?(\d+)(?:\.\d+)*\s*(?:->|→)\s*v?(\d+)(?:\.\d+)*/i
+const MAJOR_BUMP_RANGE_RE =
+  /\bfrom[ \t]+v?([0-9]{1,8})\.[0-9]{1,8}(?:\.[0-9]{1,8})?(?:-[^\s]{1,40})?[ \t]+to[ \t]+v?([0-9]{1,8})\.[0-9]{1,8}(?:\.[0-9]{1,8})?/i
+const MAJOR_BUMP_ARROW_RE =
+  /\bv?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?[ \t]*(?:->|→)[ \t]*v?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?/i
 const LIFECYCLE_SCRIPT_RE =
   /^\+\s*"(?:preinstall|install|postinstall|prepare|prepublishOnly)"\s*:/
 
@@ -1102,7 +1110,7 @@ export function buildDependabotRollingPrBody(input: {
   }
   githubBaseUrl?: string
 }): string {
-  const githubBase = (input.githubBaseUrl || 'https://github.com').replace(/\/+$/, '')
+  const githubBase = stripTrailingSlashes(input.githubBaseUrl || 'https://github.com')
   const devBranch = input.devBranch?.trim() || 'dev'
   const poolBranch = input.poolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
   const repoUrl = `${githubBase}/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}`
