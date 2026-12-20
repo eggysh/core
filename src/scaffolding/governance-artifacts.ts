@@ -743,16 +743,20 @@ export function generateAllConfigurationArtifacts(
   out.push({
     path: '.github/dependabot.yml',
     category: 'governance',
-    description: `Automated weekly Dependabot updates targeting '${devBranch}'.`,
+    description: `Automated weekly grouped Dependabot updates targeting '${devBranch}'.`,
     content: `version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     target-branch: ${JSON.stringify(devBranch)}
+    open-pull-requests-limit: 5
     commit-message:
       prefix: "chore"
+    labels:
+      - "dependencies"
     schedule:
       interval: weekly
+      day: monday
     groups:
       codeql-action:
         patterns:
@@ -760,13 +764,27 @@ updates:
       github-actions:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: npm
     directory: /
     target-branch: ${JSON.stringify(devBranch)}
+    open-pull-requests-limit: 5
     commit-message:
       prefix: "chore"
+    labels:
+      - "dependencies"
     schedule:
       interval: weekly
+      day: monday
+    groups:
+      npm-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 `
   })
 

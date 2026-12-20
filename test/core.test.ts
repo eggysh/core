@@ -5,9 +5,13 @@ import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
 import {
   buildPreCommitHookContent,
+  buildStandardVercelGitDeploymentEnabled,
   buildWorkflowFiles,
   createGitopsGitHubClient,
+  isDependabotSecurityPrTargetingMain,
+  isTrustedBotPullRequest,
   normalizeBrokerUrl,
+  resolveRepoEggyConfig,
   CREATE_PAYMENT_GATEWAYS,
   DEFAULT_COMMIT_TYPES,
   EGGY_PRIMARY_PROJECT_TYPES,
@@ -256,4 +260,115 @@ test('core security hardening: workflow permissions, state-aware hook diff, Grap
     () => normalizeBrokerUrl('https://169.254.169.254'),
     /disallowed private or rebinding host/
   )
+})
+
+test('dependabot virtual draft pool config, security PR retarget guard, grouped dependabot.yml, & vercel suppression', () => {
+  const defaultCfg = resolveRepoEggyConfig(null)
+  assert.equal(defaultCfg.dependabotMode, 'draft-pool')
+
+  const invalidModeCfg = resolveRepoEggyConfig(JSON.stringify({ dependabotMode: 'unexpected' }))
+  assert.equal(invalidModeCfg.dependabotMode, 'draft-pool')
+
+  const autoMergeCfg = resolveRepoEggyConfig(JSON.stringify({ dependabotMode: 'auto-merge' }))
+  assert.equal(autoMergeCfg.dependabotMode, 'auto-merge')
+
+  const devRule = defaultCfg.branchMatrix.targets.get('dev')
+  assert.equal(
+    isTrustedBotPullRequest({
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      authorLogin: 'dependabot[bot]',
+      authorType: 'Bot',
+      isSameRepo: true,
+      targetRule: devRule,
+    }),
+    true
+  )
+  assert.equal(
+    isTrustedBotPullRequest({
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      authorLogin: 'dependabot[bot]',
+      authorType: 'User',
+      isSameRepo: true,
+      targetRule: devRule,
+    }),
+    false
+  )
+  assert.equal(
+    isTrustedBotPullRequest({
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      authorLogin: 'dependabot[bot]',
+      authorType: 'Bot',
+      isSameRepo: false,
+      targetRule: devRule,
+    }),
+    false
+  )
+
+  assert.equal(
+    isDependabotSecurityPrTargetingMain({
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      baseRef: 'main',
+      authorLogin: 'dependabot[bot]',
+      authorType: 'Bot',
+      isSameRepo: true,
+      config: defaultCfg,
+    }),
+    true
+  )
+  assert.equal(
+    isDependabotSecurityPrTargetingMain({
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      baseRef: 'main',
+      authorLogin: 'dependabot[bot]',
+      authorType: 'User',
+      isSameRepo: true,
+      config: defaultCfg,
+    }),
+    false
+  )
+  assert.equal(
+    isDependabotSecurityPrTargetingMain({
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      baseRef: 'main',
+      authorLogin: 'dependabot[bot]',
+      authorType: 'Bot',
+      isSameRepo: false,
+      config: defaultCfg,
+    }),
+    false
+  )
+  assert.equal(
+    isDependabotSecurityPrTargetingMain({
+      headRef: 'feat/evil',
+      baseRef: 'main',
+      authorLogin: 'dependabot[bot]',
+      authorType: 'Bot',
+      isSameRepo: true,
+      config: defaultCfg,
+    }),
+    false
+  )
+  assert.equal(
+    isDependabotSecurityPrTargetingMain({
+      headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+      baseRef: 'dev',
+      authorLogin: 'dependabot[bot]',
+      authorType: 'Bot',
+      isSameRepo: true,
+      config: defaultCfg,
+    }),
+    false
+  )
+
+  const artifacts = generateAllConfigurationArtifacts(createDefaultUserConfiguration('general'))
+  const dependabotFile = artifacts.find((f) => f.path === '.github/dependabot.yml')?.content ?? ''
+  assert.equal(dependabotFile.includes('npm-minor-and-patch:'), true)
+  assert.equal(dependabotFile.includes('open-pull-requests-limit: 5'), true)
+  assert.equal(dependabotFile.includes('day: monday'), true)
+  assert.equal(dependabotFile.includes('- "dependencies"'), true)
+
+  const vercelDeployment = buildStandardVercelGitDeploymentEnabled()
+  assert.equal(vercelDeployment['dependabot/*'], false)
+  assert.equal(vercelDeployment['renovate/*'], false)
+  assert.equal(vercelDeployment['stepsecurity/*'], false)
 })

@@ -10,6 +10,8 @@ import {
   DEFAULT_DEV_ALLOWED_SOURCES,
   DEFAULT_MAIN_ALLOWED_PREFIXES,
   DEFAULT_MAIN_ALLOWED_SOURCES,
+  DEPENDABOT_POOL_MODES,
+  type DependabotPoolMode,
   type DevQueueLockMode,
   type GitopsEngineMode,
   type TargetBranchKind,
@@ -22,6 +24,8 @@ export {
   DEFAULT_DEV_ALLOWED_SOURCES,
   DEFAULT_MAIN_ALLOWED_PREFIXES,
   DEFAULT_MAIN_ALLOWED_SOURCES,
+  DEPENDABOT_POOL_MODES,
+  type DependabotPoolMode,
   type DevQueueLockMode,
   type GitopsEngineMode,
   type TargetBranchKind,
@@ -151,6 +155,7 @@ export interface ResolvedGitopsConfig {
   accountType?: 'personal' | 'organization'
   gitopsMode?: GitopsEngineMode
   devQueueLock?: DevQueueLockMode
+  dependabotMode?: DependabotPoolMode
   autoMerge?: boolean
 }
 
@@ -329,6 +334,66 @@ export function matchTrustedBotRule(options: {
     }
   }
   return null
+}
+
+/**
+ * Verifies whether a Pull Request originates from a trusted same-repo GitHub Bot
+ * (e.g. `dependabot[bot]`, `renovate[bot]`, `step-security-bot[bot]`) allowed on `targetRule`.
+ * Fork PRs and human accounts (`authorType !== 'Bot'`) always fail closed.
+ */
+export function isTrustedBotPullRequest(input: {
+  headRef: string
+  authorLogin?: string
+  authorType?: string
+  isSameRepo?: boolean
+  targetRule: TargetBranchRule | null | undefined
+}): boolean {
+  if (!input.targetRule) return false
+  return Boolean(
+    matchTrustedBotRule({
+      headRef: input.headRef,
+      authorLogin: input.authorLogin,
+      authorType: input.authorType,
+      isSameRepo: input.isSameRepo,
+      botRules: input.targetRule.allowedBots
+    })
+  )
+}
+
+/**
+ * Detects Dependabot Security Update PRs that GitHub forces onto `default_branch` (`main`)
+ * instead of `dev`, so Eggy can safely retarget them to `dev` without weakening `main` rules.
+ * Strictly requires same-repo `Bot` identity and a matching bot rule on `devBranch`.
+ */
+export function isDependabotSecurityPrTargetingMain(input: {
+  headRef: string
+  baseRef: string
+  authorLogin?: string
+  authorType?: string
+  isSameRepo?: boolean
+  config: ResolvedGitopsConfig
+}): boolean {
+  if (!input.isSameRepo || String(input.authorType ?? '').trim() !== 'Bot') {
+    return false
+  }
+  if (
+    !input.baseRef ||
+    input.baseRef !== input.config.mainBranch ||
+    input.config.devBranch === input.config.mainBranch
+  ) {
+    return false
+  }
+  const devRule = input.config.branchMatrix.targets.get(input.config.devBranch)
+  if (!devRule) return false
+  return Boolean(
+    matchTrustedBotRule({
+      headRef: input.headRef,
+      authorLogin: input.authorLogin,
+      authorType: input.authorType,
+      isSameRepo: true,
+      botRules: devRule.allowedBots
+    })
+  )
 }
 
 export function buildBranchMatrix(options: {
@@ -581,7 +646,8 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
       allowedTypes,
       syncFloatingTags: true,
       branchAuthorAssociations: new Set(DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS),
-      requiredChecks: []
+      requiredChecks: [],
+      dependabotMode: 'draft-pool'
     }
   }
 
@@ -660,6 +726,8 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
       : mergerObj?.provider === 'none' || mergerObj?.provider === 'mergify'
         ? false
         : true
+  const dependabotMode: DependabotPoolMode =
+    cfg.dependabotMode === 'auto-merge' ? 'auto-merge' : 'draft-pool'
 
   return {
     mainBranch: branchMatrix.mainBranch,
@@ -674,6 +742,7 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
     botReviewer,
     accountType,
     autoMerge,
+    dependabotMode,
     ...(gitopsMode ? { gitopsMode } : {}),
     ...(devQueueLock ? { devQueueLock } : {})
   }
