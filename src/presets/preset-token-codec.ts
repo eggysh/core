@@ -1991,6 +1991,8 @@ function tryEncodeV6InlinePayload(state: EggyCreatePresetState): bigint | null {
     cleanDist.desktop.desktopAppId ||
     cleanDist.desktop.directDownloadUrl ||
     cleanDist.npm.packageName ||
+    cleanDist.npm.scopeMode !== defDist.npm.scopeMode ||
+    cleanDist.npm.packageScope !== defDist.npm.packageScope ||
     cleanDist.docker.imageNamespace ||
     cleanDist.githubMarketplace.appWebhookEvents !==
       defDist.githubMarketplace.appWebhookEvents
@@ -2416,17 +2418,24 @@ function applyPresetFreeTextExt(
       'coolify'
     )
   }
-  if (
+  const hasLegacyProdMode = Boolean(
     parsedExt.pm &&
-    (CREATE_PROD_SUBDOMAIN_MODES as readonly string[]).includes(parsedExt.pm)
+      (CREATE_PROD_SUBDOMAIN_MODES as readonly string[]).includes(parsedExt.pm)
+  )
+  if (hasLegacyProdMode) {
+    // Legacy payloads carried the production subdomain mode explicitly in `ext.pm`.
+    state.domainConfig.prodSubdomainMode = parsedExt.pm as EggyCreateProdSubdomainMode
+  }
+  // Current payloads encode the mode in the token atoms and only write `ext.pc`, so restore
+  // the custom production label whenever the decoded mode is `custom` (with or without `pm`).
+  if (
+    typeof parsedExt.pc === 'string' &&
+    (hasLegacyProdMode || state.domainConfig.prodSubdomainMode === 'custom')
   ) {
-    state.domainConfig.prodSubdomainMode = parsedExt.pm
-    if (typeof parsedExt.pc === 'string') {
-      state.domainConfig.prodCustomSubdomain = sanitizeSubdomainLabel(
-        parsedExt.pc,
-        'app'
-      )
-    }
+    state.domainConfig.prodCustomSubdomain = sanitizeSubdomainLabel(
+      parsedExt.pc,
+      'app'
+    )
   }
   if (typeof parsedExt.pwr === 'boolean') {
     state.additionalAuth.passwordReset = parsedExt.pwr

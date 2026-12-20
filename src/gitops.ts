@@ -516,7 +516,14 @@ export function isDependabotSecurityPrTargetingMain(input: {
  */
 export function validateDependabotPoolBranch(
   raw: unknown,
-  reserved: { mainBranch: string; devBranch: string; hotfixBranch: string | null; allowedTypes?: readonly string[] }
+  reserved: {
+    mainBranch: string
+    devBranch: string
+    hotfixBranch: string | null
+    /** Resolved release branch stem (e.g. `release` for `release/v*`, `chore/releases` for `chore/releases/v*`). */
+    releaseStem?: string | null
+    allowedTypes?: readonly string[]
+  }
 ): string {
   const valid = validateBranchName(raw, 'dependabot-pool-branch')
   const lower = valid.toLowerCase()
@@ -545,7 +552,7 @@ export function validateDependabotPoolBranch(
     conflictsWithRef(valid, reserved.mainBranch) ||
     conflictsWithRef(valid, reserved.devBranch) ||
     conflictsWithRef(valid, reserved.hotfixBranch) ||
-    conflictsWithRef(valid, 'release')
+    conflictsWithRef(valid, reserved.releaseStem?.trim() || 'release')
   ) {
     throw new GitOpsError(
       `Invalid dependabot-pool-branch '${valid}': cannot conflict with protected branches.`
@@ -755,6 +762,7 @@ export function buildBranchMatrix(options: {
       mainBranch: validMain,
       devBranch: validDev,
       hotfixBranch: validHotfix,
+      releaseStem: validReleaseStem,
       allowedTypes
     })
     targets.set(validPoolBranch, {
@@ -977,6 +985,13 @@ const MAJOR_BUMP_ARROW_RE =
 const LIFECYCLE_SCRIPT_RE =
   /^\+\s*"(?:preinstall|install|postinstall|prepare|prepublishOnly)"\s*:/
 
+function isDependabotCommitMessageSafeMinorOrPatch(message: string): boolean {
+  const newlineIdx = message.indexOf('\n')
+  const title = newlineIdx === -1 ? message : message.slice(0, newlineIdx)
+  const body = newlineIdx === -1 ? '' : message.slice(newlineIdx + 1)
+  return isDependabotPrSafeMinorOrPatch({ title, body })
+}
+
 function hasMajorVersionBumpMessage(message: string): boolean {
   if (/^[a-z][a-z0-9-]*(?:\([^)]+\))?!:/m.test(message) || /\bBREAKING CHANGE\b/.test(message)) {
     return true
@@ -1058,8 +1073,16 @@ export function evaluateDependabotPromoteSafetyGuard(input: {
   }
 
   if (input.policy.autoMergeOnlyMinorPatch) {
-    if (input.commitMessages.some((msg) => hasMajorVersionBumpMessage(String(msg ?? '')))) {
+    const messages = input.commitMessages.map((msg) => String(msg ?? '').trim())
+    if (messages.some((msg) => hasMajorVersionBumpMessage(msg))) {
       reasons.push('major-version-bump-detected')
+    } else if (
+      messages.length === 0 ||
+      messages.some((msg) => !isDependabotCommitMessageSafeMinorOrPatch(msg))
+    ) {
+      // Fail closed: require POSITIVE minor/patch evidence (explicit `from X to Y` ranges)
+      // using the same rules as `isDependabotPrSafeMinorOrPatch` (0.x minor bumps are breaking).
+      reasons.push('unverified-or-non-minor-patch-version-bump')
     }
   }
 

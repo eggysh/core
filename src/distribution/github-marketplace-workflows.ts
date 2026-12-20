@@ -722,16 +722,27 @@ export function buildFiveStageGitHubAppManifests(params: {
     },
   ]
 
+  // Truncate ONE shared base (sized for the longest stage suffix) before appending
+  // stage suffixes so every stage name stays distinct under GitHub's 34-char cap
+  // (e.g. a 34-char base ending in '-dev' must not collapse prod and dev together).
+  const GITHUB_APP_NAME_MAX = 34
+  const nonProdStages = stageMeta.filter((entry) => entry.stage !== 'prod')
+  const maxSlugSuffixLength = Math.max(0, ...nonProdStages.map((entry) => entry.stage.length + 1))
+  const maxTitleSuffixLength = Math.max(0, ...nonProdStages.map((entry) => entry.titleSuffix.length))
+  const sharedSlugBase =
+    baseSlug.slice(0, Math.max(1, GITHUB_APP_NAME_MAX - maxSlugSuffixLength)).replace(/-+$/, '') ||
+    baseSlug.slice(0, 1)
+  const sharedTitleBase =
+    baseTitle.slice(0, Math.max(1, GITHUB_APP_NAME_MAX - maxTitleSuffixLength)).trimEnd() ||
+    baseTitle.slice(0, 1)
+
   return stageMeta.map((entry) => {
-    const slug =
-      entry.stage === 'prod'
-        ? baseSlug.slice(0, 34)
-        : `${baseSlug.slice(0, Math.max(1, 34 - entry.stage.length - 1))}-${entry.stage}`
+    const slug = entry.stage === 'prod' ? sharedSlugBase : `${sharedSlugBase}-${entry.stage}`
     const name = exactBase
       ? slug
       : entry.stage === 'prod'
-        ? baseTitle.slice(0, 34)
-        : `${baseTitle.slice(0, Math.max(1, 34 - entry.titleSuffix.length))}${entry.titleSuffix}`
+        ? sharedTitleBase
+        : `${sharedTitleBase}${entry.titleSuffix}`
     const webhookUrl = `${entry.apiUrl}${cleanWebhookPath}`
     const callbackUrl = `${entry.appUrl}${cleanCallbackPath}`
     const setupUrl = `${entry.appUrl}${cleanSetupPath}`
@@ -968,6 +979,17 @@ function syncSecretsToGitHubEnv(githubEnv, updates) {
   return { synced: true }
 }
 
+function readEnvKeys(envFilePath, keys) {
+  const wanted = new Set(keys)
+  const out = {}
+  if (!existsSync(envFilePath)) return out
+  for (const line of readFileSync(envFilePath, 'utf8').split(/\\r?\\n/)) {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line)
+    if (match && wanted.has(match[1])) out[match[1]] = match[2]
+  }
+  return out
+}
+
 function openBrowser(url) {
   try {
     const child =
@@ -1026,6 +1048,38 @@ async function main() {
     loadedStages.map((s) => [s.id, randomBytes(24).toString('hex')])
   )
   const provisioned = new Map()
+  const retrySyncTokenByStage = new Map(
+    loadedStages.map((s) => [s.id, randomBytes(24).toString('hex')])
+  )
+  const SYNCED_SECRET_KEYS = [
+    'GITHUB_APP_ID',
+    'GITHUB_APP_SLUG',
+    'GITHUB_APP_PRIVATE_KEY_BASE64',
+    'GITHUB_WEBHOOK_SECRET',
+    'GITHUB_CLIENT_ID',
+    'GITHUB_CLIENT_SECRET',
+  ]
+  // Secret sync is optional and runs only AFTER the App exists and its credentials are
+  // saved locally, so a failure never re-offers a second "Create" button; instead the
+  // wizard exposes a retry that re-reads the saved credentials from the stage .env file.
+  const attemptSecretSync = (stageId, stageEntry, updates) => {
+    const record = provisioned.get(stageId)
+    try {
+      syncSecretsToGitHubEnv(stageEntry.githubEnv, updates)
+      if (record) record.secretSyncError = ''
+      process.stdout.write(
+        \`[github-apps:provision] Synced \${stageId} credentials to GitHub Environment '\${stageEntry.githubEnv}'.\\n\`
+      )
+      return true
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (record) record.secretSyncError = message
+      process.stderr.write(
+        \`[github-apps:provision] WARNING: \${stageId} GitHub App was created and its credentials were saved to \${stageEntry.envFile}, but syncing GitHub Environment '\${stageEntry.githubEnv}' secrets failed: \${message}. Use the wizard's "Retry secret sync" button (no new App is created) or run 'gh secret set <KEY> --env \${stageEntry.githubEnv}' manually.\\n\`
+      )
+      return false
+    }
+  }
 
   const server = createServer(async (req, res) => {
     const parsed = new URL(req.url || '/', 'http://127.0.0.1')
@@ -1077,18 +1131,19 @@ async function main() {
         }
         const targetEnvPath = resolve(process.cwd(), stageEntry.envFile)
         upsertEnvKeys(targetEnvPath, updates)
-        if (opts.syncGhSecrets && stageEntry.githubEnv) {
-          syncSecretsToGitHubEnv(stageEntry.githubEnv, updates)
-        }
         provisioned.set(stageId, {
           slug: updates.GITHUB_APP_SLUG,
           appId: updates.GITHUB_APP_ID,
           envFile: stageEntry.envFile,
           htmlUrl: String(data.html_url || \`https://github.com/apps/\${updates.GITHUB_APP_SLUG}\`),
+          secretSyncError: '',
         })
         process.stdout.write(
           \`[github-apps:provision] Provisioned \${stageId} (\${updates.GITHUB_APP_SLUG}, ID \${updates.GITHUB_APP_ID}) -> \${stageEntry.envFile}\\n\`
         )
+        if (opts.syncGhSecrets && stageEntry.githubEnv) {
+          attemptSecretSync(stageId, stageEntry, updates)
+        }
         res.writeHead(302, { Location: \`\${baseUrl}/?done=\${encodeURIComponent(stageId)}\`, 'Cache-Control': 'no-store' })
         res.end()
         return
@@ -1097,6 +1152,25 @@ async function main() {
         res.end(\`Manifest conversion failed: \${err instanceof Error ? err.message : String(err)}\`)
         return
       }
+    }
+
+    const retryMatch = /^\\/retry-secret-sync\\/([a-z]+)$/.exec(parsed.pathname)
+    if (req.method === 'POST' && retryMatch) {
+      const stageId = retryMatch[1]
+      const token = parsed.searchParams.get('token') || ''
+      const expectedToken = retrySyncTokenByStage.get(stageId)
+      const stageEntry = loadedStages.find((s) => s.id === stageId)
+      const record = provisioned.get(stageId)
+      if (!stageEntry || !record || !stageEntry.githubEnv || !expectedToken || !safeTimingEqual(token, expectedToken)) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end('Invalid secret sync retry request.')
+        return
+      }
+      const saved = readEnvKeys(resolve(process.cwd(), stageEntry.envFile), SYNCED_SECRET_KEYS)
+      attemptSecretSync(stageId, stageEntry, saved)
+      res.writeHead(302, { Location: \`\${baseUrl}/?synced=\${encodeURIComponent(stageId)}\`, 'Cache-Control': 'no-store' })
+      res.end()
+      return
     }
 
     if (req.method === 'GET' && parsed.pathname === '/') {
@@ -1114,7 +1188,7 @@ async function main() {
           return \`<div style="border:1px solid #d0d7de;border-radius:12px;padding:16px;margin-bottom:12px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <div><strong>\${escapeHtml(s.label)} (\${escapeHtml(s.id)})</strong> · <code>\${escapeHtml(s.manifest.name)}</code> · <span>\${visLabel}</span></div>
-              <div>\${done ? \`<span style="color:#1a7f37;font-weight:600">Provisioned (\${escapeHtml(done.slug)} → \${escapeHtml(done.envFile)})</span>\` : \`<form action="\${escapeHtml(formActionWithState)}" method="post" style="margin:0"><input type="hidden" name="manifest" value="\${manifestEscaped}"><button type="submit" style="padding:8px 14px;border-radius:8px;border:0;background:#111;color:#fff;cursor:pointer;font-weight:600">Create \${escapeHtml(s.id)} GitHub App</button></form>\`}</div>
+              <div>\${done ? \`<span style="color:#1a7f37;font-weight:600">Provisioned (\${escapeHtml(done.slug)} → \${escapeHtml(done.envFile)})</span>\${done.secretSyncError ? \`<div style="color:#cf222e;font-size:12px;margin-top:4px">GitHub secret sync failed: \${escapeHtml(done.secretSyncError)}</div><form action="/retry-secret-sync/\${encodeURIComponent(s.id)}?token=\${encodeURIComponent(retrySyncTokenByStage.get(s.id) || '')}" method="post" style="margin:4px 0 0"><button type="submit" style="padding:6px 12px;border-radius:8px;border:1px solid #cf222e;background:#fff;color:#cf222e;cursor:pointer;font-weight:600">Retry secret sync</button></form>\` : ''}\` : \`<form action="\${escapeHtml(formActionWithState)}" method="post" style="margin:0"><input type="hidden" name="manifest" value="\${manifestEscaped}"><button type="submit" style="padding:8px 14px;border-radius:8px;border:0;background:#111;color:#fff;cursor:pointer;font-weight:600">Create \${escapeHtml(s.id)} GitHub App</button></form>\`}</div>
             </div>
             <div style="font-size:12px;color:#57606a;margin-top:6px">App URL: <code>\${escapeHtml(s.manifest.url)}</code> · Env File: <code>\${escapeHtml(s.envFile)}</code></div>
           </div>\`
@@ -1131,7 +1205,7 @@ async function main() {
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
-        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action https://github.com; frame-ancestors 'none'",
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com; frame-ancestors 'none'",
         'X-Content-Type-Options': 'nosniff',
       })
       res.end(html)
@@ -1292,23 +1366,54 @@ function readBoundedBody(req, maxBytes = MAX_WEBHOOK_BODY_BYTES) {
 
 const ALLOWED_APP_MANIFEST_STAGES = new Set(['prod', 'hot', 'stg', 'dev', 'local'])
 
+// Derives stage-correct (private, stage-suffixed, webhook-inactive) settings from the
+// root production manifest when an explicit non-prod stage file is missing, so a
+// stage request never silently receives the public production manifest unchanged.
+function deriveStageAppManifest(rootManifest, stage) {
+  const root =
+    rootManifest && typeof rootManifest === 'object' && !Array.isArray(rootManifest) ? rootManifest : {}
+  const suffix = \`-\${stage}\`
+  const baseName = String(root.name || ${JSON.stringify(safeRepo)}).trim() || 'github-app'
+  const hook =
+    root.hook_attributes && typeof root.hook_attributes === 'object' && !Array.isArray(root.hook_attributes)
+      ? root.hook_attributes
+      : null
+  return {
+    ...root,
+    name: \`\${baseName.slice(0, Math.max(1, 34 - suffix.length))}\${suffix}\`,
+    public: false,
+    ...(hook ? { hook_attributes: { ...hook, active: false } } : {}),
+  }
+}
+
 function loadAppManifestJson(stage) {
   const here = dirname(fileURLToPath(import.meta.url))
-  if (stage && ALLOWED_APP_MANIFEST_STAGES.has(stage)) {
-    const stageCandidate = join(here, '..', 'github-apps', \`app-manifest.\${stage}.json\`)
+  const explicitStage = stage && ALLOWED_APP_MANIFEST_STAGES.has(stage) ? stage : null
+  if (explicitStage) {
+    const stageCandidate = join(here, '..', 'github-apps', \`app-manifest.\${explicitStage}.json\`)
     if (existsSync(stageCandidate)) {
       return readFileSync(stageCandidate, 'utf8')
     }
   }
   const candidate = join(here, '..', 'app-manifest.json')
-  if (existsSync(candidate)) {
-    return readFileSync(candidate, 'utf8')
+  const rootRaw = existsSync(candidate) ? readFileSync(candidate, 'utf8') : null
+  if (!explicitStage || explicitStage === 'prod') {
+    if (rootRaw !== null) return rootRaw
+    return JSON.stringify({
+      name: ${JSON.stringify(safeRepo.slice(0, 34))},
+      url: 'https://example.com',
+      public: true,
+    })
   }
-  return JSON.stringify({
-    name: ${JSON.stringify(safeRepo.slice(0, 34))},
-    url: 'https://example.com',
-    public: stage ? stage === 'prod' : true,
-  })
+  let rootManifest = { name: ${JSON.stringify(safeRepo)}, url: 'https://example.com' }
+  if (rootRaw !== null) {
+    try {
+      rootManifest = JSON.parse(rootRaw)
+    } catch {
+      // Invalid root JSON: keep the private stage-correct defaults instead of leaking it.
+    }
+  }
+  return JSON.stringify(deriveStageAppManifest(rootManifest, explicitStage), null, 2)
 }
 
 function sendJson(res, statusCode, payload) {

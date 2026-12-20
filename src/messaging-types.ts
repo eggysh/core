@@ -859,8 +859,10 @@ export function detectCountryFromTimezoneOrLocale(options: {
       }
     }
   }
+  // BCP-47 private-use-only tags (`x-...`) carry no standardized region/language meaning (RFC 5646 §2.2.7).
+  const regionCandidateLocales = candidateLocales.filter((loc) => !/^x(?:[-_]|$)/i.test(loc))
   // Pass 1: explicit ISO-3166-1 alpha-2 region subtag (ignoring BCP-47 singleton extensions like `-u-`, `-x-`, `-t-`)
-  for (const loc of candidateLocales) {
+  for (const loc of regionCandidateLocales) {
     const parts = loc.replace(/_/g, '-').split('-')
     const extIdx = parts.findIndex((p, idx) => idx > 0 && p.length === 1)
     const coreParts = extIdx > 0 ? parts.slice(0, extIdx) : parts
@@ -873,7 +875,7 @@ export function detectCountryFromTimezoneOrLocale(options: {
     }
   }
   // Pass 2: primary language subtag fallback (e.g. `id` -> `ID`, `ja` -> `JP`)
-  for (const loc of candidateLocales) {
+  for (const loc of regionCandidateLocales) {
     const parts = loc.replace(/_/g, '-').split('-')
     const lang = parts[0]?.toLowerCase()
     if (lang && LANGUAGE_TO_COUNTRY_ISO[lang]) {

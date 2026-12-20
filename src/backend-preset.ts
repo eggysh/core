@@ -1126,18 +1126,33 @@ jobs:
             const tok = process.env.GH_TOKEN || "";
             if (!tok || !/^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(repo) || !/^[0-9]+$/.test(pr)) process.exit(0);
             (async () => {
-              const res = await fetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
-                redirect: "error",
-                signal: AbortSignal.timeout(10_000),
+              const ghFetch = async (url, init, label) => {
+                let lastErr = "unknown error";
+                for (let attempt = 1; attempt <= 3; attempt += 1) {
+                  try {
+                    const res = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(10_000) });
+                    if (res.ok) return res;
+                    lastErr = "HTTP " + res.status;
+                    if (res.status < 500 && res.status !== 429) break;
+                  } catch (err) {
+                    lastErr = String(err?.name || err);
+                  }
+                  if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
+                }
+                throw new Error(label + " failed (" + lastErr + ")");
+              };
+              const res = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
                 headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
-              });
-              if (!res.ok) process.exit(0);
+              }, "PR preview comment lookup");
               const list = await res.json();
               const marker = \`<!-- eggy-vercel-preview:pr-\${pr} -->\`;
               const found = Array.isArray(list) ? list.find((c) => typeof c?.body === "string" && c.body.includes(marker)) : null;
               const m = found?.body?.match(/<!-- eggy-vercel-preview-url:(https:\\/\\/[a-z0-9-]+\\.vercel\\.app) -->/);
               if (m?.[1]) process.stdout.write(m[1]);
-            })().catch(() => {});
+            })().catch((err) => {
+              console.error("eggy: " + (err?.message || err) + "; refusing to treat the PR preview as absent so the recorded preview URL is neither replaced nor orphaned. Re-run this workflow.");
+              process.exit(1);
+            });
           ')"
           printf 'prev_preview_url=%s\\n' "$(printf '%s' "$PREV_PREVIEW_URL" | tr -d '\\r\\n')" >> "$GITHUB_OUTPUT"
       - name: Pull Vercel Environment Metadata or Teardown Ephemeral Alias / PR Preview
@@ -1315,12 +1330,24 @@ jobs:
               const tok = process.env.GH_TOKEN || "";
               if (!tok || !/^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(repo) || !/^[0-9]+$/.test(pr)) process.exit(0);
               (async () => {
-                const res = await fetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
-                  redirect: "error",
-                  signal: AbortSignal.timeout(10_000),
+                const ghFetch = async (url, init, label) => {
+                  let lastErr = "unknown error";
+                  for (let attempt = 1; attempt <= 3; attempt += 1) {
+                    try {
+                      const res = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(10_000) });
+                      if (res.ok) return res;
+                      lastErr = "HTTP " + res.status;
+                      if (res.status < 500 && res.status !== 429) break;
+                    } catch (err) {
+                      lastErr = String(err?.name || err);
+                    }
+                    if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
+                  }
+                  throw new Error(label + " failed (" + lastErr + ")");
+                };
+                const res = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
                   headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
-                });
-                if (!res.ok) return;
+                }, "PR preview comment lookup");
                 const list = await res.json();
                 const marker = \`<!-- eggy-vercel-preview:pr-\${pr} -->\`;
                 const found = Array.isArray(list) ? list.find((c) => typeof c?.id === "number" && typeof c?.body === "string" && c.body.includes(marker)) : null;
@@ -1331,14 +1358,15 @@ jobs:
                   "",
                   \`The temporary preview deployment for Pull Request #\${pr} was automatically removed upon PR closure/merge.\`
                 ].join("\\n");
-                await fetch(\`\${api}/repos/\${repo}/issues/comments/\${found.id}\`, {
+                await ghFetch(\`\${api}/repos/\${repo}/issues/comments/\${found.id}\`, {
                   method: "PATCH",
-                  redirect: "error",
-                  signal: AbortSignal.timeout(10_000),
                   headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "eggy-vercel-preview" },
                   body: JSON.stringify({ body })
-                });
-              })().catch(() => {});
+                }, "PR preview teardown comment update");
+              })().catch((err) => {
+                console.error("eggy: " + (err?.message || err) + "; the PR #" + pr + " preview comment may still show a stale preview URL/status. Re-run this workflow to refresh it.");
+                process.exit(1);
+              });
             '
             exit 0
           fi
@@ -1365,22 +1393,36 @@ jobs:
                 \`- **Commit**: \\\`\${sha || "latest"}\\\` • **SEO Shield**: \\\`X-Robots-Tag: noindex, nofollow\\\`\`,
                 \`- **Lifecycle**: Automatically replaced on new commits and destroyed when PR #\${pr} is squash-merged or closed.\`
               ].join("\\n");
-              const listRes = await fetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
-                redirect: "error",
-                signal: AbortSignal.timeout(10_000),
+              const ghFetch = async (url, init, label) => {
+                let lastErr = "unknown error";
+                for (let attempt = 1; attempt <= 3; attempt += 1) {
+                  try {
+                    const res = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(10_000) });
+                    if (res.ok) return res;
+                    lastErr = "HTTP " + res.status;
+                    if (res.status < 500 && res.status !== 429) break;
+                  } catch (err) {
+                    lastErr = String(err?.name || err);
+                  }
+                  if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
+                }
+                throw new Error(label + " failed (" + lastErr + ")");
+              };
+              const listRes = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
                 headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
-              });
-              const list = listRes.ok ? await listRes.json() : [];
+              }, "PR preview comment lookup");
+              const list = await listRes.json();
               const found = Array.isArray(list) ? list.find((c) => typeof c?.id === "number" && typeof c?.body === "string" && c.body.includes(marker)) : null;
               const endpoint = found ? \`\${api}/repos/\${repo}/issues/comments/\${found.id}\` : \`\${api}/repos/\${repo}/issues/\${pr}/comments\`;
-              await fetch(endpoint, {
+              await ghFetch(endpoint, {
                 method: found ? "PATCH" : "POST",
-                redirect: "error",
-                signal: AbortSignal.timeout(10_000),
                 headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "eggy-vercel-preview" },
                 body: JSON.stringify({ body })
-              });
-            })().catch(() => {});
+              }, found ? "PR preview comment update" : "PR preview comment creation");
+            })().catch((err) => {
+              console.error("eggy: " + (err?.message || err) + "; the PR #" + pr + " preview comment was not updated. The new preview deployment " + url + " is NOT recorded in the comment; remove it manually (vercel remove " + url + " --yes) if this PR is closed before a successful re-run.");
+              process.exit(1);
+            });
           '
       - name: Verify Post-Deploy Live Readiness (/api/health)
         env:

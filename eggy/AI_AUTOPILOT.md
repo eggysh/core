@@ -6,7 +6,7 @@
 
 1. Every single time you finish executing **any** user prompt, check `git status --porcelain`. If zero files changed (pure Q&A / analysis), no commit is needed.
 2. Whenever 1 or more files changed, run `pnpm verify` (`node scripts/verify-production-readiness.mjs`, `tsc --noEmit`, `pnpm build`, and `node --test`) and ensure **100% pass** across all unit, security, and SSoT parity checks.
-3. Always sync/pull from the base branch first — prioritizing remote `origin/dev` (falling back to local `dev` only when offline).
-4. If any merge conflicts (`<<<<<<< / ======= / >>>>>>>`) occur, resolve them immediately and semantically (preserving both upstream `origin/dev` changes and the task branch's intent).
+3. Always sync/pull from the base branch first — prioritizing the task's remote base branch `origin/<baseBranch>` (e.g. `origin/dev`), falling back to local `<baseBranch>` only when offline.
+4. If any merge conflicts (`<<<<<<< / ======= / >>>>>>>`) occur, resolve them immediately and semantically (preserving both upstream `origin/<baseBranch>` changes and the task branch's intent).
 5. Re-check **only the uncommitted / newly affected changes** (`eggy commit --check` & targeted unit/security checks) so verification stays fast and passes **100%**.
 6. Before ending your reply, auto-commit locally on the active work branch via `eggy commit --check` (or `npx --yes @eggysh/cli commit --check` if `eggy` is not globally in `PATH`) — **1 completed prompt = 1 new local commit**. Never run `eggy push`, `git push`, `eggy release`, or `npm publish` unless explicitly requested by the user.

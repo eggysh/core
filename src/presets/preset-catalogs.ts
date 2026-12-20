@@ -921,9 +921,22 @@ export function resolveEffectiveNpmPackageName(params: {
   const rawName = String(params.npm.packageName ?? '').trim().toLowerCase()
   const ownerScope = normalizeNpmPackageScope(params.owner)
   const customScope = normalizeNpmPackageScope(params.npm.packageScope)
+  const fallbackBareSlug = params.projectType === 'cli' ? 'my-cli' : 'my-pkg'
+  // Normalize the repository-derived slug (e.g. `.github` -> `github`, `My Repo` -> `my-repo`)
+  // and fall back to a valid default when it still cannot form a valid npm package name.
+  const rawRepoSlug = String(params.repoName ?? '').trim().toLowerCase()
+  const normalizedRepoSlug = isValidNpmPackageName(rawRepoSlug)
+    ? rawRepoSlug
+    : rawRepoSlug
+        .replace(/[^a-z0-9\-._~]+/g, '-')
+        .replace(/-{2,}/g, '-')
+        .replace(/^[-._~]+/, '')
+        .replace(/[-._~]+$/, '')
+        .slice(0, 214)
   const defaultBareSlug =
-    String(params.repoName ?? '').trim().toLowerCase() ||
-    (params.projectType === 'cli' ? 'my-cli' : 'my-pkg')
+    normalizedRepoSlug && /[a-z0-9]/.test(normalizedRepoSlug) && isValidNpmPackageName(normalizedRepoSlug)
+      ? normalizedRepoSlug
+      : fallbackBareSlug
 
   if (mode === 'auto') {
     if (rawName && isValidNpmPackageName(rawName)) {
