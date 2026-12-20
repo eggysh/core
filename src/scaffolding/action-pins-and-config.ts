@@ -40,13 +40,18 @@ import {
 import {
   DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
   DEFAULT_COMMIT_TYPES,
+  DEFAULT_DEPENDABOT_POOL_BRANCH,
   DEFAULT_DEV_ALLOWED_BOTS,
   DEFAULT_HOTFIX_BRANCH_PATTERN,
   DEFAULT_RELEASE_BRANCH_PATTERN,
+  type DependabotPoolMode,
   formatOptionalHotfixBranchPattern,
   formatVersionedBranchPattern,
   GitOpsError,
+  resolveDependabotPromoteConfig,
+  type ResolvedDependabotPromoteConfig,
   validateBranchName,
+  validateDependabotPoolBranch,
 } from '../gitops.ts'
 import { normalizeBrokerUrl } from '../oidc-client.ts'
 import type { DynamicPolicyRule } from '../policy.ts'
@@ -168,7 +173,14 @@ export function buildProductionReadinessMarkdown(options: {
   repoName: string
   mainBranch: string
   devBranch: string
+  dependabotTargetBranch?: string
+  dependabotCooldownDays?: number
 }): string {
+  const dependabotTarget = options.dependabotTargetBranch?.trim() || options.devBranch
+  const cooldownDays =
+    typeof options.dependabotCooldownDays === 'number' && Number.isFinite(options.dependabotCooldownDays)
+      ? Math.max(1, Math.min(30, Math.trunc(options.dependabotCooldownDays)))
+      : 7
   return `# GitHub & Production Readiness Specification (Non-Negotiable)
 
 This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, Observability, and Production Readiness specification** for **${options.repoName}**. Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass \`node scripts/verify-production-readiness.mjs\`.
@@ -184,7 +196,7 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
 3. **Zero Workflow Script Injection:**
    - Never interpolate untrusted GitHub event expressions (\`github.event.issue.title\`, \`github.event.issue.body\`, \`github.event.pull_request.title\`, \`github.event.pull_request.body\`, \`github.event.comment.body\`, \`github.head_ref\`) directly inside \`run:\` shell scripts. Pass values exclusively through \`env:\` variables or verified Node 24 actions.
 4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
-   - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates targeting \`${options.devBranch}\` active.
+   - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates with a ${cooldownDays}-day supply-chain cooldown targeting \`${dependabotTarget}\` active.
 5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`):**
    - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
@@ -542,6 +554,9 @@ export interface EggyUserConfiguration {
   devBranch: string
   releaseBranch?: string
   hotfixBranch: string
+  dependabotMode?: DependabotPoolMode
+  dependabotPoolBranch?: string | null
+  dependabotPromote?: Partial<ResolvedDependabotPromoteConfig>
   mainAllowedSources: string[]
   devAllowedSources: string[]
   allowedTypes: string[]
@@ -674,6 +689,34 @@ export interface GeneratedConfigFile {
   encoding?: 'utf-8' | 'base64'
 }
 
+export function resolveEffectiveScaffoldingDependabotConfig(
+  cfg: Pick<EggyUserConfiguration, 'workflowMode' | 'dependabotMode' | 'dependabotPoolBranch'> &
+    Partial<Pick<EggyUserConfiguration, 'mainBranch' | 'devBranch' | 'hotfixBranch' | 'allowedTypes'>>
+): { dependabotMode: DependabotPoolMode; dependabotPoolBranch: string | null } {
+  const dependabotMode: DependabotPoolMode =
+    cfg.dependabotMode ?? (cfg.workflowMode === 'app' ? 'branch-pool' : 'draft-pool')
+  if (dependabotMode !== 'branch-pool') {
+    return { dependabotMode, dependabotPoolBranch: null }
+  }
+  const rawPool = cfg.dependabotPoolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
+  const mainBranch = cfg.mainBranch?.trim() || 'main'
+  const devBranch = cfg.devBranch?.trim() || 'dev'
+  const rawHotfix = typeof cfg.hotfixBranch === 'string' ? cfg.hotfixBranch.trim() : 'hotfix'
+  const hotfixBranch =
+    !rawHotfix || rawHotfix.toLowerCase() === 'none'
+      ? null
+      : rawHotfix.replace(/\/\*+$/, '') || 'hotfix'
+  const dependabotPoolBranch = validateDependabotPoolBranch(rawPool, {
+    mainBranch,
+    devBranch,
+    hotfixBranch,
+    ...(Array.isArray(cfg.allowedTypes) && cfg.allowedTypes.length > 0
+      ? { allowedTypes: cfg.allowedTypes }
+      : {}),
+  })
+  return { dependabotMode, dependabotPoolBranch }
+}
+
 export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   const defaultTypesCsv = DEFAULT_COMMIT_TYPES.join(',')
   const currentTypesCsv = cfg.allowedTypes.join(',')
@@ -681,6 +724,12 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   const currentBotsCsv = cfg.devAllowedBots.join(',')
   const defaultAssocCsv = DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS.join(',')
   const currentAssocCsv = cfg.branchAuthorAssociations.join(',')
+  const effectiveDependabot = resolveEffectiveScaffoldingDependabotConfig(cfg)
+
+  const resolvedPromote =
+    effectiveDependabot.dependabotMode === 'branch-pool'
+      ? resolveDependabotPromoteConfig(cfg.dependabotPromote)
+      : null
 
   const obj: Record<string, unknown> = {
     gitopsMode:
@@ -689,6 +738,34 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
         : cfg.workflowMode === 'unified-action'
           ? 'unified-action'
           : 'actions',
+    dependabotMode: effectiveDependabot.dependabotMode,
+    ...(effectiveDependabot.dependabotPoolBranch
+      ? { dependabotPoolBranch: effectiveDependabot.dependabotPoolBranch }
+      : {}),
+    ...(resolvedPromote
+      ? {
+          dependabotPromote: {
+            mode: resolvedPromote.mode,
+            schedule: resolvedPromote.schedule,
+            day: resolvedPromote.day,
+            ...(cfg.dependabotPromote?.cooldownDays !== undefined
+              ? { cooldownDays: resolvedPromote.cooldownDays }
+              : {}),
+            ...(cfg.dependabotPromote?.poolSoakHours !== undefined
+              ? { poolSoakHours: resolvedPromote.poolSoakHours }
+              : {}),
+            ...(cfg.dependabotPromote?.dormancyDays !== undefined
+              ? { dormancyDays: resolvedPromote.dormancyDays }
+              : {}),
+            ...(cfg.dependabotPromote?.autoMergeOnlyMinorPatch !== undefined
+              ? { autoMergeOnlyMinorPatch: resolvedPromote.autoMergeOnlyMinorPatch }
+              : {}),
+            ...(cfg.dependabotPromote?.blockOnWorkflowScriptChange !== undefined
+              ? { blockOnWorkflowScriptChange: resolvedPromote.blockOnWorkflowScriptChange }
+              : {}),
+          },
+        }
+      : {}),
     mainBranch: cfg.mainBranch,
     devBranch: cfg.devBranch,
     releaseBranch: formatVersionedBranchPattern(cfg.releaseBranch, 'release', 'release-branch'),

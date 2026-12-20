@@ -73,6 +73,7 @@ import {
   formatVersionedBranchPattern,
   parseAllowedTypes,
   parseAuthorAssociations,
+  resolveDependabotPromoteConfig,
   validateBranchName,
 } from '../gitops.ts'
 import { buildRulesetPayloads, GITHUB_ACTIONS_INTEGRATION_ID } from '../governance.ts'
@@ -103,6 +104,7 @@ import {
   isLegacyStandaloneTokenBroker,
   isPlaceholderDomainInput,
   normalizeUserRootDomainInput,
+  resolveEffectiveScaffoldingDependabotConfig,
   validateAppSlugInput,
   validateGitHubOwnerHandle,
   validateRepositorySlugName,
@@ -740,19 +742,31 @@ export function generateAllConfigurationArtifacts(
     content: codeownersLines.join('\n')
   })
 
+  const effectiveDependabot = resolveEffectiveScaffoldingDependabotConfig(cfg)
+  const dependabotTargetBranch = effectiveDependabot.dependabotPoolBranch ?? devBranch
+  const dependabotCooldownDays = effectiveDependabot.dependabotPoolBranch
+    ? resolveDependabotPromoteConfig(cfg.dependabotPromote).cooldownDays
+    : 7
+
   out.push({
     path: '.github/dependabot.yml',
     category: 'governance',
-    description: `Automated weekly Dependabot updates targeting '${devBranch}'.`,
+    description: `Automated weekly grouped Dependabot updates targeting '${dependabotTargetBranch}'.`,
     content: `version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
-    target-branch: ${JSON.stringify(devBranch)}
+    target-branch: ${JSON.stringify(dependabotTargetBranch)}
+    open-pull-requests-limit: 5
     commit-message:
       prefix: "chore"
+    labels:
+      - "dependencies"
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: ${dependabotCooldownDays}
     groups:
       codeql-action:
         patterns:
@@ -760,13 +774,29 @@ updates:
       github-actions:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: npm
     directory: /
-    target-branch: ${JSON.stringify(devBranch)}
+    target-branch: ${JSON.stringify(dependabotTargetBranch)}
+    open-pull-requests-limit: 5
     commit-message:
       prefix: "chore"
+    labels:
+      - "dependencies"
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: ${dependabotCooldownDays}
+    groups:
+      npm-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 `
   })
 
@@ -924,7 +954,9 @@ changelog:
     content: buildProductionReadinessMarkdown({
       repoName: safeRepoName,
       mainBranch,
-      devBranch
+      devBranch,
+      dependabotTargetBranch,
+      dependabotCooldownDays
     })
   })
   out.push({
@@ -1481,6 +1513,7 @@ ${copilotPresetBullets}
     mainBranch,
     devBranch,
     hotfixBranch,
+    dependabotPoolBranch: effectiveDependabot.dependabotPoolBranch,
     requiredStatusChecks: ['validate', ...safeChecks.filter((c) => c !== 'validate')],
     statusCheckIntegrationId: parsedPreviewAppId ?? GITHUB_ACTIONS_INTEGRATION_ID,
     eggyAppId: parsedPreviewAppId
