@@ -20,7 +20,8 @@ const MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 const REBIND_WILDCARD_DOMAIN_RE = /\.(?:nip|sslip|xip|localtest|lvh)\.me$|\.(?:nip|sslip|xip)\.io$/i
 
 function isDisallowedNonLoopbackHost(rawHost: string): boolean {
-  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '')
+  let host = rawHost.toLowerCase().replace(/^\[|\]$/g, '')
+  while (host.endsWith('.')) host = host.slice(0, -1)
   if (!host || host.endsWith('.internal') || host.endsWith('.local') || REBIND_WILDCARD_DOMAIN_RE.test(host)) {
     return true
   }
@@ -40,6 +41,12 @@ function isDisallowedNonLoopbackHost(rawHost: string): boolean {
     )
   }
   if (host.includes(':')) {
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
+    if (mapped) {
+      const high = parseInt(mapped[1]!, 16)
+      const low = parseInt(mapped[2]!, 16)
+      return isDisallowedNonLoopbackHost([high >> 8, high & 0xff, low >> 8, low & 0xff].join('.'))
+    }
     return (
       host === '::' ||
       host === '::1' ||
@@ -82,7 +89,7 @@ async function readBoundedResponseText(res: Response, maxBytes = MAX_RESPONSE_BY
   } finally {
     reader.releaseLock()
   }
-  return Buffer.concat(chunks, total).toString('utf8')
+  return new TextDecoder().decode(Buffer.concat(chunks, total))
 }
 
 function validateEndpointUrl(name: string, rawUrl: string): string {

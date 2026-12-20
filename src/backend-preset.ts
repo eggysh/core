@@ -598,9 +598,9 @@ export function buildStandardVercelGitDeploymentEnabled(
     'build/*': false,
     'security/*': false,
     'revert/*': false,
-    'dependabot/*': false,
-    'renovate/*': false,
-    'stepsecurity/*': false
+    'dependabot/**': false,
+    'renovate/**': false,
+    'stepsecurity/**': false
   }
 }
 

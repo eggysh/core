@@ -73,6 +73,7 @@ import {
   formatVersionedBranchPattern,
   parseAllowedTypes,
   parseAuthorAssociations,
+  resolveDependabotPromoteConfig,
   validateBranchName,
 } from '../gitops.ts'
 import { buildRulesetPayloads, GITHUB_ACTIONS_INTEGRATION_ID } from '../governance.ts'
@@ -743,6 +744,9 @@ export function generateAllConfigurationArtifacts(
 
   const effectiveDependabot = resolveEffectiveScaffoldingDependabotConfig(cfg)
   const dependabotTargetBranch = effectiveDependabot.dependabotPoolBranch ?? devBranch
+  const dependabotCooldownDays = effectiveDependabot.dependabotPoolBranch
+    ? resolveDependabotPromoteConfig(cfg.dependabotPromote).cooldownDays
+    : 7
 
   out.push({
     path: '.github/dependabot.yml',
@@ -762,7 +766,7 @@ updates:
       interval: weekly
       day: monday
     cooldown:
-      default-days: 7
+      default-days: ${dependabotCooldownDays}
     groups:
       codeql-action:
         patterns:
@@ -785,7 +789,7 @@ updates:
       interval: weekly
       day: monday
     cooldown:
-      default-days: 7
+      default-days: ${dependabotCooldownDays}
     groups:
       npm-minor-and-patch:
         patterns:
@@ -951,7 +955,8 @@ changelog:
       repoName: safeRepoName,
       mainBranch,
       devBranch,
-      dependabotTargetBranch
+      dependabotTargetBranch,
+      dependabotCooldownDays
     })
   })
   out.push({

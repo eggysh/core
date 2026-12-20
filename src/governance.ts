@@ -19,18 +19,25 @@ export type KnownEggyGitHubAppSlug = keyof typeof KNOWN_EGGY_GITHUB_APPS
 
 export function resolveKnownEggyAppId(slug?: string | null): number | null {
   const normalized = String(slug ?? '').trim().toLowerCase()
-  if (!normalized || !(normalized in KNOWN_EGGY_GITHUB_APPS)) {
+  if (!normalized || !Object.hasOwn(KNOWN_EGGY_GITHUB_APPS, normalized)) {
     return null
   }
   return KNOWN_EGGY_GITHUB_APPS[normalized as KnownEggyGitHubAppSlug]
+}
+
+function parseStrictPositiveAppId(raw: unknown): number | null {
+  const trimmed = String(raw ?? '').trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null
 }
 
 export function resolveEnvironmentEggyAppId(
   envLike: Record<string, string | undefined> | undefined = globalThis.process?.env
 ): number | null {
   for (const raw of [envLike?.GITHUB_APP_ID, envLike?.EGGY_GITHUB_APP_ID]) {
-    const parsed = Number.parseInt(String(raw ?? '').trim(), 10)
-    if (Number.isSafeInteger(parsed) && parsed >= 1) {
+    const parsed = parseStrictPositiveAppId(raw)
+    if (parsed !== null) {
       return parsed
     }
   }
@@ -49,8 +56,8 @@ export function resolveEnvironmentBypassAppIds(
   }
   for (const csv of [envLike?.EGGY_BYPASS_APP_IDS, envLike?.GITHUB_BYPASS_APP_IDS]) {
     for (const part of String(csv ?? '').split(',')) {
-      const parsed = Number.parseInt(part.trim(), 10)
-      if (Number.isSafeInteger(parsed) && parsed >= 1 && !seen.has(parsed)) {
+      const parsed = parseStrictPositiveAppId(part)
+      if (parsed !== null && !seen.has(parsed)) {
         seen.add(parsed)
         ids.push(parsed)
       }
@@ -549,12 +556,12 @@ export async function applyRepositoryGovernance(
   for (const ruleset of payloads) {
     if (existingByName.has(ruleset.name)) {
       const existingId = existingByName.get(ruleset.name) ?? null
-      if (
+      const shouldUpdateBypass =
         upgradableBypassRulesetNames.has(ruleset.name) &&
-        existingId !== null &&
         Array.isArray(ruleset.bypass_actors) &&
         ruleset.bypass_actors.length > 0
-      ) {
+      const shouldUpdatePoolConditions = ruleset.name === 'Eggy dependabot Pool Protection'
+      if (existingId !== null && (shouldUpdateBypass || shouldUpdatePoolConditions)) {
         const updateRes = await sendRulesetWithBypassFallback(
           `/repos/${gh.repository}/rulesets/${existingId}`,
           'PUT',
@@ -564,6 +571,7 @@ export async function applyRepositoryGovernance(
           warnings.push(
             `Failed to update ruleset '${ruleset.name}' with Eggy App bypass (HTTP ${updateRes.status}).`
           )
+          continue
         }
       }
       skippedExistingRulesets.push(ruleset.name)

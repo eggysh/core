@@ -386,9 +386,26 @@ test('dependabot virtual draft pool config, security PR retarget guard, grouped 
   assert.equal(dependabotFile.includes('- "dependencies"'), true)
 
   const vercelDeployment = buildStandardVercelGitDeploymentEnabled()
-  assert.equal(vercelDeployment['dependabot/*'], false)
-  assert.equal(vercelDeployment['renovate/*'], false)
-  assert.equal(vercelDeployment['stepsecurity/*'], false)
+  assert.equal(vercelDeployment['dependabot/**'], false)
+  assert.equal(vercelDeployment['renovate/**'], false)
+  assert.equal(vercelDeployment['stepsecurity/**'], false)
+
+  // CodeRabbit SSRF, App-ID, & Cooldown regression assertions
+  assert.throws(() => normalizeBrokerUrl('https://[::ffff:10.0.0.1]'), /disallowed/)
+  assert.throws(() => normalizeBrokerUrl('https://foo.local.'), /disallowed/)
+  assert.equal(resolveKnownEggyAppId('constructor'), null)
+  assert.equal(
+    resolveEnvironmentEggyAppId({ GITHUB_APP_ID: '6300616oops', GITHUB_APP_SLUG: 'eggysh' }),
+    6149935
+  )
+  const customCooldownArtifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('fullstack'),
+    workflowMode: 'app' as const,
+    dependabotPromote: { cooldownDays: 30 }
+  })
+  const customDependabotYml =
+    customCooldownArtifacts.find((f) => f.path === '.github/dependabot.yml')?.content ?? ''
+  assert.match(customDependabotYml, /default-days: 30/)
 })
 
 test('dependabotMode branch-pool: bot-only branchMatrix, Git D/F collision guard, SemVer minor/patch classifier, & 6th ruleset', () => {
