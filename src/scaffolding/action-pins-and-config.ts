@@ -45,6 +45,7 @@ import {
   DEFAULT_HOTFIX_BRANCH_PATTERN,
   DEFAULT_RELEASE_BRANCH_PATTERN,
   type DependabotPoolMode,
+  extractVersionedBranchStem,
   formatOptionalHotfixBranchPattern,
   formatVersionedBranchPattern,
   GitOpsError,
@@ -691,7 +692,7 @@ export interface GeneratedConfigFile {
 
 export function resolveEffectiveScaffoldingDependabotConfig(
   cfg: Pick<EggyUserConfiguration, 'workflowMode' | 'dependabotMode' | 'dependabotPoolBranch'> &
-    Partial<Pick<EggyUserConfiguration, 'mainBranch' | 'devBranch' | 'hotfixBranch' | 'allowedTypes'>>
+    Partial<Pick<EggyUserConfiguration, 'mainBranch' | 'devBranch' | 'hotfixBranch' | 'releaseBranch' | 'allowedTypes'>>
 ): { dependabotMode: DependabotPoolMode; dependabotPoolBranch: string | null } {
   const dependabotMode: DependabotPoolMode =
     cfg.dependabotMode ?? (cfg.workflowMode === 'app' ? 'branch-pool' : 'draft-pool')
@@ -705,11 +706,16 @@ export function resolveEffectiveScaffoldingDependabotConfig(
   const hotfixBranch =
     !rawHotfix || rawHotfix.toLowerCase() === 'none'
       ? null
-      : rawHotfix.replace(/\/\*+$/, '') || 'hotfix'
+      : extractVersionedBranchStem(rawHotfix, 'hotfix-branch')
+  const rawRelease = typeof cfg.releaseBranch === 'string' ? cfg.releaseBranch.trim() : ''
+  const releaseStem = rawRelease
+    ? extractVersionedBranchStem(rawRelease, 'release-branch') ?? 'release'
+    : 'release'
   const dependabotPoolBranch = validateDependabotPoolBranch(rawPool, {
     mainBranch,
     devBranch,
     hotfixBranch,
+    releaseStem,
     ...(Array.isArray(cfg.allowedTypes) && cfg.allowedTypes.length > 0
       ? { allowedTypes: cfg.allowedTypes }
       : {}),
