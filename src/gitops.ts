@@ -30,6 +30,8 @@ export {
   type GitopsEngineMode,
   type TargetBranchKind,
 }
+export const DEFAULT_DEPENDABOT_POOL_BRANCH = 'chore/dependabot' as const
+export const DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE = 'chore: dependabot' as const
 export const DEFAULT_DEV_ALLOWED_PREFIXES = DEFAULT_COMMIT_TYPES.flatMap((t) => [
   `${t}/`,
   `${t}-breaking/`
@@ -101,6 +103,7 @@ export interface BranchMatrix {
   devBranch: string
   releaseBranch?: string
   hotfixBranch: string | null
+  dependabotPoolBranch?: string | null
   devCandidates: string[]
   targets: Map<string, TargetBranchRule>
 }
@@ -156,6 +159,7 @@ export interface ResolvedGitopsConfig {
   gitopsMode?: GitopsEngineMode
   devQueueLock?: DevQueueLockMode
   dependabotMode?: DependabotPoolMode
+  dependabotPoolBranch?: string | null
   autoMerge?: boolean
 }
 
@@ -396,11 +400,118 @@ export function isDependabotSecurityPrTargetingMain(input: {
   )
 }
 
+/**
+ * Validates a dedicated Dependabot pool branch name (e.g. `chore/dependabot`).
+ * Rejects bare `dependabot` / `dependabot/*` (fatal Git D/F ref collision with Dependabot PR head refs),
+ * protected base branches, and non-`<type>/<slug>` refs so promoting `pool -> dev` natively matches Eggy's rules.
+ */
+export function validateDependabotPoolBranch(
+  raw: unknown,
+  reserved: { mainBranch: string; devBranch: string; hotfixBranch: string | null; allowedTypes?: readonly string[] }
+): string {
+  const valid = validateBranchName(raw, 'dependabot-pool-branch')
+  const lower = valid.toLowerCase()
+  if (
+    lower === 'dependabot' ||
+    lower.startsWith('dependabot/') ||
+    lower === 'renovate' ||
+    lower.startsWith('renovate/') ||
+    lower === 'stepsecurity' ||
+    lower.startsWith('stepsecurity/')
+  ) {
+    throw new GitOpsError(
+      `Invalid dependabot-pool-branch '${valid}': would collide with bot PR refs (e.g. 'dependabot/*'). Use '${DEFAULT_DEPENDABOT_POOL_BRANCH}'.`
+    )
+  }
+  if (
+    valid === reserved.mainBranch ||
+    valid === reserved.devBranch ||
+    (reserved.hotfixBranch && (valid === reserved.hotfixBranch || valid.startsWith(`${reserved.hotfixBranch}/`))) ||
+    valid.startsWith('release/')
+  ) {
+    throw new GitOpsError(
+      `Invalid dependabot-pool-branch '${valid}': cannot conflict with protected branches.`
+    )
+  }
+  const slashIdx = valid.indexOf('/')
+  const typePrefix = slashIdx > 0 ? valid.slice(0, slashIdx) : ''
+  const allowed = reserved.allowedTypes ?? DEFAULT_COMMIT_TYPES
+  if (!typePrefix || !allowed.includes(typePrefix)) {
+    throw new GitOpsError(
+      `Invalid dependabot-pool-branch '${valid}': must use '<type>/<slug>' (e.g. '${DEFAULT_DEPENDABOT_POOL_BRANCH}').`
+    )
+  }
+  return valid
+}
+
+/**
+ * Resolves the effective target branch for Dependabot PRs (`chore/dependabot` in `branch-pool` mode,
+ * otherwise `devBranch`).
+ */
+export function resolveDependabotTargetBranch(config: ResolvedGitopsConfig): string {
+  return config.dependabotMode === 'branch-pool' && config.dependabotPoolBranch
+    ? config.dependabotPoolBranch
+    : config.devBranch
+}
+
+/**
+ * Fail-closed classifier for Dependabot PRs: returns `true` ONLY when every version bump
+ * described in the PR is strictly minor/patch (major >= 1 and same major, or 0.x with same minor),
+ * or matches a known minor-and-patch Dependabot group. Major, 0.x minor, or unverified bumps return `false`.
+ */
+export function isDependabotPrSafeMinorOrPatch(input: {
+  title?: string
+  headRef?: string
+  body?: string
+}): boolean {
+  const title = String(input.title ?? '').trim()
+  const headRef = String(input.headRef ?? '').trim()
+  const body = String(input.body ?? '').trim()
+  if (!title) return false
+
+  const combined = `${title}\n${body}`
+  if (/\bbreaking\b/i.test(title) || /\bmajor\s+(?:update|bump|version)\b/i.test(combined)) {
+    return false
+  }
+
+  const rangeRe = /\bfrom\s+v?(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?\s+to\s+v?(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?\b/gi
+  const matches = [...title.matchAll(rangeRe)]
+  if (matches.length > 0) {
+    for (const m of matches) {
+      const oldMajor = Number(m[1])
+      const oldMinor = Number(m[2])
+      const newMajor = Number(m[4])
+      const newMinor = Number(m[5])
+      if (
+        !Number.isSafeInteger(oldMajor) ||
+        !Number.isSafeInteger(newMajor) ||
+        newMajor !== oldMajor
+      ) {
+        return false
+      }
+      if (oldMajor === 0 && newMinor !== oldMinor) {
+        return false
+      }
+    }
+    return true
+  }
+
+  if (
+    /\bbump\s+the\s+(?:npm-minor-and-patch|github-actions|codeql-action)\b/i.test(title) ||
+    headRef.includes('minor-and-patch')
+  ) {
+    return true
+  }
+
+  return false
+}
+
 export function buildBranchMatrix(options: {
   mainBranch?: string
   devBranch?: string
   releaseBranch?: string | null
   hotfixBranch?: string | null
+  dependabotPoolBranch?: string | null
   mainAllowedSources?: unknown
   mainAllowedPrefixes?: unknown
   devAllowedSources?: unknown
@@ -415,6 +526,7 @@ export function buildBranchMatrix(options: {
     devBranch = 'dev',
     releaseBranch = 'release/v*',
     hotfixBranch = 'hotfix',
+    dependabotPoolBranch = null,
     mainAllowedSources,
     mainAllowedPrefixes,
     devAllowedSources,
@@ -521,6 +633,28 @@ export function buildBranchMatrix(options: {
     sameRepoForSources: true
   })
 
+  let validPoolBranch: string | null = null
+  if (
+    dependabotPoolBranch !== undefined &&
+    dependabotPoolBranch !== null &&
+    String(dependabotPoolBranch).trim() !== '' &&
+    !isNoneKeyword(dependabotPoolBranch)
+  ) {
+    validPoolBranch = validateDependabotPoolBranch(dependabotPoolBranch, {
+      mainBranch: validMain,
+      devBranch: validDev,
+      hotfixBranch: validHotfix,
+      allowedTypes
+    })
+    targets.set(validPoolBranch, {
+      kind: 'integration',
+      allowedSources: [],
+      allowedPrefixes: [],
+      allowedBots: [...resolvedDevBots],
+      sameRepoForSources: true
+    })
+  }
+
   if (branchMatrixJson && String(branchMatrixJson).trim()) {
     let parsedJson: unknown
     try {
@@ -585,6 +719,7 @@ export function buildBranchMatrix(options: {
     devBranch: validDev,
     releaseBranch: validReleaseStem,
     hotfixBranch: validHotfix,
+    dependabotPoolBranch: validPoolBranch,
     devCandidates: devTargetCandidates,
     targets
   }
@@ -647,7 +782,8 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
       syncFloatingTags: true,
       branchAuthorAssociations: new Set(DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS),
       requiredChecks: [],
-      dependabotMode: 'draft-pool'
+      dependabotMode: 'draft-pool',
+      dependabotPoolBranch: null
     }
   }
 
@@ -669,6 +805,18 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
 
   const cfg = parsed as Record<string, unknown>
   const allowedTypes = parseAllowedTypes(cfg.allowedTypes)
+  const dependabotMode: DependabotPoolMode =
+    cfg.dependabotMode === 'auto-merge'
+      ? 'auto-merge'
+      : cfg.dependabotMode === 'branch-pool'
+        ? 'branch-pool'
+        : 'draft-pool'
+  const rawPoolBranch =
+    dependabotMode === 'branch-pool'
+      ? typeof cfg.dependabotPoolBranch === 'string' && cfg.dependabotPoolBranch.trim()
+        ? cfg.dependabotPoolBranch
+        : DEFAULT_DEPENDABOT_POOL_BRANCH
+      : null
   const branchMatrix = buildBranchMatrix({
     mainBranch: typeof cfg.mainBranch === 'string' ? cfg.mainBranch : 'main',
     devBranch: typeof cfg.devBranch === 'string' ? cfg.devBranch : 'dev',
@@ -679,6 +827,7 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
         : typeof cfg.hotfixBranch === 'string'
           ? cfg.hotfixBranch
           : 'hotfix',
+    dependabotPoolBranch: rawPoolBranch,
     mainAllowedSources: cfg.mainAllowedSources,
     mainAllowedPrefixes: cfg.mainAllowedPrefixes,
     devAllowedSources: cfg.devAllowedSources,
@@ -726,14 +875,13 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
       : mergerObj?.provider === 'none' || mergerObj?.provider === 'mergify'
         ? false
         : true
-  const dependabotMode: DependabotPoolMode =
-    cfg.dependabotMode === 'auto-merge' ? 'auto-merge' : 'draft-pool'
 
   return {
     mainBranch: branchMatrix.mainBranch,
     devBranch: branchMatrix.devBranch,
     releaseBranch: branchMatrix.releaseBranch,
     hotfixBranch: branchMatrix.hotfixBranch,
+    dependabotPoolBranch: branchMatrix.dependabotPoolBranch ?? null,
     branchMatrix,
     allowedTypes,
     syncFloatingTags: cfg.syncFloatingTags !== false,

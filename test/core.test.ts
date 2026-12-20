@@ -8,10 +8,13 @@ import {
   buildStandardVercelGitDeploymentEnabled,
   buildWorkflowFiles,
   createGitopsGitHubClient,
+  isDependabotPrSafeMinorOrPatch,
   isDependabotSecurityPrTargetingMain,
   isTrustedBotPullRequest,
   normalizeBrokerUrl,
+  resolveDependabotTargetBranch,
   resolveRepoEggyConfig,
+  validateDependabotPoolBranch,
   CREATE_PAYMENT_GATEWAYS,
   DEFAULT_COMMIT_TYPES,
   EGGY_PRIMARY_PROJECT_TYPES,
@@ -371,4 +374,101 @@ test('dependabot virtual draft pool config, security PR retarget guard, grouped 
   assert.equal(vercelDeployment['dependabot/*'], false)
   assert.equal(vercelDeployment['renovate/*'], false)
   assert.equal(vercelDeployment['stepsecurity/*'], false)
+})
+
+test('dependabotMode branch-pool: bot-only branchMatrix, Git D/F collision guard, SemVer minor/patch classifier, & 6th ruleset', () => {
+  const poolCfg = resolveRepoEggyConfig(
+    JSON.stringify({ dependabotMode: 'branch-pool' })
+  )
+  assert.equal(poolCfg.dependabotMode, 'branch-pool')
+  assert.equal(poolCfg.dependabotPoolBranch, 'chore/dependabot')
+  assert.equal(resolveDependabotTargetBranch(poolCfg), 'chore/dependabot')
+
+  const poolRule = poolCfg.branchMatrix.targets.get('chore/dependabot')
+  assert.ok(poolRule)
+  assert.deepEqual(poolRule.allowedSources, [])
+  assert.deepEqual(poolRule.allowedPrefixes, [])
+  assert.equal(poolRule.allowedBots.length > 0, true)
+
+  // Human PR targeting chore/dependabot is blocked
+  const humanToPool = validatePullRequest({
+    prTitle: 'feat: sneak code',
+    prBody: 'Closes #1',
+    baseRef: 'chore/dependabot',
+    headRef: 'feat/sneak-code',
+    isSameRepo: true,
+    authorLogin: 'attacker',
+    authorType: 'User',
+    linkedIssues: [{ number: 1, title: 'feat: sneak code', state: 'open', isPullRequest: false }],
+    branchMatrix: poolCfg.branchMatrix,
+  })
+  assert.equal(humanToPool.ok, false)
+
+  // Verified dependabot[bot] PR targeting chore/dependabot is allowed
+  const botToPool = validatePullRequest({
+    prTitle: 'chore(deps): bump lodash from 4.17.20 to 4.17.21',
+    prBody: '',
+    baseRef: 'chore/dependabot',
+    headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+    isSameRepo: true,
+    authorLogin: 'dependabot[bot]',
+    authorType: 'Bot',
+    branchMatrix: poolCfg.branchMatrix,
+  })
+  assert.equal(botToPool.ok, true)
+
+  // Git D/F collision guard rejects literal `dependabot` or `dependabot/*`
+  assert.throws(
+    () =>
+      validateDependabotPoolBranch('dependabot', {
+        mainBranch: 'main',
+        devBranch: 'dev',
+        hotfixBranch: 'hotfix',
+      }),
+    /collide with bot PR refs/
+  )
+
+  // SemVer minor/patch classifier fails closed on major, 0.x minor, and unknown bumps
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump lodash from 4.17.20 to 4.17.21' }),
+    true
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump react from 18.2.0 to 18.3.1' }),
+    true
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump the npm-minor-and-patch group with 4 updates' }),
+    true
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump react from 18.3.1 to 19.0.0' }),
+    false
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump hono from 0.1.0 to 0.2.0' }),
+    false
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): update dependencies' }),
+    false
+  )
+
+  // Ruleset builder emits 5 rulesets by default, 6 when dependabotPoolBranch is set
+  const defaultRulesets = buildRulesetPayloads({
+    mode: 'personal',
+    mainBranch: 'main',
+    devBranch: 'dev',
+  })
+  assert.equal(defaultRulesets.length, 5)
+
+  const poolRulesets = buildRulesetPayloads({
+    mode: 'personal',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    dependabotPoolBranch: 'chore/dependabot',
+    eggyAppId: 12345,
+  })
+  assert.equal(poolRulesets.length, 6)
+  assert.equal(poolRulesets[5]?.name, 'Eggy dependabot Pool Protection')
 })

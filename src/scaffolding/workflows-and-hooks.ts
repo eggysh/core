@@ -142,7 +142,7 @@ export function buildWorkflowFiles(cfg: EggyUserConfiguration): GeneratedConfigF
 
 on:
   push:
-    branches-ignore: [${JSON.stringify(mainBranch)}]
+    branches-ignore: [${JSON.stringify(mainBranch)}, "chore/dependabot"]
   pull_request:
 
 permissions:

@@ -16,6 +16,7 @@ export interface BranchRulesetOptions {
   devBranch: string
   releaseBranch?: string | null
   hotfixBranch?: string | null
+  dependabotPoolBranch?: string | null
   requiredStatusChecks?: string[]
   statusCheckIntegrationId?: number | null
   gitopsMode?: 'app' | 'actions'
@@ -256,7 +257,50 @@ export function buildRulesetPayloads(options: BranchRulesetOptions): RulesetPayl
     rules: [{ type: 'deletion' }, { type: 'required_signatures' }]
   }
 
-  return [mainRuleset, devRuleset, releaseRuleset, semverTagRuleset, floatingTagRuleset]
+  const baseRulesets = [
+    mainRuleset,
+    devRuleset,
+    releaseRuleset,
+    semverTagRuleset,
+    floatingTagRuleset
+  ]
+
+  const cleanPoolBranch = options.dependabotPoolBranch?.trim()
+  if (
+    cleanPoolBranch &&
+    cleanPoolBranch !== options.mainBranch &&
+    cleanPoolBranch !== options.devBranch
+  ) {
+    const dependabotPoolRuleset: RulesetPayload = {
+      name: 'Eggy dependabot Pool Protection',
+      target: 'branch',
+      enforcement: 'active',
+      bypass_actors: devBypassActors,
+      conditions: {
+        ref_name: {
+          include: [`refs/heads/${cleanPoolBranch}`],
+          exclude: []
+        }
+      },
+      rules: [
+        { type: 'deletion' },
+        { type: 'non_fast_forward' },
+        { type: 'required_signatures' },
+        {
+          type: 'pull_request',
+          parameters: {
+            ...sharedPrReviewParams,
+            required_approving_review_count: 0,
+            allowed_merge_methods: ['squash'] satisfies AllowedMergeMethod[]
+          }
+        },
+        ...statusChecksRules
+      ]
+    }
+    return [...baseRulesets, dependabotPoolRuleset]
+  }
+
+  return baseRulesets
 }
 
 export function buildRepositorySecuritySettings(options: { isPublic: boolean }) {
