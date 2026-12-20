@@ -5,9 +5,12 @@ import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
 import {
   buildPreCommitHookContent,
+  buildDependabotPoolIssueBody,
   buildStandardVercelGitDeploymentEnabled,
   buildWorkflowFiles,
   createGitopsGitHubClient,
+  DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
+  DEFAULT_DEPENDABOT_POOL_LABEL_SPECS,
   isDependabotPrSafeMinorOrPatch,
   isDependabotSecurityPrTargetingMain,
   isTrustedBotPullRequest,
@@ -608,4 +611,22 @@ test('5-environment Eggy App registry, multi-app bypass_actors, and progressive 
   assert.equal(govRes.rulesetsApplied, true)
   assert.equal(govRes.warnings.length, 0)
   assert.equal(putCalls.some((c) => c.path.endsWith('/rulesets/6') && c.actors.length === 1), true)
+
+  assert.deepEqual(
+    DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
+    ['dependencies', 'do-not-close', 'priority: low']
+  )
+  assert.equal(DEFAULT_DEPENDABOT_POOL_LABEL_SPECS.length, 3)
+  const poolBody = buildDependabotPoolIssueBody({
+    owner: 'eggysh',
+    repo: 'platform'
+  })
+  assert.match(poolBody, /\[`chore\/dependabot`\]\(https:\/\/github\.com\/eggysh\/platform\/tree\/chore\/dependabot\)/)
+  assert.match(poolBody, /\[`dependabot\[bot\]`\]\(https:\/\/github\.com\/dependabot\)/)
+  assert.match(poolBody, /\[`dev`\]\(https:\/\/github\.com\/eggysh\/platform\/tree\/dev\)/)
+  assert.match(poolBody, /\[`eggy deps promote`\]\(https:\/\/docs\.eggy\.sh\/cli\/deps#promote\)/)
+  assert.match(poolBody, /\[`eggy dependabot promote`\]\(https:\/\/docs\.eggy\.sh\/cli\/dependabot#promote\)/)
+  assert.match(poolBody, /\[`chore: dependabot`\]\(https:\/\/github\.com\/eggysh\/platform\/compare\/dev\.\.\.chore\/dependabot\)/)
+  assert.match(poolBody, /> \[!IMPORTANT\]/)
+  assert.match(poolBody, /<!-- eggy-existing-branch: chore\/dependabot -->/)
 })

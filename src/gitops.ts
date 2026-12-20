@@ -10,7 +10,9 @@ import {
   DEFAULT_DEV_ALLOWED_SOURCES,
   DEFAULT_MAIN_ALLOWED_PREFIXES,
   DEFAULT_MAIN_ALLOWED_SOURCES,
+  DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
   DEPENDABOT_POOL_MODES,
+  type DependabotPoolIssueLabel,
   type DependabotPoolMode,
   type DevQueueLockMode,
   type GitopsEngineMode,
@@ -24,7 +26,9 @@ export {
   DEFAULT_DEV_ALLOWED_SOURCES,
   DEFAULT_MAIN_ALLOWED_PREFIXES,
   DEFAULT_MAIN_ALLOWED_SOURCES,
+  DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
   DEPENDABOT_POOL_MODES,
+  type DependabotPoolIssueLabel,
   type DependabotPoolMode,
   type DevQueueLockMode,
   type GitopsEngineMode,
@@ -32,6 +36,73 @@ export {
 }
 export const DEFAULT_DEPENDABOT_POOL_BRANCH = 'chore/dependabot' as const
 export const DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE = 'chore: dependabot' as const
+
+export interface DependabotPoolLabelSpec {
+  name: DependabotPoolIssueLabel
+  color: string
+  description: string
+}
+
+export const DEFAULT_DEPENDABOT_POOL_LABEL_SPECS: readonly DependabotPoolLabelSpec[] = [
+  {
+    name: 'dependencies',
+    color: '0366d6',
+    description: 'Pull requests and tracking issues that update a dependency file',
+  },
+  {
+    name: 'do-not-close',
+    color: 'b60205',
+    description: 'Permanent tracking issue — do not close',
+  },
+  {
+    name: 'priority: low',
+    color: '0e8a16',
+    description: 'Low priority — routine background maintenance',
+  },
+] as const
+
+function encodeUrlRefPath(ref: string): string {
+  return ref
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+}
+
+/**
+ * Builds the canonical clickable Markdown body for the permanent `chore: dependabot` pool tracking Issue.
+ */
+export function buildDependabotPoolIssueBody(options: {
+  owner: string
+  repo: string
+  devBranch?: string
+  poolBranch?: string
+  issueTitle?: string
+  githubBaseUrl?: string
+}): string {
+  const githubBase = (options.githubBaseUrl || 'https://github.com').replace(/\/+$/, '')
+  const devBranch = options.devBranch?.trim() || 'dev'
+  const poolBranch = options.poolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
+  const issueTitle = options.issueTitle?.trim() || DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE
+  const repoUrl = `${githubBase}/${encodeURIComponent(options.owner)}/${encodeURIComponent(options.repo)}`
+  const poolTreeUrl = `${repoUrl}/tree/${encodeUrlRefPath(poolBranch)}`
+  const devTreeUrl = `${repoUrl}/tree/${encodeUrlRefPath(devBranch)}`
+  const compareUrl = `${repoUrl}/compare/${encodeUrlRefPath(devBranch)}...${encodeUrlRefPath(poolBranch)}`
+  const dependabotBotUrl = `${githubBase}/dependabot`
+  const depsPromoteDocsUrl = 'https://docs.eggy.sh/cli/deps#promote'
+  const dependabotPromoteDocsUrl = 'https://docs.eggy.sh/cli/dependabot#promote'
+
+  return [
+    `Automated Dependabot pool tracking issue for bot-only branch [\`${poolBranch}\`](${poolTreeUrl}).`,
+    '',
+    `- Only verified GitHub dependency bots ([\`dependabot[bot]\`](${dependabotBotUrl})) may merge into [\`${poolBranch}\`](${poolTreeUrl}).`,
+    `- Promote pooled updates into [\`${devBranch}\`](${devTreeUrl}) via [\`eggy deps promote\`](${depsPromoteDocsUrl}) (or [\`eggy dependabot promote\`](${dependabotPromoteDocsUrl})) or a manual PR titled [\`${issueTitle}\`](${compareUrl}) referencing this issue.`,
+    '',
+    '> [!IMPORTANT]',
+    `> **Do not close this issue.** Eggy keeps this tracking issue open permanently to anchor the 1:1 linked bot-only [\`${poolBranch}\`](${poolTreeUrl}) pool branch.`,
+    '',
+    `<!-- eggy-existing-branch: ${poolBranch} -->`,
+  ].join('\n')
+}
 export const DEFAULT_DEV_ALLOWED_PREFIXES = DEFAULT_COMMIT_TYPES.flatMap((t) => [
   `${t}/`,
   `${t}-breaking/`
