@@ -30,6 +30,44 @@ export function isValidInstallationToken(value: unknown): value is string {
   return typeof value === 'string' && TOKEN_REGEX.test(value)
 }
 
+const REBIND_WILDCARD_DOMAIN_RE = /\.(?:nip|sslip|xip|localtest|lvh)\.me$|\.(?:nip|sslip|xip)\.io$/i
+
+function isDisallowedNonLoopbackHost(rawHost: string): boolean {
+  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host || host.endsWith('.internal') || host.endsWith('.local') || REBIND_WILDCARD_DOMAIN_RE.test(host)) {
+    return true
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1])
+    const b = Number(ipv4Match[2])
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    )
+  }
+  if (host.includes(':')) {
+    return (
+      host === '::' ||
+      host === '::1' ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('fe80') ||
+      host.startsWith('::ffff:127.') ||
+      host.startsWith('::ffff:10.') ||
+      host.startsWith('::ffff:169.254.') ||
+      host.startsWith('::ffff:192.168.')
+    )
+  }
+  return false
+}
+
 export function normalizeBrokerUrl(raw: string): string {
   let url: URL
   try {
@@ -48,6 +86,9 @@ export function normalizeBrokerUrl(raw: string): string {
   const isLoopback = LOOPBACK_HOSTS.has(url.hostname)
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new OidcClientError('broker-url must use HTTPS.')
+  }
+  if (!isLoopback && isDisallowedNonLoopbackHost(url.hostname)) {
+    throw new OidcClientError('broker-url points to a disallowed private or rebinding host.')
   }
 
   return url.origin
@@ -69,6 +110,9 @@ export function normalizeGitHubApiUrl(raw: string, label = 'GITHUB_API_URL'): st
   const isLoopback = LOOPBACK_HOSTS.has(url.hostname)
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new OidcClientError(`${label} must use HTTPS.`)
+  }
+  if (!isLoopback && isDisallowedNonLoopbackHost(url.hostname)) {
+    throw new OidcClientError(`${label} points to a disallowed private or rebinding host.`)
   }
   return url.toString().replace(/\/+$/, '')
 }

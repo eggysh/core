@@ -4,6 +4,10 @@ import * as BlueprintsModule from '../src/blueprints/index.ts'
 import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
 import {
+  buildPreCommitHookContent,
+  buildWorkflowFiles,
+  createGitopsGitHubClient,
+  normalizeBrokerUrl,
   CREATE_PAYMENT_GATEWAYS,
   DEFAULT_COMMIT_TYPES,
   EGGY_PRIMARY_PROJECT_TYPES,
@@ -224,4 +228,32 @@ test('@eggysh/core 5-Stage GitHub App manifests (1 Public + 4 Private) & auto-pr
   assert.equal(provisionScript.includes("redirect: 'error'"), true)
   assert.equal(provisionScript.includes('AbortSignal.timeout'), true)
   assert.equal(provisionScript.includes('timingSafeEqual'), true)
+})
+
+test('core security hardening: workflow permissions, state-aware hook diff, GraphQL host pinning, & SSRF guard', () => {
+  const hook = buildPreCommitHookContent(['main', 'dev'])
+  assert.equal(hook.includes('--diff-filter=ACMRT'), true)
+  assert.equal(hook.includes("awk '/^@@ /{h=1;next}"), true)
+  assert.equal(hook.includes('.dev\\.vars'), true)
+
+  const splitWorkflows = buildWorkflowFiles(createDefaultUserConfiguration('general'))
+  const prYml = splitWorkflows.find((f: { path: string; content: string }) => f.path.endsWith('/pr.yml'))?.content ?? ''
+  assert.equal(prYml.includes('checks: write'), true)
+  assert.equal(prYml.includes('pull-requests: write'), true)
+
+  assert.throws(
+    () =>
+      createGitopsGitHubClient({
+        token: 'tok',
+        repository: 'eggysh/core',
+        apiUrl: 'https://api.github.com',
+        graphqlUrl: 'https://evil.example.com/graphql',
+      }),
+    /must match GITHUB_API_URL host/
+  )
+
+  assert.throws(
+    () => normalizeBrokerUrl('https://169.254.169.254'),
+    /disallowed private or rebinding host/
+  )
 })

@@ -591,7 +591,9 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(rawJson)
+    parsed = JSON.parse(rawJson, (key, value) =>
+      key === '__proto__' || key === 'constructor' || key === 'prototype' ? undefined : value
+    )
   } catch {
     throw new GitOpsError('Invalid JSON in .github/eggy.json.')
   }

@@ -1124,6 +1124,8 @@ jobs:
             if (!tok || !/^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(repo) || !/^[0-9]+$/.test(pr)) process.exit(0);
             (async () => {
               const res = await fetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
+                redirect: "error",
+                signal: AbortSignal.timeout(10_000),
                 headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
               });
               if (!res.ok) process.exit(0);
@@ -1311,6 +1313,8 @@ jobs:
               if (!tok || !/^[A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+$/.test(repo) || !/^[0-9]+$/.test(pr)) process.exit(0);
               (async () => {
                 const res = await fetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
+                  redirect: "error",
+                  signal: AbortSignal.timeout(10_000),
                   headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
                 });
                 if (!res.ok) return;
@@ -1326,6 +1330,8 @@ jobs:
                 ].join("\\n");
                 await fetch(\`\${api}/repos/\${repo}/issues/comments/\${found.id}\`, {
                   method: "PATCH",
+                  redirect: "error",
+                  signal: AbortSignal.timeout(10_000),
                   headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "eggy-vercel-preview" },
                   body: JSON.stringify({ body })
                 });
@@ -1357,6 +1363,8 @@ jobs:
                 \`- **Lifecycle**: Automatically replaced on new commits and destroyed when PR #\${pr} is squash-merged or closed.\`
               ].join("\\n");
               const listRes = await fetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
+                redirect: "error",
+                signal: AbortSignal.timeout(10_000),
                 headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
               });
               const list = listRes.ok ? await listRes.json() : [];
@@ -1364,6 +1372,8 @@ jobs:
               const endpoint = found ? \`\${api}/repos/\${repo}/issues/comments/\${found.id}\` : \`\${api}/repos/\${repo}/issues/\${pr}/comments\`;
               await fetch(endpoint, {
                 method: found ? "PATCH" : "POST",
+                redirect: "error",
+                signal: AbortSignal.timeout(10_000),
                 headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "eggy-vercel-preview" },
                 body: JSON.stringify({ body })
               });
