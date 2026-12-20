@@ -12,8 +12,14 @@ import {
   DEFAULT_MAIN_ALLOWED_SOURCES,
   DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
   DEPENDABOT_POOL_MODES,
+  DEPENDABOT_PROMOTE_DAYS,
+  DEPENDABOT_PROMOTE_MODES,
+  DEPENDABOT_PROMOTE_SCHEDULES,
   type DependabotPoolIssueLabel,
   type DependabotPoolMode,
+  type DependabotPromoteDay,
+  type DependabotPromoteMode,
+  type DependabotPromoteSchedule,
   type DevQueueLockMode,
   type GitopsEngineMode,
   type TargetBranchKind,
@@ -28,8 +34,14 @@ export {
   DEFAULT_MAIN_ALLOWED_SOURCES,
   DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
   DEPENDABOT_POOL_MODES,
+  DEPENDABOT_PROMOTE_DAYS,
+  DEPENDABOT_PROMOTE_MODES,
+  DEPENDABOT_PROMOTE_SCHEDULES,
   type DependabotPoolIssueLabel,
   type DependabotPoolMode,
+  type DependabotPromoteDay,
+  type DependabotPromoteMode,
+  type DependabotPromoteSchedule,
   type DevQueueLockMode,
   type GitopsEngineMode,
   type TargetBranchKind,
@@ -37,6 +49,18 @@ export {
 export const DEFAULT_DEPENDABOT_POOL_BRANCH = 'chore/dependabot' as const
 export const DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE = 'chore: dependabot' as const
 export const DEFAULT_DEPENDABOT_POOL_PRIORITY = 'Low' as const
+export const DEFAULT_DEPENDABOT_COOLDOWN_DAYS = 7 as const
+export const DEFAULT_DEPENDABOT_PROMOTE_MODE: DependabotPromoteMode = 'rolling-pr'
+export const DEFAULT_DEPENDABOT_PROMOTE_SCHEDULE: DependabotPromoteSchedule = 'weekly'
+export const DEFAULT_DEPENDABOT_PROMOTE_AUTO_MERGE_SCHEDULE: DependabotPromoteSchedule = 'biweekly'
+export const DEFAULT_DEPENDABOT_PROMOTE_DAY: DependabotPromoteDay = 'wednesday'
+export const DEFAULT_DEPENDABOT_PROMOTE_POOL_SOAK_HOURS = 24 as const
+export const DEFAULT_DEPENDABOT_PROMOTE_DORMANCY_DAYS = 90 as const
+export const DEPENDABOT_PAUSE_AUTOPROMOTE_LABELS = [
+  'do-not-merge',
+  'pause-automerge',
+] as const
+export const DEPENDABOT_ROLLING_PR_MARKER = '<!-- eggy-dependabot-rolling-pr -->' as const
 
 export interface DependabotPoolLabelSpec {
   name: DependabotPoolIssueLabel
@@ -211,6 +235,17 @@ export interface LinkedIssueRef {
   missing?: boolean
 }
 
+export interface ResolvedDependabotPromoteConfig {
+  mode: DependabotPromoteMode
+  schedule: DependabotPromoteSchedule
+  day: DependabotPromoteDay
+  cooldownDays: number
+  poolSoakHours: number
+  dormancyDays: number
+  autoMergeOnlyMinorPatch: boolean
+  blockOnWorkflowScriptChange: boolean
+}
+
 export interface ResolvedGitopsConfig {
   mainBranch: string
   devBranch: string
@@ -227,6 +262,7 @@ export interface ResolvedGitopsConfig {
   devQueueLock?: DevQueueLockMode
   dependabotMode?: DependabotPoolMode
   dependabotPoolBranch?: string | null
+  dependabotPromote?: ResolvedDependabotPromoteConfig
   autoMerge?: boolean
 }
 
@@ -835,6 +871,290 @@ export function parseAuthorAssociations(raw: unknown): Set<string> {
   return new Set(valid)
 }
 
+function clampIntInRange(raw: unknown, fallback: number, min: number, max: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback
+  const rounded = Math.trunc(raw)
+  if (rounded < min) return min
+  if (rounded > max) return max
+  return rounded
+}
+
+export function resolveDependabotPromoteConfig(raw: unknown): ResolvedDependabotPromoteConfig {
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  const mode: DependabotPromoteMode =
+    obj.mode === 'manual' || obj.mode === 'auto-merge' || obj.mode === 'rolling-pr'
+      ? obj.mode
+      : DEFAULT_DEPENDABOT_PROMOTE_MODE
+  const defaultSchedule: DependabotPromoteSchedule =
+    mode === 'auto-merge'
+      ? DEFAULT_DEPENDABOT_PROMOTE_AUTO_MERGE_SCHEDULE
+      : DEFAULT_DEPENDABOT_PROMOTE_SCHEDULE
+  const schedule: DependabotPromoteSchedule =
+    obj.schedule === 'weekly' || obj.schedule === 'biweekly' || obj.schedule === 'monthly'
+      ? obj.schedule
+      : defaultSchedule
+  const rawDay = typeof obj.day === 'string' ? obj.day.trim().toLowerCase() : ''
+  const day: DependabotPromoteDay =
+    rawDay === 'monday' ||
+    rawDay === 'tuesday' ||
+    rawDay === 'wednesday' ||
+    rawDay === 'thursday'
+      ? rawDay
+      : DEFAULT_DEPENDABOT_PROMOTE_DAY
+  return {
+    mode,
+    schedule,
+    day,
+    cooldownDays: clampIntInRange(obj.cooldownDays, DEFAULT_DEPENDABOT_COOLDOWN_DAYS, 1, 30),
+    poolSoakHours: clampIntInRange(
+      obj.poolSoakHours,
+      DEFAULT_DEPENDABOT_PROMOTE_POOL_SOAK_HOURS,
+      0,
+      168
+    ),
+    dormancyDays: clampIntInRange(
+      obj.dormancyDays,
+      DEFAULT_DEPENDABOT_PROMOTE_DORMANCY_DAYS,
+      14,
+      365
+    ),
+    autoMergeOnlyMinorPatch: obj.autoMergeOnlyMinorPatch !== false,
+    blockOnWorkflowScriptChange: obj.blockOnWorkflowScriptChange !== false,
+  }
+}
+
+const PROMOTE_DAY_TO_UTC_WEEKDAY: Record<DependabotPromoteDay, number> = {
+  monday: 1,
+  tuesday: 2,
+  wednesday: 3,
+  thursday: 4,
+}
+
+export function isDependabotPromoteScheduleDue(
+  policy: ResolvedDependabotPromoteConfig,
+  nowUtc: Date = new Date()
+): boolean {
+  const utcDay = nowUtc.getUTCDay()
+  if (utcDay !== PROMOTE_DAY_TO_UTC_WEEKDAY[policy.day]) return false
+  if (policy.schedule === 'weekly') return true
+  const dayOfMonth = nowUtc.getUTCDate()
+  if (policy.schedule === 'monthly') return dayOfMonth <= 7
+  return dayOfMonth <= 7 || (dayOfMonth >= 15 && dayOfMonth <= 21)
+}
+
+const SAFE_DEPENDABOT_FILE_PATTERNS: readonly RegExp[] = [
+  /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock|bun\.lockb|npm-shrinkwrap\.json)$/,
+  /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/,
+  /^\.github\/dependabot\.ya?ml$/,
+  /(?:^|\/)(?:Dockerfile(?:\.[A-Za-z0-9_.-]+)?|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|pyproject\.toml|poetry\.lock|uv\.lock|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Gemfile|Gemfile\.lock|composer\.json|composer\.lock)$/,
+]
+
+export function isSafeDependabotAutoMergeFilePath(filename: string): boolean {
+  const clean = String(filename ?? '').trim()
+  if (!clean || clean.startsWith('/') || clean.includes('..') || /[\x00-\x1f\x7f]/.test(clean)) {
+    return false
+  }
+  return SAFE_DEPENDABOT_FILE_PATTERNS.some((re) => re.test(clean))
+}
+
+const SECURITY_ALERT_RE =
+  /\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|security\s+update|vulnerability)\b/i
+const MAJOR_BUMP_RANGE_RE = /\bfrom\s+v?(\d+)\.\d+(?:\.\d+)?[^\s]*\s+to\s+v?(\d+)\.\d+(?:\.\d+)?/i
+const MAJOR_BUMP_ARROW_RE = /\bv?(\d+)(?:\.\d+)*\s*(?:->|→)\s*v?(\d+)(?:\.\d+)*/i
+const LIFECYCLE_SCRIPT_RE =
+  /^\+\s*"(?:preinstall|install|postinstall|prepare|prepublishOnly)"\s*:/
+
+function hasMajorVersionBumpMessage(message: string): boolean {
+  if (/^[a-z][a-z0-9-]*(?:\([^)]+\))?!:/m.test(message) || /\bBREAKING CHANGE\b/.test(message)) {
+    return true
+  }
+  for (const re of [MAJOR_BUMP_RANGE_RE, MAJOR_BUMP_ARROW_RE]) {
+    const match = message.match(re)
+    if (match?.[1] && match[2]) {
+      const fromMajor = Number(match[1])
+      const toMajor = Number(match[2])
+      if (Number.isFinite(fromMajor) && Number.isFinite(toMajor) && toMajor > fromMajor) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+export function evaluateDependabotPromoteSafetyGuard(input: {
+  changedFiles: ReadonlyArray<{ filename: string; patch?: string }>
+  commitMessages: ReadonlyArray<string>
+  latestPoolCommitAt?: string | null
+  latestHumanDevCommitAt?: string | null
+  labels?: ReadonlyArray<string>
+  nowUtc?: Date
+  policy: ResolvedDependabotPromoteConfig
+}): {
+  safeForAutoMerge: boolean
+  hasSecurityAlert: boolean
+  dormant: boolean
+  reasons: string[]
+} {
+  const nowUtc = input.nowUtc ?? new Date()
+  const reasons: string[] = []
+  const labelsLower = new Set(
+    (input.labels ?? []).map((l) => String(l ?? '').trim().toLowerCase()).filter(Boolean)
+  )
+
+  if (
+    DEPENDABOT_PAUSE_AUTOPROMOTE_LABELS.some((pauseLabel) => labelsLower.has(pauseLabel))
+  ) {
+    reasons.push('kill-switch-label')
+  }
+
+  if (input.changedFiles.length === 0) {
+    reasons.push('no-changed-files')
+  } else {
+    for (const file of input.changedFiles) {
+      if (!isSafeDependabotAutoMergeFilePath(file.filename)) {
+        reasons.push(`non-dependency-file-changed:${file.filename}`)
+        continue
+      }
+      if (input.policy.blockOnWorkflowScriptChange && typeof file.patch === 'string' && file.patch) {
+        const addedLines = file.patch
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+        if (/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(file.filename)) {
+          for (const line of addedLines) {
+            const usesMatch = line.match(/^\+\s*(?:-\s*)?uses:\s*([^\s#]+)/)
+            const refSpec = usesMatch?.[1]?.replace(/^['"]|['"]$/g, '') || ''
+            if (
+              refSpec &&
+              !refSpec.startsWith('./') &&
+              !refSpec.startsWith('docker://') &&
+              !/@[0-9a-f]{40}\b/i.test(refSpec)
+            ) {
+              reasons.push(`unpinned-workflow-action:${file.filename}`)
+              break
+            }
+          }
+        } else if (/(?:^|\/)package\.json$/.test(file.filename)) {
+          if (addedLines.some((line) => LIFECYCLE_SCRIPT_RE.test(line))) {
+            reasons.push(`package-lifecycle-script-modified:${file.filename}`)
+          }
+        }
+      }
+    }
+  }
+
+  if (input.policy.autoMergeOnlyMinorPatch) {
+    if (input.commitMessages.some((msg) => hasMajorVersionBumpMessage(String(msg ?? '')))) {
+      reasons.push('major-version-bump-detected')
+    }
+  }
+
+  if (input.policy.poolSoakHours > 0 && input.latestPoolCommitAt) {
+    const parsedPoolDate = Date.parse(input.latestPoolCommitAt)
+    if (Number.isFinite(parsedPoolDate)) {
+      const elapsedHours = (nowUtc.getTime() - parsedPoolDate) / (60 * 60 * 1000)
+      if (elapsedHours < input.policy.poolSoakHours) {
+        reasons.push('pool-soak-time-pending')
+      }
+    }
+  }
+
+  let dormant = false
+  if (input.latestHumanDevCommitAt) {
+    const parsedDevDate = Date.parse(input.latestHumanDevCommitAt)
+    if (Number.isFinite(parsedDevDate)) {
+      const elapsedDays = (nowUtc.getTime() - parsedDevDate) / (24 * 60 * 60 * 1000)
+      if (elapsedDays > input.policy.dormancyDays) {
+        dormant = true
+        reasons.push('repo-dormant')
+      }
+    }
+  }
+
+  const hasSecurityAlert =
+    labelsLower.has('security') ||
+    input.commitMessages.some((msg) => SECURITY_ALERT_RE.test(String(msg ?? '')))
+
+  return {
+    safeForAutoMerge: reasons.length === 0,
+    hasSecurityAlert,
+    dormant,
+    reasons,
+  }
+}
+
+export function buildDependabotRollingPrBody(input: {
+  owner: string
+  repo: string
+  devBranch?: string
+  poolBranch?: string
+  issueNumber: number
+  commits: ReadonlyArray<{ sha: string; message: string }>
+  changedFiles: ReadonlyArray<{ filename: string }>
+  policy: ResolvedDependabotPromoteConfig
+  guard: {
+    safeForAutoMerge: boolean
+    hasSecurityAlert: boolean
+    dormant: boolean
+    reasons: string[]
+  }
+  githubBaseUrl?: string
+}): string {
+  const githubBase = (input.githubBaseUrl || 'https://github.com').replace(/\/+$/, '')
+  const devBranch = input.devBranch?.trim() || 'dev'
+  const poolBranch = input.poolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
+  const repoUrl = `${githubBase}/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}`
+  const poolTreeUrl = `${repoUrl}/tree/${encodeUrlRefPath(poolBranch)}`
+  const devTreeUrl = `${repoUrl}/tree/${encodeUrlRefPath(devBranch)}`
+  const compareUrl = `${repoUrl}/compare/${encodeUrlRefPath(devBranch)}...${encodeUrlRefPath(poolBranch)}`
+  const depsPromoteDocsUrl = 'https://docs.eggy.sh/cli/deps#promote'
+
+  const summaryLines = [
+    `Rolling dependency promotion from [\`${poolBranch}\`](${poolTreeUrl}) into [\`${devBranch}\`](${devTreeUrl}) ([compare diff](${compareUrl})).`,
+    '',
+    `- **Promotion mode:** \`${input.policy.mode}\` (\`${input.policy.schedule}\` on \`${input.policy.day}\` UTC, \`${input.policy.cooldownDays}-day\` Dependabot supply-chain cooldown).`,
+    `- **CLI shortcut:** [\`eggy deps promote\`](${depsPromoteDocsUrl}).`,
+  ]
+
+  if (input.guard.hasSecurityAlert) {
+    summaryLines.push(
+      '',
+      '> [!WARNING]',
+      '> **Security Advisory Fast-Track:** One or more pooled commits address a security advisory/CVE. Review the diff and merge promptly.'
+    )
+  }
+
+  if (input.guard.reasons.length > 0) {
+    summaryLines.push(
+      '',
+      '> [!NOTE]',
+      `> **Auto-merge guardrail hold:** \`${input.guard.reasons.join('`, `')}\` — awaiting explicit maintainer review before squash-merging into [\`${devBranch}\`](${devTreeUrl}).`
+    )
+  }
+
+  const maxFiles = 20
+  const displayedFiles = input.changedFiles.slice(0, maxFiles)
+  if (displayedFiles.length > 0) {
+    summaryLines.push('', '### Changed Files', '')
+    for (const file of displayedFiles) {
+      summaryLines.push(`- \`${file.filename}\``)
+    }
+    if (input.changedFiles.length > maxFiles) {
+      summaryLines.push(`- _...and ${input.changedFiles.length - maxFiles} more file(s)_`)
+    }
+  }
+
+  const baseDescription = buildPrDescription({
+    issue: { number: input.issueNumber, title: DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE },
+    commits: input.commits,
+    existingBody: summaryLines.join('\n'),
+  })
+
+  return `${baseDescription}\n\n${DEPENDABOT_ROLLING_PR_MARKER}`
+}
+
 export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsConfig {
   if (!rawJson || !rawJson.trim()) {
     const allowedTypes = [...DEFAULT_COMMIT_TYPES]
@@ -850,7 +1170,8 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
       branchAuthorAssociations: new Set(DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS),
       requiredChecks: [],
       dependabotMode: 'draft-pool',
-      dependabotPoolBranch: null
+      dependabotPoolBranch: null,
+      dependabotPromote: resolveDependabotPromoteConfig(undefined),
     }
   }
 
@@ -958,6 +1279,7 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
     accountType,
     autoMerge,
     dependabotMode,
+    dependabotPromote: resolveDependabotPromoteConfig(cfg.dependabotPromote),
     ...(gitopsMode ? { gitopsMode } : {}),
     ...(devQueueLock ? { devQueueLock } : {})
   }

@@ -48,6 +48,8 @@ import {
   formatOptionalHotfixBranchPattern,
   formatVersionedBranchPattern,
   GitOpsError,
+  resolveDependabotPromoteConfig,
+  type ResolvedDependabotPromoteConfig,
   validateBranchName,
 } from '../gitops.ts'
 import { normalizeBrokerUrl } from '../oidc-client.ts'
@@ -188,7 +190,7 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
 3. **Zero Workflow Script Injection:**
    - Never interpolate untrusted GitHub event expressions (\`github.event.issue.title\`, \`github.event.issue.body\`, \`github.event.pull_request.title\`, \`github.event.pull_request.body\`, \`github.event.comment.body\`, \`github.head_ref\`) directly inside \`run:\` shell scripts. Pass values exclusively through \`env:\` variables or verified Node 24 actions.
 4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
-   - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates targeting \`${dependabotTarget}\` active.
+   - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates with a 7-day supply-chain cooldown targeting \`${dependabotTarget}\` active.
 5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`):**
    - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
@@ -548,6 +550,7 @@ export interface EggyUserConfiguration {
   hotfixBranch: string
   dependabotMode?: DependabotPoolMode
   dependabotPoolBranch?: string | null
+  dependabotPromote?: Partial<ResolvedDependabotPromoteConfig>
   mainAllowedSources: string[]
   devAllowedSources: string[]
   allowedTypes: string[]
@@ -701,6 +704,11 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   const currentAssocCsv = cfg.branchAuthorAssociations.join(',')
   const effectiveDependabot = resolveEffectiveScaffoldingDependabotConfig(cfg)
 
+  const resolvedPromote =
+    effectiveDependabot.dependabotMode === 'branch-pool'
+      ? resolveDependabotPromoteConfig(cfg.dependabotPromote)
+      : null
+
   const obj: Record<string, unknown> = {
     gitopsMode:
       cfg.workflowMode === 'app'
@@ -711,6 +719,30 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
     dependabotMode: effectiveDependabot.dependabotMode,
     ...(effectiveDependabot.dependabotPoolBranch
       ? { dependabotPoolBranch: effectiveDependabot.dependabotPoolBranch }
+      : {}),
+    ...(resolvedPromote
+      ? {
+          dependabotPromote: {
+            mode: resolvedPromote.mode,
+            schedule: resolvedPromote.schedule,
+            day: resolvedPromote.day,
+            ...(cfg.dependabotPromote?.cooldownDays !== undefined
+              ? { cooldownDays: resolvedPromote.cooldownDays }
+              : {}),
+            ...(cfg.dependabotPromote?.poolSoakHours !== undefined
+              ? { poolSoakHours: resolvedPromote.poolSoakHours }
+              : {}),
+            ...(cfg.dependabotPromote?.dormancyDays !== undefined
+              ? { dormancyDays: resolvedPromote.dormancyDays }
+              : {}),
+            ...(cfg.dependabotPromote?.autoMergeOnlyMinorPatch !== undefined
+              ? { autoMergeOnlyMinorPatch: resolvedPromote.autoMergeOnlyMinorPatch }
+              : {}),
+            ...(cfg.dependabotPromote?.blockOnWorkflowScriptChange !== undefined
+              ? { blockOnWorkflowScriptChange: resolvedPromote.blockOnWorkflowScriptChange }
+              : {}),
+          },
+        }
       : {}),
     mainBranch: cfg.mainBranch,
     devBranch: cfg.devBranch,

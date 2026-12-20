@@ -761,6 +761,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     groups:
       codeql-action:
         patterns:
@@ -782,6 +784,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
     groups:
       npm-minor-and-patch:
         patterns:
