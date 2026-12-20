@@ -906,13 +906,18 @@ function isNpmSlugPunctuation(code: number): boolean {
  * result is capped at 214 characters.
  */
 export function normalizeNpmRepoSlug(raw: string): string {
-  let collapsed = ''
+  // Collect characters in an array and track the previous character explicitly: calling
+  // `endsWith` on an incrementally concatenated string flattens the rope on every iteration.
+  const chars: string[] = []
+  let previousWasHyphen = false
   for (let i = 0; i < raw.length; i += 1) {
     const code = raw.charCodeAt(i)
-    const ch = isNpmSlugChar(code) ? raw[i] : '-'
-    if (ch === '-' && collapsed.endsWith('-')) continue
-    collapsed += ch
+    const isHyphen = code === 45 || !isNpmSlugChar(code)
+    if (isHyphen && previousWasHyphen) continue
+    chars.push(isHyphen ? '-' : raw[i]!)
+    previousWasHyphen = isHyphen
   }
+  const collapsed = chars.join('')
   let start = 0
   while (start < collapsed.length && isNpmSlugPunctuation(collapsed.charCodeAt(start))) {
     start += 1
