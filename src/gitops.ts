@@ -532,11 +532,20 @@ export function validateDependabotPoolBranch(
       `Invalid dependabot-pool-branch '${valid}': would collide with bot PR refs (e.g. 'dependabot/*'). Use '${DEFAULT_DEPENDABOT_POOL_BRANCH}'.`
     )
   }
+  const conflictsWithRef = (candidate: string, protectedRef: string | null | undefined): boolean => {
+    const cleanRef = protectedRef?.trim()
+    if (!cleanRef) return false
+    return (
+      candidate === cleanRef ||
+      candidate.startsWith(`${cleanRef}/`) ||
+      cleanRef.startsWith(`${candidate}/`)
+    )
+  }
   if (
-    valid === reserved.mainBranch ||
-    valid === reserved.devBranch ||
-    (reserved.hotfixBranch && (valid === reserved.hotfixBranch || valid.startsWith(`${reserved.hotfixBranch}/`))) ||
-    valid.startsWith('release/')
+    conflictsWithRef(valid, reserved.mainBranch) ||
+    conflictsWithRef(valid, reserved.devBranch) ||
+    conflictsWithRef(valid, reserved.hotfixBranch) ||
+    conflictsWithRef(valid, 'release')
   ) {
     throw new GitOpsError(
       `Invalid dependabot-pool-branch '${valid}': cannot conflict with protected branches.`
@@ -565,8 +574,8 @@ export function resolveDependabotTargetBranch(config: ResolvedGitopsConfig): str
 
 /**
  * Fail-closed classifier for Dependabot PRs: returns `true` ONLY when every version bump
- * described in the PR is strictly minor/patch (major >= 1 and same major, or 0.x with same minor),
- * or matches a known minor-and-patch Dependabot group. Major, 0.x minor, or unverified bumps return `false`.
+ * described in the PR title/body is strictly minor/patch (major >= 1 and same major, or 0.x with same minor).
+ * Major, 0.x minor, or unverified bumps without explicit version ranges return `false`.
  */
 export function isDependabotPrSafeMinorOrPatch(input: {
   title?: string
@@ -574,7 +583,6 @@ export function isDependabotPrSafeMinorOrPatch(input: {
   body?: string
 }): boolean {
   const title = String(input.title ?? '').trim()
-  const headRef = String(input.headRef ?? '').trim()
   const body = String(input.body ?? '').trim()
   if (!title) return false
 
@@ -583,36 +591,30 @@ export function isDependabotPrSafeMinorOrPatch(input: {
     return false
   }
 
-  const rangeRe = /\bfrom\s+v?(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?\s+to\s+v?(\d+)\.(\d+)(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?\b/gi
-  const matches = [...title.matchAll(rangeRe)]
-  if (matches.length > 0) {
-    for (const m of matches) {
-      const oldMajor = Number(m[1])
-      const oldMinor = Number(m[2])
-      const newMajor = Number(m[4])
-      const newMinor = Number(m[5])
-      if (
-        !Number.isSafeInteger(oldMajor) ||
-        !Number.isSafeInteger(newMajor) ||
-        newMajor !== oldMajor
-      ) {
-        return false
-      }
-      if (oldMajor === 0 && newMinor !== oldMinor) {
-        return false
-      }
+  const rangeRe =
+    /\bfrom[ \t]+v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?(?:-[0-9A-Za-z.-]{1,40})?[ \t]+to[ \t]+v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?(?:-[0-9A-Za-z.-]{1,40})?\b/gi
+  const matches = [...combined.matchAll(rangeRe)]
+  if (matches.length === 0) {
+    return false
+  }
+
+  for (const m of matches) {
+    const oldMajor = Number(m[1])
+    const oldMinor = Number(m[2])
+    const newMajor = Number(m[4])
+    const newMinor = Number(m[5])
+    if (
+      !Number.isSafeInteger(oldMajor) ||
+      !Number.isSafeInteger(newMajor) ||
+      newMajor !== oldMajor
+    ) {
+      return false
     }
-    return true
+    if (oldMajor === 0 && newMinor !== oldMinor) {
+      return false
+    }
   }
-
-  if (
-    /\bbump\s+the\s+(?:npm-minor-and-patch|github-actions|codeql-action)\b/i.test(title) ||
-    headRef.includes('minor-and-patch')
-  ) {
-    return true
-  }
-
-  return false
+  return true
 }
 
 export function buildBranchMatrix(options: {
@@ -980,12 +982,14 @@ function hasMajorVersionBumpMessage(message: string): boolean {
     return true
   }
   for (const re of [MAJOR_BUMP_RANGE_RE, MAJOR_BUMP_ARROW_RE]) {
-    const match = message.match(re)
-    if (match?.[1] && match[2]) {
-      const fromMajor = Number(match[1])
-      const toMajor = Number(match[2])
-      if (Number.isFinite(fromMajor) && Number.isFinite(toMajor) && toMajor > fromMajor) {
-        return true
+    const globalRe = new RegExp(re.source, 'gi')
+    for (const match of message.matchAll(globalRe)) {
+      if (match[1] && match[2]) {
+        const fromMajor = Number(match[1])
+        const toMajor = Number(match[2])
+        if (Number.isFinite(fromMajor) && Number.isFinite(toMajor) && toMajor > fromMajor) {
+          return true
+        }
       }
     }
   }

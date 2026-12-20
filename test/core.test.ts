@@ -470,8 +470,26 @@ test('dependabotMode branch-pool: bot-only branchMatrix, Git D/F collision guard
     true
   )
   assert.equal(
-    isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump the npm-minor-and-patch group with 4 updates' }),
+    isDependabotPrSafeMinorOrPatch({
+      title: 'chore(deps): bump the npm-minor-and-patch group with 4 updates',
+      body: 'Updates lodash from 4.17.20 to 4.17.21\nUpdates zod from 3.23.0 to 3.23.8'
+    }),
     true
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({
+      title: 'chore(deps): bump the codeql-action group with 2 updates'
+    }),
+    false
+  )
+  assert.throws(
+    () =>
+      validateDependabotPoolBranch('chore/dev/deps', {
+        mainBranch: 'main',
+        devBranch: 'chore/dev',
+        hotfixBranch: 'hotfix'
+      }),
+    /protected branches/
   )
   assert.equal(
     isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump react from 18.3.1 to 19.0.0' }),
