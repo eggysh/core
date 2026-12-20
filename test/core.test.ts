@@ -23,6 +23,11 @@ import {
   SHADCN_STYLES,
   SOCIAL_IDENTITY_PROVIDERS,
   buildRulesetPayloads,
+  applyRepositoryGovernance,
+  KNOWN_EGGY_GITHUB_APPS,
+  resolveKnownEggyAppId,
+  resolveEnvironmentEggyAppId,
+  resolveEnvironmentBypassAppIds,
   coerceEnumValue,
   compareSemver,
   createDefaultUserConfiguration,
@@ -503,4 +508,104 @@ test('dependabotMode branch-pool: bot-only branchMatrix, Git D/F collision guard
   const actionsDependabot =
     actionsArtifacts.find((f) => f.path === '.github/dependabot.yml')?.content ?? ''
   assert.equal(actionsDependabot.includes('target-branch: "dev"'), true)
+})
+
+test('5-environment Eggy App registry, multi-app bypass_actors, and progressive 422 fallback', async () => {
+  assert.equal(KNOWN_EGGY_GITHUB_APPS.eggysh, 6149935)
+  assert.equal(KNOWN_EGGY_GITHUB_APPS['eggysh-hot'], 6300616)
+  assert.equal(KNOWN_EGGY_GITHUB_APPS['eggysh-stg'], 6300614)
+  assert.equal(KNOWN_EGGY_GITHUB_APPS['eggysh-dev'], 6151206)
+  assert.equal(KNOWN_EGGY_GITHUB_APPS['eggysh-local'], 6300610)
+
+  assert.equal(resolveKnownEggyAppId(' EGGYSH-STG '), 6300614)
+  assert.equal(resolveKnownEggyAppId('unknown-app'), null)
+
+  assert.equal(
+    resolveEnvironmentEggyAppId({ GITHUB_APP_ID: '6300616', GITHUB_APP_SLUG: 'eggysh' }),
+    6300616
+  )
+  assert.equal(
+    resolveEnvironmentEggyAppId({ GITHUB_APP_SLUG: 'eggysh-local' }),
+    6300610
+  )
+  assert.deepEqual(
+    resolveEnvironmentBypassAppIds({
+      GITHUB_APP_SLUG: 'eggysh-dev',
+      EGGY_BYPASS_APP_IDS: '6149935, 6151206, invalid, 6300614, 0, -5'
+    }),
+    [6151206, 6149935, 6300614]
+  )
+
+  const multiAppRulesets = buildRulesetPayloads({
+    mode: 'organization',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    dependabotPoolBranch: 'chore/dependabot',
+    eggyAppId: 6151206,
+    eggyAppIds: [6149935, 6151206, 6300614]
+  })
+  assert.equal(multiAppRulesets.length, 6)
+  assert.deepEqual(multiAppRulesets[0]?.bypass_actors, [])
+  assert.deepEqual(multiAppRulesets[3]?.bypass_actors, [])
+  assert.deepEqual(multiAppRulesets[4]?.bypass_actors, [])
+  const expectedActors = [
+    { actor_id: 6151206, actor_type: 'Integration', bypass_mode: 'always' },
+    { actor_id: 6149935, actor_type: 'Integration', bypass_mode: 'always' },
+    { actor_id: 6300614, actor_type: 'Integration', bypass_mode: 'always' }
+  ]
+  assert.deepEqual(multiAppRulesets[1]?.bypass_actors, expectedActors)
+  assert.deepEqual(multiAppRulesets[2]?.bypass_actors, expectedActors)
+  assert.deepEqual(multiAppRulesets[5]?.bypass_actors, expectedActors)
+
+  const putCalls: Array<{ path: string; actors: unknown[] }> = []
+  const mockGh = {
+    repository: 'eggysh/core',
+    async rest<T = unknown>(
+      path: string,
+      opts?: { method?: string; body?: unknown }
+    ): Promise<{ ok: boolean; status: number; data: T }> {
+      if (path === '/repos/eggysh/core') {
+        return { ok: true, status: 200, data: { default_branch: 'main', private: false } as T }
+      }
+      if (path === '/repos/eggysh/core/git/ref/heads/dev') {
+        return { ok: true, status: 200, data: { object: { sha: 'abc1234' } } as T }
+      }
+      if (path.startsWith('/repos/eggysh/core/rulesets?')) {
+        return {
+          ok: true,
+          status: 200,
+          data: [
+            { id: 1, name: 'Eggy main Protection' },
+            { id: 2, name: 'Eggy dev Protection' },
+            { id: 3, name: 'Eggy release Protection' },
+            { id: 4, name: 'Eggy SemVer Tag Protection' },
+            { id: 5, name: 'Eggy Floating Tag Protection' },
+            { id: 6, name: 'Eggy dependabot Pool Protection' }
+          ] as T
+        }
+      }
+      if (opts?.method === 'PUT' && path.startsWith('/repos/eggysh/core/rulesets/')) {
+        const body = opts.body as { bypass_actors?: unknown[] }
+        const actors = Array.isArray(body?.bypass_actors) ? body.bypass_actors : []
+        putCalls.push({ path, actors })
+        if (actors.length > 1) {
+          return { ok: false, status: 422, data: { message: 'Uninstalled secondary app' } as T }
+        }
+        return { ok: true, status: 200, data: {} as T }
+      }
+      return { ok: true, status: 200, data: {} as T }
+    }
+  }
+
+  const govRes = await applyRepositoryGovernance(mockGh, {
+    mode: 'personal',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    dependabotPoolBranch: 'chore/dependabot',
+    eggyAppId: 6149935,
+    eggyAppIds: [9999999]
+  })
+  assert.equal(govRes.rulesetsApplied, true)
+  assert.equal(govRes.warnings.length, 0)
+  assert.equal(putCalls.some((c) => c.path.endsWith('/rulesets/6') && c.actors.length === 1), true)
 })

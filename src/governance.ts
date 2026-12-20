@@ -7,6 +7,58 @@ import type { AllowedMergeMethod, GovernanceAccountMode } from './enums/index.ts
 
 export const GITHUB_ACTIONS_INTEGRATION_ID = 15368
 
+export const KNOWN_EGGY_GITHUB_APPS = {
+  eggysh: 6149935,
+  'eggysh-hot': 6300616,
+  'eggysh-stg': 6300614,
+  'eggysh-dev': 6151206,
+  'eggysh-local': 6300610
+} as const
+
+export type KnownEggyGitHubAppSlug = keyof typeof KNOWN_EGGY_GITHUB_APPS
+
+export function resolveKnownEggyAppId(slug?: string | null): number | null {
+  const normalized = String(slug ?? '').trim().toLowerCase()
+  if (!normalized || !(normalized in KNOWN_EGGY_GITHUB_APPS)) {
+    return null
+  }
+  return KNOWN_EGGY_GITHUB_APPS[normalized as KnownEggyGitHubAppSlug]
+}
+
+export function resolveEnvironmentEggyAppId(
+  envLike: Record<string, string | undefined> | undefined = globalThis.process?.env
+): number | null {
+  for (const raw of [envLike?.GITHUB_APP_ID, envLike?.EGGY_GITHUB_APP_ID]) {
+    const parsed = Number.parseInt(String(raw ?? '').trim(), 10)
+    if (Number.isSafeInteger(parsed) && parsed >= 1) {
+      return parsed
+    }
+  }
+  return resolveKnownEggyAppId(envLike?.GITHUB_APP_SLUG || envLike?.EGGY_GITHUB_APP_SLUG)
+}
+
+export function resolveEnvironmentBypassAppIds(
+  envLike: Record<string, string | undefined> | undefined = globalThis.process?.env
+): number[] {
+  const ids: number[] = []
+  const seen = new Set<number>()
+  const primary = resolveEnvironmentEggyAppId(envLike)
+  if (primary !== null) {
+    seen.add(primary)
+    ids.push(primary)
+  }
+  for (const csv of [envLike?.EGGY_BYPASS_APP_IDS, envLike?.GITHUB_BYPASS_APP_IDS]) {
+    for (const part of String(csv ?? '').split(',')) {
+      const parsed = Number.parseInt(part.trim(), 10)
+      if (Number.isSafeInteger(parsed) && parsed >= 1 && !seen.has(parsed)) {
+        seen.add(parsed)
+        ids.push(parsed)
+      }
+    }
+  }
+  return ids
+}
+
 export type { AllowedMergeMethod, GovernanceAccountMode }
 
 export interface BranchRulesetOptions {
@@ -20,8 +72,10 @@ export interface BranchRulesetOptions {
   requiredStatusChecks?: string[]
   statusCheckIntegrationId?: number | null
   gitopsMode?: 'app' | 'actions'
-  /** Optional installed Eggy GitHub App ID granted bypass ONLY on `dev`/`hotfix`/`release` for post-release `main -> dev` hash sync (`main` & tags remain 0-bypass). */
+  /** Optional installed Eggy GitHub App ID granted bypass ONLY on `dev`/`hotfix`/`release`/`chore/dependabot` (`main` & tags remain 0-bypass). */
   eggyAppId?: number | null
+  /** Optional additional installed Eggy GitHub App IDs (multi-env installs) granted bypass on `dev`/`hotfix`/`release`/`chore/dependabot`. */
+  eggyAppIds?: number[] | null
 }
 
 export interface RulesetPayload {
@@ -59,12 +113,15 @@ export function buildRulesetPayloads(options: BranchRulesetOptions): RulesetPayl
     options.statusCheckIntegrationId === undefined
       ? GITHUB_ACTIONS_INTEGRATION_ID
       : options.statusCheckIntegrationId
-  const validEggyAppId =
-    typeof options.eggyAppId === 'number' &&
-    Number.isSafeInteger(options.eggyAppId) &&
-    options.eggyAppId >= 1
-      ? options.eggyAppId
-      : null
+  const collectedAppIds: number[] = []
+  const seenAppIds = new Set<number>()
+  for (const rawId of [options.eggyAppId, ...(options.eggyAppIds ?? [])]) {
+    if (typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId >= 1 && !seenAppIds.has(rawId)) {
+      seenAppIds.add(rawId)
+      collectedAppIds.push(rawId)
+    }
+  }
+  const validEggyAppId = collectedAppIds[0] ?? null
 
   const statusContexts = [
     ...new Set(
@@ -131,18 +188,11 @@ export function buildRulesetPayloads(options: BranchRulesetOptions): RulesetPayl
   // so they live together in `releaseRuleset` without a `deletion` lock while still enforcing `non_fast_forward`, `required_signatures`, and Squash-only `fix/*` PRs!
   const devIncludeRefs = [`refs/heads/${options.devBranch}`]
 
-  const devBypassActors =
-    typeof options.eggyAppId === 'number' &&
-    Number.isSafeInteger(options.eggyAppId) &&
-    options.eggyAppId >= 1
-      ? [
-          {
-            actor_id: options.eggyAppId,
-            actor_type: 'Integration',
-            bypass_mode: 'always'
-          }
-        ]
-      : []
+  const devBypassActors = collectedAppIds.map((actor_id) => ({
+    actor_id,
+    actor_type: 'Integration',
+    bypass_mode: 'always'
+  }))
 
   const devRuleset: RulesetPayload = {
     name: `Eggy ${options.devBranch} Protection`,
@@ -472,8 +522,29 @@ export async function applyRepositoryGovernance(
 
   const upgradableBypassRulesetNames = new Set([
     `Eggy ${options.devBranch} Protection`,
-    'Eggy release Protection'
+    'Eggy release Protection',
+    'Eggy dependabot Pool Protection'
   ])
+  const sendRulesetWithBypassFallback = async (
+    path: string,
+    method: 'POST' | 'PUT',
+    ruleset: RulesetPayload
+  ) => {
+    let res = await gh.rest<{ message?: unknown }>(path, { method, body: ruleset })
+    if (res.status === 422 && Array.isArray(ruleset.bypass_actors) && ruleset.bypass_actors.length > 1) {
+      res = await gh.rest<{ message?: unknown }>(path, {
+        method,
+        body: { ...ruleset, bypass_actors: [ruleset.bypass_actors[0]] }
+      })
+    }
+    if (res.status === 422 && Array.isArray(ruleset.bypass_actors) && ruleset.bypass_actors.length > 0) {
+      res = await gh.rest<{ message?: unknown }>(path, {
+        method,
+        body: { ...ruleset, bypass_actors: [] }
+      })
+    }
+    return res
+  }
   const payloads = buildRulesetPayloads(options)
   for (const ruleset of payloads) {
     if (existingByName.has(ruleset.name)) {
@@ -484,22 +555,11 @@ export async function applyRepositoryGovernance(
         Array.isArray(ruleset.bypass_actors) &&
         ruleset.bypass_actors.length > 0
       ) {
-        let updateRes = await gh.rest<{ message?: unknown }>(
+        const updateRes = await sendRulesetWithBypassFallback(
           `/repos/${gh.repository}/rulesets/${existingId}`,
-          {
-            method: 'PUT',
-            body: ruleset
-          }
+          'PUT',
+          ruleset
         )
-        if (updateRes.status === 422) {
-          updateRes = await gh.rest<{ message?: unknown }>(
-            `/repos/${gh.repository}/rulesets/${existingId}`,
-            {
-              method: 'PUT',
-              body: { ...ruleset, bypass_actors: [] }
-            }
-          )
-        }
         if (!updateRes.ok) {
           warnings.push(
             `Failed to update ruleset '${ruleset.name}' with Eggy App bypass (HTTP ${updateRes.status}).`
@@ -510,21 +570,7 @@ export async function applyRepositoryGovernance(
       continue
     }
 
-    let createRes = await gh.rest<{ message?: unknown }>(`/repos/${gh.repository}/rulesets`, {
-      method: 'POST',
-      body: ruleset
-    })
-
-    if (
-      createRes.status === 422 &&
-      Array.isArray(ruleset.bypass_actors) &&
-      ruleset.bypass_actors.length > 0
-    ) {
-      createRes = await gh.rest<{ message?: unknown }>(`/repos/${gh.repository}/rulesets`, {
-        method: 'POST',
-        body: { ...ruleset, bypass_actors: [] }
-      })
-    }
+    const createRes = await sendRulesetWithBypassFallback(`/repos/${gh.repository}/rulesets`, 'POST', ruleset)
 
     const errMsg = typeof createRes.data?.message === 'string' ? createRes.data.message : ''
     if (
