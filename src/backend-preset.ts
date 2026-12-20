@@ -1408,17 +1408,40 @@ jobs:
                 }
                 throw new Error(label + " failed (" + lastErr + ")");
               };
-              const listRes = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
-                headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
-              }, "PR preview comment lookup");
-              const list = await listRes.json();
-              const found = Array.isArray(list) ? list.find((c) => typeof c?.id === "number" && typeof c?.body === "string" && c.body.includes(marker)) : null;
-              const endpoint = found ? \`\${api}/repos/\${repo}/issues/comments/\${found.id}\` : \`\${api}/repos/\${repo}/issues/\${pr}/comments\`;
-              await ghFetch(endpoint, {
-                method: found ? "PATCH" : "POST",
-                headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "eggy-vercel-preview" },
-                body: JSON.stringify({ body })
-              }, found ? "PR preview comment update" : "PR preview comment creation");
+              const writeHeaders = { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "eggy-vercel-preview" };
+              const findExisting = async () => {
+                const listRes = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
+                  headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
+                }, "PR preview comment lookup");
+                const list = await listRes.json();
+                return Array.isArray(list) ? list.find((c) => typeof c?.id === "number" && typeof c?.body === "string" && c.body.includes(marker)) : null;
+              };
+              // POST is not idempotent: a lost response may still have created the comment, so it is never
+              // blindly repeated. Every creation attempt re-runs the marker lookup first and PATCHes a match.
+              let lastPostErr = "unknown error";
+              for (let attempt = 1; attempt <= 3; attempt += 1) {
+                const found = await findExisting();
+                if (found) {
+                  await ghFetch(\`\${api}/repos/\${repo}/issues/comments/\${found.id}\`, {
+                    method: "PATCH",
+                    headers: writeHeaders,
+                    body: JSON.stringify({ body })
+                  }, "PR preview comment update");
+                  return;
+                }
+                let definitive = false;
+                try {
+                  const res = await fetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments\`, { method: "POST", headers: writeHeaders, body: JSON.stringify({ body }), redirect: "error", signal: AbortSignal.timeout(10_000) });
+                  if (res.ok) return;
+                  lastPostErr = "HTTP " + res.status;
+                  definitive = res.status < 500 && res.status !== 429;
+                } catch (err) {
+                  lastPostErr = String(err?.name || err);
+                }
+                if (definitive) break;
+                if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
+              }
+              throw new Error("PR preview comment creation failed (" + lastPostErr + ")");
             })().catch((err) => {
               console.error("eggy: " + (err?.message || err) + "; the PR #" + pr + " preview comment was not updated. The new preview deployment " + url + " is NOT recorded in the comment; remove it manually (vercel remove " + url + " --yes) if this PR is closed before a successful re-run.");
               process.exit(1);
