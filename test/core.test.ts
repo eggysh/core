@@ -11,6 +11,7 @@ import {
   createGitopsGitHubClient,
   DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
   DEFAULT_DEPENDABOT_POOL_LABEL_SPECS,
+  DEFAULT_DEPENDABOT_POOL_PRIORITY,
   isDependabotPrSafeMinorOrPatch,
   isDependabotSecurityPrTargetingMain,
   isTrustedBotPullRequest,
@@ -614,9 +615,10 @@ test('5-environment Eggy App registry, multi-app bypass_actors, and progressive 
 
   assert.deepEqual(
     DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
-    ['dependencies', 'do-not-close', 'priority: low']
+    ['dependencies', 'do-not-close']
   )
-  assert.equal(DEFAULT_DEPENDABOT_POOL_LABEL_SPECS.length, 3)
+  assert.equal(DEFAULT_DEPENDABOT_POOL_LABEL_SPECS.length, 2)
+  assert.equal(DEFAULT_DEPENDABOT_POOL_PRIORITY, 'Low')
   const poolBody = buildDependabotPoolIssueBody({
     owner: 'eggysh',
     repo: 'platform'
@@ -628,5 +630,9 @@ test('5-environment Eggy App registry, multi-app bypass_actors, and progressive 
   assert.match(poolBody, /\[`eggy dependabot promote`\]\(https:\/\/docs\.eggy\.sh\/cli\/dependabot#promote\)/)
   assert.match(poolBody, /\[`chore: dependabot`\]\(https:\/\/github\.com\/eggysh\/platform\/compare\/dev\.\.\.chore\/dependabot\)/)
   assert.match(poolBody, /> \[!IMPORTANT\]/)
+  assert.match(poolBody, /automatically closed/)
+  assert.match(poolBody, /automatically deleted/)
+  assert.match(poolBody, /automatically creates a fresh/)
+  assert.doesNotMatch(poolBody, /permanently/i)
   assert.match(poolBody, /<!-- eggy-existing-branch: chore\/dependabot -->/)
 })

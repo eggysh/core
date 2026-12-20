@@ -36,6 +36,7 @@ export {
 }
 export const DEFAULT_DEPENDABOT_POOL_BRANCH = 'chore/dependabot' as const
 export const DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE = 'chore: dependabot' as const
+export const DEFAULT_DEPENDABOT_POOL_PRIORITY = 'Low' as const
 
 export interface DependabotPoolLabelSpec {
   name: DependabotPoolIssueLabel
@@ -52,12 +53,7 @@ export const DEFAULT_DEPENDABOT_POOL_LABEL_SPECS: readonly DependabotPoolLabelSp
   {
     name: 'do-not-close',
     color: 'b60205',
-    description: 'Permanent tracking issue — do not close',
-  },
-  {
-    name: 'priority: low',
-    color: '0e8a16',
-    description: 'Low priority — routine background maintenance',
+    description: 'Managed automatically by Eggy lifecycle — do not close manually',
   },
 ] as const
 
@@ -69,7 +65,7 @@ function encodeUrlRefPath(ref: string): string {
 }
 
 /**
- * Builds the canonical clickable Markdown body for the permanent `chore: dependabot` pool tracking Issue.
+ * Builds the canonical clickable Markdown body for the `chore: dependabot` pool tracking Issue.
  */
 export function buildDependabotPoolIssueBody(options: {
   owner: string
@@ -98,7 +94,7 @@ export function buildDependabotPoolIssueBody(options: {
     `- Promote pooled updates into [\`${devBranch}\`](${devTreeUrl}) via [\`eggy deps promote\`](${depsPromoteDocsUrl}) (or [\`eggy dependabot promote\`](${dependabotPromoteDocsUrl})) or a manual PR titled [\`${issueTitle}\`](${compareUrl}) referencing this issue.`,
     '',
     '> [!IMPORTANT]',
-    `> **Do not close this issue.** Eggy keeps this tracking issue open permanently to anchor the 1:1 linked bot-only [\`${poolBranch}\`](${poolTreeUrl}) pool branch.`,
+    `> **Do not close this issue manually.** This issue is automatically closed and [\`${poolBranch}\`](${poolTreeUrl}) is automatically deleted once pooled updates are squash-merged into [\`${devBranch}\`](${devTreeUrl}) — then Eggy automatically creates a fresh \`${issueTitle}\` issue and linked [\`${poolBranch}\`](${poolTreeUrl}) branch from [\`${devBranch}\`](${devTreeUrl}) for the next cycle.`,
     '',
     `<!-- eggy-existing-branch: ${poolBranch} -->`,
   ].join('\n')
