@@ -67,6 +67,20 @@ test('GITFLOW_STRICT omits hotfix routes when hotfix is disabled and keeps them 
   const custom = BlueprintsModule.buildEggyGitflowStrictMarkdown({ ...base, hotfixBranch: 'chore/hot/v*' })
   assert.match(custom, /`chore\/hot\/v\*`/)
 
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern(undefined), 'hotfix/v*')
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern(null), null)
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern('  NONE '), null)
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern(''), null)
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern('hotfix'), 'hotfix/v*')
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern('hotfix/*'), 'hotfix/v*')
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern('chore/hot/v*'), 'chore/hot/v*')
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern('/v*'), null)
+  assert.equal(BlueprintsModule.formatGitflowHotfixPattern(`hotfix${'/'.repeat(20000)}`), 'hotfix/v*')
+  assert.doesNotMatch(
+    readFileSync(resolve('src/blueprints/autopilot-and-tests.ts'), 'utf8'),
+    /from '\.\.\/gitops\.(ts|js)'/
+  )
+
   const disabledArtifacts = generateAllConfigurationArtifacts({
     ...createDefaultUserConfiguration('general'),
     hotfixBranch: 'none',

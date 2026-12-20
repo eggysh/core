@@ -15,7 +15,6 @@ import type {
   MonitoringFeatureConfiguration,
   WorldClassStackConfiguration,
 } from '../features-preset.ts'
-import { formatOptionalHotfixBranchPattern } from '../gitops.ts'
 
 export interface EggyDirectoryBlueprintParams {
   repoName: string
@@ -178,14 +177,37 @@ ${specRows}
 `
 }
 
+/**
+ * Dependency-free hotfix pattern formatter for generated GitFlow docs.
+ * Kept local (instead of importing `gitops.ts`) because this blueprint file is
+ * synced verbatim into `@eggysh/cli`, which does not ship `gitops.ts`.
+ * Returns `null` when hotfix is disabled (`null`, empty, or `none`).
+ */
+export function formatGitflowHotfixPattern(raw: string | null | undefined): string | null {
+  if (raw === undefined) return 'hotfix/v*'
+  let stem = String(raw ?? '').trim()
+  if (!stem || stem.toLowerCase() === 'none') return null
+  let changed = true
+  while (changed && stem) {
+    changed = false
+    if (stem.endsWith('/v*')) {
+      stem = stem.slice(0, -3)
+      changed = true
+    } else if (stem.endsWith('*') || stem.endsWith('/')) {
+      stem = stem.slice(0, -1)
+      changed = true
+    }
+  }
+  return stem ? `${stem}/v*` : null
+}
+
 export function buildEggyGitflowStrictMarkdown(params: {
   repoName: string
   mainBranch: string
   devBranch: string
   hotfixBranch?: string | null
 }): string {
-  const formattedHotfix = formatOptionalHotfixBranchPattern(params.hotfixBranch)
-  const hotfixPattern = formattedHotfix === 'none' ? null : formattedHotfix
+  const hotfixPattern = formatGitflowHotfixPattern(params.hotfixBranch)
   const taskBaseBranches = hotfixPattern
     ? `\`${params.devBranch}\`, \`${hotfixPattern}\`, or \`release/v*\``
     : `\`${params.devBranch}\` or \`release/v*\``
