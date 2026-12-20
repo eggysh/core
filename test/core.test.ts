@@ -471,4 +471,36 @@ test('dependabotMode branch-pool: bot-only branchMatrix, Git D/F collision guard
   })
   assert.equal(poolRulesets.length, 6)
   assert.equal(poolRulesets[5]?.name, 'Eggy dependabot Pool Protection')
+
+  // Default scaffolding preset: Eggy App mode auto-enables `branch-pool` (`chore/dependabot`) + 6th ruleset,
+  // while standalone Actions mode defaults to `draft-pool` (`dev`).
+  const appArtifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('general'),
+    workflowMode: 'app',
+  })
+  const appEggyJson = JSON.parse(
+    appArtifacts.find((f) => f.path === '.github/eggy.json')?.content ?? '{}'
+  ) as { dependabotMode?: string; dependabotPoolBranch?: string }
+  assert.equal(appEggyJson.dependabotMode, 'branch-pool')
+  assert.equal(appEggyJson.dependabotPoolBranch, 'chore/dependabot')
+  const appDependabot = appArtifacts.find((f) => f.path === '.github/dependabot.yml')?.content ?? ''
+  assert.equal(appDependabot.includes('target-branch: "chore/dependabot"'), true)
+  const appRulesetsPreview = JSON.parse(
+    appArtifacts.find((f) => f.path === 'rulesets.preview.json')?.content ?? '[]'
+  ) as Array<{ name?: string }>
+  assert.equal(appRulesetsPreview.length, 6)
+  assert.equal(appRulesetsPreview[5]?.name, 'Eggy dependabot Pool Protection')
+
+  const actionsArtifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('general'),
+    workflowMode: 'split-actions',
+  })
+  const actionsEggyJson = JSON.parse(
+    actionsArtifacts.find((f) => f.path === '.github/eggy.json')?.content ?? '{}'
+  ) as { dependabotMode?: string; dependabotPoolBranch?: string }
+  assert.equal(actionsEggyJson.dependabotMode, 'draft-pool')
+  assert.equal(actionsEggyJson.dependabotPoolBranch, undefined)
+  const actionsDependabot =
+    actionsArtifacts.find((f) => f.path === '.github/dependabot.yml')?.content ?? ''
+  assert.equal(actionsDependabot.includes('target-branch: "dev"'), true)
 })

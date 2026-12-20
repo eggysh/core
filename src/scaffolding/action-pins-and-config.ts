@@ -40,9 +40,11 @@ import {
 import {
   DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
   DEFAULT_COMMIT_TYPES,
+  DEFAULT_DEPENDABOT_POOL_BRANCH,
   DEFAULT_DEV_ALLOWED_BOTS,
   DEFAULT_HOTFIX_BRANCH_PATTERN,
   DEFAULT_RELEASE_BRANCH_PATTERN,
+  type DependabotPoolMode,
   formatOptionalHotfixBranchPattern,
   formatVersionedBranchPattern,
   GitOpsError,
@@ -542,6 +544,8 @@ export interface EggyUserConfiguration {
   devBranch: string
   releaseBranch?: string
   hotfixBranch: string
+  dependabotMode?: DependabotPoolMode
+  dependabotPoolBranch?: string | null
   mainAllowedSources: string[]
   devAllowedSources: string[]
   allowedTypes: string[]
@@ -674,6 +678,18 @@ export interface GeneratedConfigFile {
   encoding?: 'utf-8' | 'base64'
 }
 
+export function resolveEffectiveScaffoldingDependabotConfig(
+  cfg: Pick<EggyUserConfiguration, 'workflowMode' | 'dependabotMode' | 'dependabotPoolBranch'>
+): { dependabotMode: DependabotPoolMode; dependabotPoolBranch: string | null } {
+  const dependabotMode: DependabotPoolMode =
+    cfg.dependabotMode ?? (cfg.workflowMode === 'app' ? 'branch-pool' : 'draft-pool')
+  const dependabotPoolBranch =
+    dependabotMode === 'branch-pool'
+      ? cfg.dependabotPoolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
+      : null
+  return { dependabotMode, dependabotPoolBranch }
+}
+
 export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   const defaultTypesCsv = DEFAULT_COMMIT_TYPES.join(',')
   const currentTypesCsv = cfg.allowedTypes.join(',')
@@ -681,6 +697,7 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   const currentBotsCsv = cfg.devAllowedBots.join(',')
   const defaultAssocCsv = DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS.join(',')
   const currentAssocCsv = cfg.branchAuthorAssociations.join(',')
+  const effectiveDependabot = resolveEffectiveScaffoldingDependabotConfig(cfg)
 
   const obj: Record<string, unknown> = {
     gitopsMode:
@@ -689,6 +706,10 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
         : cfg.workflowMode === 'unified-action'
           ? 'unified-action'
           : 'actions',
+    dependabotMode: effectiveDependabot.dependabotMode,
+    ...(effectiveDependabot.dependabotPoolBranch
+      ? { dependabotPoolBranch: effectiveDependabot.dependabotPoolBranch }
+      : {}),
     mainBranch: cfg.mainBranch,
     devBranch: cfg.devBranch,
     releaseBranch: formatVersionedBranchPattern(cfg.releaseBranch, 'release', 'release-branch'),
