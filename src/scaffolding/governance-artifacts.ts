@@ -946,7 +946,8 @@ changelog:
     content: buildProductionReadinessMarkdown({
       repoName: safeRepoName,
       mainBranch,
-      devBranch
+      devBranch,
+      dependabotTargetBranch
     })
   })
   out.push({

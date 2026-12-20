@@ -635,4 +635,29 @@ test('5-environment Eggy App registry, multi-app bypass_actors, and progressive 
   assert.match(poolBody, /automatically creates a fresh/)
   assert.doesNotMatch(poolBody, /permanently/i)
   assert.match(poolBody, /<!-- eggy-existing-branch: chore\/dependabot -->/)
+
+  const defaultReadinessMd = ScaffoldingModule.buildProductionReadinessMarkdown({
+    repoName: 'demo',
+    mainBranch: 'main',
+    devBranch: 'dev'
+  })
+  assert.match(defaultReadinessMd, /updates targeting `dev` active\./)
+
+  const poolReadinessMd = ScaffoldingModule.buildProductionReadinessMarkdown({
+    repoName: 'demo',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    dependabotTargetBranch: 'chore/dependabot'
+  })
+  assert.match(poolReadinessMd, /updates targeting `chore\/dependabot` active\./)
+
+  const appCfg = {
+    ...createDefaultUserConfiguration('fullstack'),
+    workflowMode: 'app' as const
+  }
+  const appArtifacts = generateAllConfigurationArtifacts(appCfg)
+  const appDependabotYml = appArtifacts.find((f) => f.path === '.github/dependabot.yml')?.content ?? ''
+  const appReadinessMd = appArtifacts.find((f) => f.path === 'eggy/PRODUCTION_READINESS.md')?.content ?? ''
+  assert.match(appDependabotYml, /target-branch: "chore\/dependabot"/)
+  assert.match(appReadinessMd, /updates targeting `chore\/dependabot` active\./)
 })
