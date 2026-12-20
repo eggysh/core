@@ -936,7 +936,8 @@ changelog:
       repoName: safeRepoName,
       mainBranch,
       devBranch,
-      hotfixBranch
+      hotfixBranch,
+      releaseBranch: formatVersionedBranchPattern(cfg.releaseBranch, 'release', 'release-branch')
     })
   })
   out.push({

@@ -884,6 +884,51 @@ export function isValidNpmPackageName(raw: string | undefined | null): boolean {
   return /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(clean)
 }
 
+function isNpmSlugChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 45 || // -
+    code === 46 || // .
+    code === 95 || // _
+    code === 126 // ~
+  )
+}
+
+function isNpmSlugPunctuation(code: number): boolean {
+  return code === 45 || code === 46 || code === 95 || code === 126
+}
+
+/**
+ * Normalizes a lower-cased repository name into an npm package slug in linear time
+ * (no backtracking regular expressions): every run of disallowed characters becomes a
+ * single `-`, consecutive hyphens collapse, leading/trailing `-._~` are trimmed, and the
+ * result is capped at 214 characters.
+ */
+export function normalizeNpmRepoSlug(raw: string): string {
+  // Collect characters in an array and track the previous character explicitly: calling
+  // `endsWith` on an incrementally concatenated string flattens the rope on every iteration.
+  const chars: string[] = []
+  let previousWasHyphen = false
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i)
+    const isHyphen = code === 45 || !isNpmSlugChar(code)
+    if (isHyphen && previousWasHyphen) continue
+    chars.push(isHyphen ? '-' : raw[i]!)
+    previousWasHyphen = isHyphen
+  }
+  const collapsed = chars.join('')
+  let start = 0
+  while (start < collapsed.length && isNpmSlugPunctuation(collapsed.charCodeAt(start))) {
+    start += 1
+  }
+  let end = collapsed.length
+  while (end > start && isNpmSlugPunctuation(collapsed.charCodeAt(end - 1))) {
+    end -= 1
+  }
+  return collapsed.slice(start, end).slice(0, 214)
+}
+
 function trimLeadingChar(value: string, charCode: number): string {
   let start = 0
   while (start < value.length && value.charCodeAt(start) === charCode) {
@@ -924,19 +969,16 @@ export function resolveEffectiveNpmPackageName(params: {
   const fallbackBareSlug = params.projectType === 'cli' ? 'my-cli' : 'my-pkg'
   // Normalize the repository-derived slug (e.g. `.github` -> `github`, `My Repo` -> `my-repo`)
   // and fall back to a valid default when it still cannot form a valid npm package name.
-  const rawRepoSlug = String(params.repoName ?? '').trim().toLowerCase()
-  const normalizedRepoSlug = isValidNpmPackageName(rawRepoSlug)
-    ? rawRepoSlug
-    : rawRepoSlug
-        .replace(/[^a-z0-9\-._~]+/g, '-')
-        .replace(/-{2,}/g, '-')
-        .replace(/^[-._~]+/, '')
-        .replace(/[-._~]+$/, '')
-        .slice(0, 214)
-  const defaultBareSlug =
-    normalizedRepoSlug && /[a-z0-9]/.test(normalizedRepoSlug) && isValidNpmPackageName(normalizedRepoSlug)
+  // Computed lazily so a valid explicit package name never pays for slug normalization.
+  const resolveDefaultBareSlug = (): string => {
+    const rawRepoSlug = String(params.repoName ?? '').trim().toLowerCase()
+    const normalizedRepoSlug = isValidNpmPackageName(rawRepoSlug)
+      ? rawRepoSlug
+      : normalizeNpmRepoSlug(rawRepoSlug)
+    return normalizedRepoSlug && /[a-z0-9]/.test(normalizedRepoSlug) && isValidNpmPackageName(normalizedRepoSlug)
       ? normalizedRepoSlug
       : fallbackBareSlug
+  }
 
   if (mode === 'auto') {
     if (rawName && isValidNpmPackageName(rawName)) {
@@ -946,6 +988,7 @@ export function resolveEffectiveNpmPackageName(params: {
       const scopedCandidate = `@${customScope}/${rawName}`
       return isValidNpmPackageName(scopedCandidate) ? scopedCandidate : rawName
     }
+    const defaultBareSlug = resolveDefaultBareSlug()
     if (customScope && isValidNpmPackageScope(customScope)) {
       const scopedCandidate = `@${customScope}/${defaultBareSlug}`
       return isValidNpmPackageName(scopedCandidate) ? scopedCandidate : defaultBareSlug
@@ -966,7 +1009,7 @@ export function resolveEffectiveNpmPackageName(params: {
   const bareSlug =
     strippedBare && isValidNpmPackageName(strippedBare)
       ? strippedBare
-      : defaultBareSlug
+      : resolveDefaultBareSlug()
 
   if (mode === 'unscoped') {
     return bareSlug

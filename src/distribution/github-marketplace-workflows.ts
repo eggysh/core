@@ -799,6 +799,9 @@ export function buildGitHubAppProvisionScriptMjs(params: {
  * across 5 environments (1 Public prod + 4 Private hot/stg/dev/local) and
  * automatically populates GITHUB_APP_ID, GITHUB_APP_SLUG, GITHUB_APP_PRIVATE_KEY_BASE64,
  * GITHUB_WEBHOOK_SECRET, GITHUB_CLIENT_ID, and GITHUB_CLIENT_SECRET into each .env file.
+ * With --sync-gh-secrets the same values are uploaded to GitHub Environment secrets as
+ * GH_APP_ID, GH_APP_SLUG, GH_APP_PRIVATE_KEY_BASE64, GH_WEBHOOK_SECRET, GH_CLIENT_ID, and
+ * GH_CLIENT_SECRET (GitHub rejects secret names that start with GITHUB_).
  *
  * Usage:
  *   node scripts/provision-github-apps.mjs
@@ -958,21 +961,38 @@ function upsertEnvKeys(envFilePath, updates) {
   }
 }
 
+// GitHub rejects secret names that start with the GITHUB_ prefix, so the local .env keys
+// (kept unchanged) are uploaded under GH_-prefixed GitHub Environment secret names.
+// Workflows consume them as secrets.GH_APP_ID, secrets.GH_APP_PRIVATE_KEY_BASE64, etc.
+const GITHUB_ENV_SECRET_NAMES = {
+  GITHUB_APP_ID: 'GH_APP_ID',
+  GITHUB_APP_SLUG: 'GH_APP_SLUG',
+  GITHUB_APP_PRIVATE_KEY_BASE64: 'GH_APP_PRIVATE_KEY_BASE64',
+  GITHUB_WEBHOOK_SECRET: 'GH_WEBHOOK_SECRET',
+  GITHUB_CLIENT_ID: 'GH_CLIENT_ID',
+  GITHUB_CLIENT_SECRET: 'GH_CLIENT_SECRET',
+}
+// Credentials GitHub always returns for a converted App manifest; the webhook secret is
+// optional because an App may be created without an active webhook.
+const REQUIRED_SYNCED_SECRET_KEYS = [
+  'GITHUB_APP_ID',
+  'GITHUB_APP_SLUG',
+  'GITHUB_APP_PRIVATE_KEY_BASE64',
+  'GITHUB_CLIENT_ID',
+  'GITHUB_CLIENT_SECRET',
+]
+
 function syncSecretsToGitHubEnv(githubEnv, updates) {
   if (!githubEnv) return { synced: false, reason: 'local stage does not use GitHub Environment secrets' }
-  const secretKeys = [
-    'GITHUB_APP_ID',
-    'GITHUB_APP_SLUG',
-    'GITHUB_APP_PRIVATE_KEY_BASE64',
-    'GITHUB_WEBHOOK_SECRET',
-    'GITHUB_CLIENT_ID',
-    'GITHUB_CLIENT_SECRET',
-  ]
-  for (const key of secretKeys) {
-    const val = updates[key]
+  const missing = REQUIRED_SYNCED_SECRET_KEYS.filter((key) => !String(updates?.[key] ?? '').trim())
+  if (missing.length > 0) {
+    throw new Error(\`missing saved credentials: \${missing.join(', ')}; nothing was synced\`)
+  }
+  for (const [envKey, secretName] of Object.entries(GITHUB_ENV_SECRET_NAMES)) {
+    const val = String(updates[envKey] ?? '').trim()
     if (!val) continue
-    execFileSync('gh', ['secret', 'set', key, '--env', githubEnv], {
-      input: String(val),
+    execFileSync('gh', ['secret', 'set', secretName, '--env', githubEnv], {
+      input: val,
       stdio: ['pipe', 'ignore', 'pipe'],
     })
   }
@@ -982,7 +1002,9 @@ function syncSecretsToGitHubEnv(githubEnv, updates) {
 function readEnvKeys(envFilePath, keys) {
   const wanted = new Set(keys)
   const out = {}
-  if (!existsSync(envFilePath)) return out
+  if (!existsSync(envFilePath)) {
+    throw new Error(\`saved credentials file \${envFilePath} was not found\`)
+  }
   for (const line of readFileSync(envFilePath, 'utf8').split(/\\r?\\n/)) {
     const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line)
     if (match && wanted.has(match[1])) out[match[1]] = match[2]
@@ -1016,7 +1038,7 @@ async function main() {
         \`  --personal                        Create apps under personal GitHub account\`,
         \`  --public-stages=<csv>             Optional override to mark non-prod stages public\`,
         \`  --local-webhook-url=<https://..>  Optional HTTPS tunnel webhook URL for local stage\`,
-        \`  --sync-gh-secrets                 Also push credentials via gh secret set --env <stage>\`,
+        \`  --sync-gh-secrets                 Also push credentials as GH_* secrets via gh secret set --env <stage>\`,
         \`  --dry-run                         Validate manifests and print plan without creating apps\`,
         '',
       ].join('\\n')
@@ -1051,14 +1073,7 @@ async function main() {
   const retrySyncTokenByStage = new Map(
     loadedStages.map((s) => [s.id, randomBytes(24).toString('hex')])
   )
-  const SYNCED_SECRET_KEYS = [
-    'GITHUB_APP_ID',
-    'GITHUB_APP_SLUG',
-    'GITHUB_APP_PRIVATE_KEY_BASE64',
-    'GITHUB_WEBHOOK_SECRET',
-    'GITHUB_CLIENT_ID',
-    'GITHUB_CLIENT_SECRET',
-  ]
+  const SYNCED_SECRET_KEYS = Object.keys(GITHUB_ENV_SECRET_NAMES)
   // Secret sync is optional and runs only AFTER the App exists and its credentials are
   // saved locally, so a failure never re-offers a second "Create" button; instead the
   // wizard exposes a retry that re-reads the saved credentials from the stage .env file.
@@ -1075,7 +1090,7 @@ async function main() {
       const message = err instanceof Error ? err.message : String(err)
       if (record) record.secretSyncError = message
       process.stderr.write(
-        \`[github-apps:provision] WARNING: \${stageId} GitHub App was created and its credentials were saved to \${stageEntry.envFile}, but syncing GitHub Environment '\${stageEntry.githubEnv}' secrets failed: \${message}. Use the wizard's "Retry secret sync" button (no new App is created) or run 'gh secret set <KEY> --env \${stageEntry.githubEnv}' manually.\\n\`
+        \`[github-apps:provision] WARNING: \${stageId} GitHub App was created and its credentials were saved to \${stageEntry.envFile}, but syncing GitHub Environment '\${stageEntry.githubEnv}' secrets failed: \${message}. Use the wizard's "Retry secret sync" button (no new App is created) or run 'gh secret set GH_<NAME> --env \${stageEntry.githubEnv}' manually for each GITHUB_<NAME> key (GitHub rejects secret names starting with GITHUB_).\\n\`
       )
       return false
     }
@@ -1166,9 +1181,20 @@ async function main() {
         res.end('Invalid secret sync retry request.')
         return
       }
-      const saved = readEnvKeys(resolve(process.cwd(), stageEntry.envFile), SYNCED_SECRET_KEYS)
-      attemptSecretSync(stageId, stageEntry, saved)
-      res.writeHead(302, { Location: \`\${baseUrl}/?synced=\${encodeURIComponent(stageId)}\`, 'Cache-Control': 'no-store' })
+      let saved
+      try {
+        saved = readEnvKeys(resolve(process.cwd(), stageEntry.envFile), SYNCED_SECRET_KEYS)
+      } catch (err) {
+        // Keep the provisioned record and its retry control so the operator can repair the file.
+        const message = \`could not read saved credentials from \${stageEntry.envFile}: \${err instanceof Error ? err.message : String(err)}\`
+        record.secretSyncError = message
+        process.stderr.write(\`[github-apps:provision] WARNING: \${stageId} secret sync retry failed: \${message}\\n\`)
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end(\`Secret sync retry failed: \${message}. Repair the file and use "Retry secret sync" again.\`)
+        return
+      }
+      const synced = attemptSecretSync(stageId, stageEntry, saved)
+      res.writeHead(302, { Location: \`\${baseUrl}/?\${synced ? 'synced' : 'sync_failed'}=\${encodeURIComponent(stageId)}\`, 'Cache-Control': 'no-store' })
       res.end()
       return
     }
