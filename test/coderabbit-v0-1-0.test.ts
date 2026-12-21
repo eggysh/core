@@ -14,11 +14,16 @@ import {
   buildBackendVercelDeployWorkflowYaml,
   buildBranchMatrix,
   createDefaultUserConfiguration,
+  createGitopsGitHubClient,
   detectCountryFromTimezoneOrLocale,
   evaluateDependabotPromoteSafetyGuard,
   generateAllConfigurationArtifacts,
+  isDependabotPrSafeMinorOrPatch,
+  normalizeBrokerUrl,
+  normalizeGitHubApiUrl,
   resolveDependabotPromoteConfig,
   validateDependabotPoolBranch,
+  validatePullRequest,
 } from '../src/index.ts'
 import * as PresetsModule from '../src/presets/index.ts'
 import * as ScaffoldingModule from '../src/scaffolding/index.ts'
@@ -463,4 +468,402 @@ test('custom production subdomain label survives payload round-trip and registry
   assert.equal(decoded.domainConfig.prodCustomSubdomain, 'portal')
   assert.equal(PresetsModule.encodeEggyCreatePresetToken(decoded), token)
   assert.equal(PresetsModule.registerEggyPresetTokenPayload(token, payload), true)
+})
+
+test('preview comment failure message instructs manual cleanup even after a successful rerun', () => {
+  const yaml = buildBackendVercelDeployWorkflowYaml('main', 'dev')
+  assert.match(yaml, /reconcile and remove it manually \(vercel remove " \+ url \+ " --yes\) even after a subsequent successful re-run/)
+  assert.doesNotMatch(yaml, /if this PR is closed before a successful re-run/)
+})
+
+test('GitHub App provisioner preserves converted credentials on save failure and exposes token-protected retry-save', () => {
+  const script = DistributionModule.buildGitHubAppProvisionScriptMjs({ defaultRepoName: 'demo' })
+  assert.match(script, /const pendingSave = new Map\(\)/)
+  assert.match(script, /const retrySaveTokenByStage = new Map\(/)
+  assert.match(script, /\/retry-save\//)
+  assert.match(script, /GitHub App already exists/)
+  assert.match(script, /Recovery URL:/)
+  assert.match(script, /Retry save/)
+  assert.match(script, /pendingSave\.set\(stageId,/)
+  assert.match(script, /pendingSave\.delete\(stageId\)/)
+  // Manifest conversion catch must only wrap the GitHub API conversion, not upsertEnvKeys
+  const conversionCatchIdx = script.indexOf('Manifest conversion failed:')
+  const persistCallIdx = script.indexOf('persistStageCredentials(stageId, stageEntry, updates, htmlUrl)')
+  assert.ok(conversionCatchIdx > 0 && persistCallIdx > conversionCatchIdx)
+  // Syntax check
+  const dir = mkdtempSync(join(tmpdir(), 'eggy-provision-r4-'))
+  try {
+    const file = join(dir, 'provision.mjs')
+    writeFileSync(file, script)
+    execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('github-client and oidc-client reject full IPv6 link-local fe80::/10 and private ranges while preserving ::1 loopback', () => {
+  const blockedHosts = [
+    'https://[fe80::1]',
+    'https://[fe81::1]',
+    'https://[fea0::1]',
+    'https://[febf::1]',
+    'https://[fec0::1]',
+    'https://[feff::1]',
+    'https://[fc00::1]',
+    'https://[fd12:3456::1]',
+    'https://[ff02::1]',
+    'https://[::]',
+    'https://[::ffff:127.0.0.1]',
+    'https://[::ffff:10.0.0.1]',
+    'https://[::ffff:172.16.0.1]',
+    'https://[::ffff:192.168.1.1]',
+    'https://[::ffff:169.254.169.254]',
+    'https://[::ffff:100.64.0.1]',
+  ]
+  for (const url of blockedHosts) {
+    assert.throws(() => normalizeBrokerUrl(url), /disallowed private or rebinding host/, `broker: ${url}`)
+    assert.throws(() => normalizeGitHubApiUrl(url), /disallowed private or rebinding host/, `ghApi: ${url}`)
+    assert.throws(
+      () => createGitopsGitHubClient({ token: 'ghs_valid_token_1234567890', repository: 'acme/demo', apiUrl: url }),
+      /disallowed private or rebinding host/,
+      `client: ${url}`
+    )
+  }
+  // Explicit loopback ::1 and public IPv6 remain allowed
+  assert.equal(normalizeBrokerUrl('http://[::1]:3000'), 'http://[::1]:3000')
+  assert.equal(normalizeBrokerUrl('https://[::1]:3000'), 'https://[::1]:3000')
+  assert.equal(normalizeGitHubApiUrl('http://[::1]:4000/api'), 'http://[::1]:4000/api')
+  assert.equal(normalizeBrokerUrl('https://[2606:4700::1]'), 'https://[2606:4700::1]')
+  const loopbackClient = createGitopsGitHubClient({
+    token: 'ghs_valid_token_1234567890',
+    repository: 'acme/demo',
+    apiUrl: 'http://[::1]:4000',
+  })
+  assert.equal(loopbackClient.repository, 'acme/demo')
+})
+
+test('dependabot classifier and promote guard reject mixed minor/patch with unparsed or major-only ranges', () => {
+  // Mixed valid minor/patch + major-only v4 -> v5 must be rejected
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({
+      title: 'chore(deps): bump the deps group with 2 updates',
+      body: 'Updates foo from 3.2.0 to 3.2.1\nUpdates actions/checkout from v4 to v5',
+    }),
+    false
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({
+      title: 'chore(deps): bump the deps group with 2 updates',
+      body: 'Updates foo from 3.2.0 to 3.2.1\nUpdates bar from v4 to v4',
+    }),
+    false
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({
+      title: 'chore(deps): bump the deps group with 2 updates',
+      body: 'Updates foo from 3.2.0 to 3.2.1\nUpdates bar from abc1234 to def5678',
+    }),
+    false
+  )
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({
+      title: 'chore(deps): bump the deps group with 2 updates',
+      body: 'Updates foo from 3.2.0 to 3.2.1\nUpdates bar to 5.0.0',
+    }),
+    false
+  )
+  // Valid grouped minor/patch updates remain eligible
+  assert.equal(
+    isDependabotPrSafeMinorOrPatch({
+      title: 'chore(deps): bump the deps group with 2 updates',
+      body: 'Bumps the deps group with 2 updates: foo and bar.\nUpdates `foo` from 3.2.0 to 3.2.1.\nUpdates `bar` from 1.4.0 to 1.5.0.',
+    }),
+    true
+  )
+
+  const policy = resolveDependabotPromoteConfig({})
+  const mixedGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [{ filename: 'pnpm-lock.yaml' }],
+    commitMessages: [
+      'chore(deps): bump the actions group with 2 updates\n\nUpdates actions/setup-node from 3.2.0 to 3.2.1\nUpdates actions/checkout from v4 to v5',
+    ],
+    latestPoolCommitAt: '2026-06-01T00:00:00Z',
+    latestHumanDevCommitAt: '2026-06-30T00:00:00Z',
+    nowUtc: new Date('2026-07-01T00:00:00Z'),
+    policy,
+  })
+  assert.equal(mixedGuard.safeForAutoMerge, false)
+  assert.ok(mixedGuard.reasons.includes('major-version-bump-detected'))
+})
+
+test('validatePullRequest permits same-repo promotion from configured dependabotPoolBranch into dev while keeping pool bot-only', () => {
+  const matrix = buildBranchMatrix({ dependabotPoolBranch: 'ci/dependabot' })
+  // Same-repo promotion PR from ci/dependabot -> dev titled "chore: dependabot" succeeds
+  const promoteOk = validatePullRequest({
+    prTitle: 'chore: dependabot',
+    prBody: 'Closes #42',
+    baseRef: 'dev',
+    headRef: 'ci/dependabot',
+    isSameRepo: true,
+    authorLogin: 'mnrendra',
+    authorType: 'User',
+    linkedIssues: [{ number: 42, title: 'chore: dependabot', state: 'open', isPullRequest: false }],
+    branchMatrix: matrix,
+  })
+  assert.equal(promoteOk.ok, true, promoteOk.errors.join('; '))
+
+  // Direct dependabotPoolBranch option without pre-built branchMatrix also works
+  const promoteDirect = validatePullRequest({
+    prTitle: 'chore: dependabot',
+    prBody: 'Closes #42',
+    baseRef: 'dev',
+    headRef: 'ci/dependabot',
+    dependabotPoolBranch: 'ci/dependabot',
+    isSameRepo: true,
+    authorLogin: 'mnrendra',
+    authorType: 'User',
+    linkedIssues: [{ number: 42, title: 'chore: dependabot', state: 'open', isPullRequest: false }],
+  })
+  assert.equal(promoteDirect.ok, true, promoteDirect.errors.join('; '))
+
+  // Fork PR from ci/dependabot -> dev must be rejected
+  const promoteFork = validatePullRequest({
+    prTitle: 'chore: dependabot',
+    prBody: 'Closes #42',
+    baseRef: 'dev',
+    headRef: 'ci/dependabot',
+    isSameRepo: false,
+    authorLogin: 'attacker',
+    authorType: 'User',
+    linkedIssues: [{ number: 42, title: 'chore: dependabot', state: 'open', isPullRequest: false }],
+    branchMatrix: matrix,
+  })
+  assert.equal(promoteFork.ok, false)
+  assert.match(promoteFork.errors.join(' '), /same repository/)
+
+  // Non-promotion title from ci/dependabot -> dev still fails title-to-branch prefix check
+  const promoteWrongTitle = validatePullRequest({
+    prTitle: 'feat: sneak feature',
+    prBody: 'Closes #43',
+    baseRef: 'dev',
+    headRef: 'ci/dependabot',
+    isSameRepo: true,
+    authorLogin: 'mnrendra',
+    authorType: 'User',
+    linkedIssues: [{ number: 43, title: 'feat: sneak feature', state: 'open', isPullRequest: false }],
+    branchMatrix: matrix,
+  })
+  assert.equal(promoteWrongTitle.ok, false)
+
+  // PRs entering ci/dependabot remain strictly bot-only
+  const humanToPool = validatePullRequest({
+    prTitle: 'ci: manual change',
+    prBody: 'Closes #44',
+    baseRef: 'ci/dependabot',
+    headRef: 'ci/manual-change',
+    isSameRepo: true,
+    authorLogin: 'mnrendra',
+    authorType: 'User',
+    linkedIssues: [{ number: 44, title: 'ci: manual change', state: 'open', isPullRequest: false }],
+    branchMatrix: matrix,
+  })
+  assert.equal(humanToPool.ok, false)
+
+  const botToPool = validatePullRequest({
+    prTitle: 'chore(deps): bump lodash from 4.17.20 to 4.17.21',
+    prBody: '',
+    baseRef: 'ci/dependabot',
+    headRef: 'dependabot/npm_and_yarn/lodash-4.17.21',
+    isSameRepo: true,
+    authorLogin: 'dependabot[bot]',
+    authorType: 'Bot',
+    branchMatrix: matrix,
+  })
+  assert.equal(botToPool.ok, true)
+})
+
+test('npm scope normalization strips whitespace before delimiters and bare-slug extraction rejects nested scopes', () => {
+  assert.equal(PresetsModule.normalizeNpmPackageScope('@ @acme'), 'acme')
+  assert.equal(PresetsModule.normalizeNpmPackageScope('@acme/'), 'acme')
+  assert.equal(PresetsModule.normalizeNpmPackageScope('  @ Acme / '), 'acme')
+
+  const npm = PresetsModule.createDefaultDistributionConfig().npm
+  assert.equal(
+    PresetsModule.resolveEffectiveNpmPackageName({
+      npm: { ...npm, scopeMode: 'custom', packageScope: '@ @acme', packageName: 'pkg' },
+      owner: 'other',
+      repoName: 'demo',
+      projectType: 'npm-library',
+    }),
+    '@acme/pkg'
+  )
+  assert.equal(
+    PresetsModule.resolveEffectiveNpmPackageName({
+      npm: { ...npm, scopeMode: 'owner', packageName: 'pkg' },
+      owner: '@ @acme',
+      repoName: 'demo',
+      projectType: 'npm-library',
+    }),
+    '@acme/pkg'
+  )
+  // Nested scoped packageName falls back to repo-derived bare slug
+  assert.equal(
+    PresetsModule.resolveEffectiveNpmPackageName({
+      npm: { ...npm, scopeMode: 'unscoped', packageName: '@old/@other/pkg' },
+      owner: 'acme',
+      repoName: 'my-app',
+      projectType: 'npm-library',
+    }),
+    'my-app'
+  )
+  assert.equal(
+    PresetsModule.resolveEffectiveNpmPackageName({
+      npm: { ...npm, scopeMode: 'owner', packageName: '@old/@other/pkg' },
+      owner: 'acme',
+      repoName: 'my-app',
+      projectType: 'npm-library',
+    }),
+    '@acme/my-app'
+  )
+  assert.equal(
+    PresetsModule.resolveEffectiveNpmPackageName({
+      npm: { ...npm, scopeMode: 'custom', packageScope: 'custom', packageName: '@old/@other/pkg' },
+      owner: 'acme',
+      repoName: 'my-app',
+      projectType: 'npm-library',
+    }),
+    '@custom/my-app'
+  )
+  // Ordinary @old/pkg still extracts bare slug 'pkg'
+  assert.equal(
+    PresetsModule.resolveEffectiveNpmPackageName({
+      npm: { ...npm, scopeMode: 'unscoped', packageName: '@old/pkg' },
+      owner: 'acme',
+      repoName: 'my-app',
+      projectType: 'npm-library',
+    }),
+    'pkg'
+  )
+  assert.equal(
+    PresetsModule.resolveEffectiveNpmPackageName({
+      npm: { ...npm, scopeMode: 'owner', packageName: '@old/pkg' },
+      owner: 'acme',
+      repoName: 'my-app',
+      projectType: 'npm-library',
+    }),
+    '@acme/pkg'
+  )
+})
+
+test('preset token encoder normalizes governance text fields identically to decode for registry round-trip', () => {
+  const base = PresetsModule.createDefaultEggyCreatePresetState()
+  const defGov = PresetsModule.createDefaultGovernanceSelection()
+  const state = {
+    ...base,
+    governance: {
+      ...defGov,
+      botAssignee: 'acme',
+      commitMessage: '  feat: custom init\t\n ',
+      commitDescription: '  desc\x00 body  ',
+      mainBranch: '  production  ',
+      devBranch: '  develop  ',
+      releaseBranch: '  release/v*  ',
+      hotfixBranch: '  hotfix/v*  ',
+      coolifySshUser: '  deploy  ',
+    },
+  }
+  const token = PresetsModule.encodeEggyCreatePresetToken(state)
+  const payload = PresetsModule.encodeEggyCreatePresetPayload(state)
+  const decoded = PresetsModule.decodeEggyCreatePresetToken(payload)
+  assert.equal(decoded.governance?.botAssignee, '@acme')
+  assert.equal(decoded.governance?.commitMessage, 'feat: custom init')
+  assert.equal(decoded.governance?.commitDescription, 'desc body')
+  assert.equal(decoded.governance?.mainBranch, 'production')
+  assert.equal(decoded.governance?.devBranch, 'develop')
+  assert.equal(decoded.governance?.coolifySshUser, 'deploy')
+  assert.equal(PresetsModule.encodeEggyCreatePresetToken(decoded), token)
+  assert.equal(PresetsModule.registerEggyPresetTokenPayload(token, payload), true)
+
+  // Raw botAssignee without @ encodes identically to normalized @acme
+  const normalizedState = {
+    ...base,
+    governance: { ...defGov, botAssignee: '@acme' },
+  }
+  const rawBotState = {
+    ...base,
+    governance: { ...defGov, botAssignee: 'acme' },
+  }
+  assert.equal(
+    PresetsModule.encodeEggyCreatePresetToken(rawBotState),
+    PresetsModule.encodeEggyCreatePresetToken(normalizedState)
+  )
+  assert.equal(
+    PresetsModule.registerEggyPresetTokenPayload(
+      PresetsModule.encodeEggyCreatePresetToken(rawBotState),
+      PresetsModule.encodeEggyCreatePresetPayload(rawBotState)
+    ),
+    true
+  )
+
+  // Invalid governance text fields normalize to defaults and round-trip identically
+  const invalidGovState = {
+    ...base,
+    governance: {
+      ...defGov,
+      botAssignee: 'invalid handle!',
+      commitMessage: '   \t\n  ',
+      coolifySshUser: 'INVALID USER!',
+      coolifySshPort: 99999,
+    },
+  }
+  assert.equal(
+    PresetsModule.encodeEggyCreatePresetToken(invalidGovState),
+    PresetsModule.encodeEggyCreatePresetToken(base)
+  )
+})
+
+test('generated AGENTS.md and copilot-instructions.md use non-committing checks in re-check step', () => {
+  const artifacts = generateAllConfigurationArtifacts(createDefaultUserConfiguration('general'))
+  const agents = artifacts.find((f) => f.path === 'AGENTS.md')?.content ?? ''
+  const copilot = artifacts.find((f) => f.path === '.github/copilot-instructions.md')?.content ?? ''
+  assert.ok(agents.length > 0 && copilot.length > 0)
+
+  // Re-check step must NOT prescribe `eggy commit --check`
+  assert.doesNotMatch(agents, /newly affected files\*\* \(`eggy commit --check`/)
+  assert.doesNotMatch(copilot, /scoped to uncommitted changes \(`eggy commit --check`\)/)
+  // Final commit step still prescribes `eggy commit --check`
+  assert.match(agents, /auto-commit locally once via `eggy commit --check/)
+  assert.match(copilot, /auto-commit locally once before ending your reply via `eggy commit --check`/)
+})
+
+test('CI workflow excludes Dependabot pool branch only when branch-pool mode is enabled', () => {
+  const customPoolCfg = {
+    ...createDefaultUserConfiguration('general'),
+    workflowMode: 'app' as const,
+    dependabotMode: 'branch-pool' as const,
+    dependabotPoolBranch: 'ci/dependabot',
+  }
+  const customPoolCi =
+    ScaffoldingModule.buildWorkflowFiles(customPoolCfg).find((f) => f.path === '.github/workflows/ci.yml')?.content ?? ''
+  assert.match(customPoolCi, /branches-ignore: \["main", "ci\/dependabot"\]/)
+  assert.doesNotMatch(customPoolCi, /"chore\/dependabot"/)
+
+  const draftPoolCfg = {
+    ...createDefaultUserConfiguration('general'),
+    workflowMode: 'app' as const,
+    dependabotMode: 'draft-pool' as const,
+    devBranch: 'chore/dependabot',
+  }
+  const draftPoolCi =
+    ScaffoldingModule.buildWorkflowFiles(draftPoolCfg).find((f) => f.path === '.github/workflows/ci.yml')?.content ?? ''
+  assert.match(draftPoolCi, /branches-ignore: \["main"\]/)
+  assert.doesNotMatch(draftPoolCi, /"chore\/dependabot"/)
+
+  const splitActionsCfg = {
+    ...createDefaultUserConfiguration('general'),
+    workflowMode: 'split-actions' as const,
+  }
+  const splitActionsCi =
+    ScaffoldingModule.buildWorkflowFiles(splitActionsCfg).find((f) => f.path === '.github/workflows/ci.yml')?.content ?? ''
+  assert.match(splitActionsCi, /branches-ignore: \["main"\]/)
 })

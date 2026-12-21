@@ -1459,7 +1459,7 @@ jobs:
               }
               throw new Error("PR preview comment creation failed (" + lastPostErr + ")");
             })().catch((err) => {
-              console.error("eggy: " + (err?.message || err) + "; the PR #" + pr + " preview comment was not updated. The new preview deployment " + url + " is NOT recorded in the comment; remove it manually (vercel remove " + url + " --yes) if this PR is closed before a successful re-run.");
+              console.error("eggy: " + (err?.message || err) + "; the PR #" + pr + " preview comment was not updated. The new preview deployment " + url + " is NOT recorded in the comment; reconcile and remove it manually (vercel remove " + url + " --yes) even after a subsequent successful re-run, because reruns and PR closure only remove the previously recorded URL.");
               process.exit(1);
             });
           '

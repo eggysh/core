@@ -1070,7 +1070,11 @@ async function main() {
     loadedStages.map((s) => [s.id, randomBytes(24).toString('hex')])
   )
   const provisioned = new Map()
+  const pendingSave = new Map()
   const retrySyncTokenByStage = new Map(
+    loadedStages.map((s) => [s.id, randomBytes(24).toString('hex')])
+  )
+  const retrySaveTokenByStage = new Map(
     loadedStages.map((s) => [s.id, randomBytes(24).toString('hex')])
   )
   const SYNCED_SECRET_KEYS = Object.keys(GITHUB_ENV_SECRET_NAMES)
@@ -1095,6 +1099,44 @@ async function main() {
       return false
     }
   }
+  // Persist converted credentials to the stage .env file; if saving fails (e.g. EISDIR),
+  // keep the credentials in memory so the operator can repair the target path and retry
+  // saving without creating a duplicate GitHub App.
+  const persistStageCredentials = (stageId, stageEntry, updates, htmlUrl) => {
+    const targetEnvPath = resolve(process.cwd(), stageEntry.envFile)
+    try {
+      upsertEnvKeys(targetEnvPath, updates)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      pendingSave.set(stageId, {
+        slug: updates.GITHUB_APP_SLUG,
+        appId: updates.GITHUB_APP_ID,
+        envFile: stageEntry.envFile,
+        htmlUrl,
+        updates,
+        saveError: message,
+      })
+      process.stderr.write(
+        \`[github-apps:provision] WARNING: \${stageId} GitHub App (\${updates.GITHUB_APP_SLUG}, ID \${updates.GITHUB_APP_ID}) already exists at \${htmlUrl}, but saving credentials to \${stageEntry.envFile} failed: \${message}. Credentials are preserved in memory — repair \${stageEntry.envFile} and use the wizard's "Retry save" button (do not create a duplicate App).\\n\`
+      )
+      return { ok: false, error: message }
+    }
+    pendingSave.delete(stageId)
+    provisioned.set(stageId, {
+      slug: updates.GITHUB_APP_SLUG,
+      appId: updates.GITHUB_APP_ID,
+      envFile: stageEntry.envFile,
+      htmlUrl,
+      secretSyncError: '',
+    })
+    process.stdout.write(
+      \`[github-apps:provision] Provisioned \${stageId} (\${updates.GITHUB_APP_SLUG}, ID \${updates.GITHUB_APP_ID}) -> \${stageEntry.envFile}\\n\`
+    )
+    if (opts.syncGhSecrets && stageEntry.githubEnv) {
+      attemptSecretSync(stageId, stageEntry, updates)
+    }
+    return { ok: true, error: '' }
+  }
 
   const server = createServer(async (req, res) => {
     const parsed = new URL(req.url || '/', 'http://127.0.0.1')
@@ -1115,6 +1157,7 @@ async function main() {
         return
       }
 
+      let data
       try {
         const apiRes = await fetch(
           \`https://api.github.com/app-manifests/\${encodeURIComponent(code)}/conversions\`,
@@ -1132,41 +1175,56 @@ async function main() {
         if (!apiRes.ok) {
           throw new Error(\`GitHub manifest conversion returned HTTP \${apiRes.status}\`)
         }
-        const data = await apiRes.json()
-        const pemBase64 = data.pem
-          ? Buffer.from(String(data.pem), 'utf8').toString('base64')
-          : ''
-        const updates = {
-          GITHUB_APP_ID: String(data.id ?? ''),
-          GITHUB_APP_SLUG: String(data.slug ?? ''),
-          GITHUB_APP_PRIVATE_KEY_BASE64: pemBase64,
-          GITHUB_WEBHOOK_SECRET: String(data.webhook_secret ?? ''),
-          GITHUB_CLIENT_ID: String(data.client_id ?? ''),
-          GITHUB_CLIENT_SECRET: String(data.client_secret ?? ''),
-        }
-        const targetEnvPath = resolve(process.cwd(), stageEntry.envFile)
-        upsertEnvKeys(targetEnvPath, updates)
-        provisioned.set(stageId, {
-          slug: updates.GITHUB_APP_SLUG,
-          appId: updates.GITHUB_APP_ID,
-          envFile: stageEntry.envFile,
-          htmlUrl: String(data.html_url || \`https://github.com/apps/\${updates.GITHUB_APP_SLUG}\`),
-          secretSyncError: '',
-        })
-        process.stdout.write(
-          \`[github-apps:provision] Provisioned \${stageId} (\${updates.GITHUB_APP_SLUG}, ID \${updates.GITHUB_APP_ID}) -> \${stageEntry.envFile}\\n\`
-        )
-        if (opts.syncGhSecrets && stageEntry.githubEnv) {
-          attemptSecretSync(stageId, stageEntry, updates)
-        }
-        res.writeHead(302, { Location: \`\${baseUrl}/?done=\${encodeURIComponent(stageId)}\`, 'Cache-Control': 'no-store' })
-        res.end()
-        return
+        data = await apiRes.json()
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
         res.end(\`Manifest conversion failed: \${err instanceof Error ? err.message : String(err)}\`)
         return
       }
+
+      const pemBase64 = data.pem
+        ? Buffer.from(String(data.pem), 'utf8').toString('base64')
+        : ''
+      const updates = {
+        GITHUB_APP_ID: String(data.id ?? ''),
+        GITHUB_APP_SLUG: String(data.slug ?? ''),
+        GITHUB_APP_PRIVATE_KEY_BASE64: pemBase64,
+        GITHUB_WEBHOOK_SECRET: String(data.webhook_secret ?? ''),
+        GITHUB_CLIENT_ID: String(data.client_id ?? ''),
+        GITHUB_CLIENT_SECRET: String(data.client_secret ?? ''),
+      }
+      const rawHtmlUrl = String(data.html_url ?? '').trim()
+      const htmlUrl = /^https:\\/\\/[^\\s"'<>]+$/.test(rawHtmlUrl)
+        ? rawHtmlUrl
+        : \`https://github.com/apps/\${encodeURIComponent(updates.GITHUB_APP_SLUG)}\`
+      const savedResult = persistStageCredentials(stageId, stageEntry, updates, htmlUrl)
+      res.writeHead(302, {
+        Location: \`\${baseUrl}/?\${savedResult.ok ? 'done' : 'save_failed'}=\${encodeURIComponent(stageId)}\`,
+        'Cache-Control': 'no-store',
+      })
+      res.end()
+      return
+    }
+
+    const retrySaveMatch = /^\\/retry-save\\/([a-z]+)$/.exec(parsed.pathname)
+    if (req.method === 'POST' && retrySaveMatch) {
+      const stageId = retrySaveMatch[1]
+      const token = parsed.searchParams.get('token') || ''
+      const expectedToken = retrySaveTokenByStage.get(stageId)
+      const stageEntry = loadedStages.find((s) => s.id === stageId)
+      const pending = pendingSave.get(stageId)
+      if (!stageEntry || !pending || !expectedToken || !safeTimingEqual(token, expectedToken)) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end('Invalid save retry request.')
+        return
+      }
+      const savedResult = persistStageCredentials(stageId, stageEntry, pending.updates, pending.htmlUrl)
+      res.writeHead(302, {
+        Location: \`\${baseUrl}/?\${savedResult.ok ? 'done' : 'save_failed'}=\${encodeURIComponent(stageId)}\`,
+        'Cache-Control': 'no-store',
+      })
+      res.end()
+      return
     }
 
     const retryMatch = /^\\/retry-secret-sync\\/([a-z]+)$/.exec(parsed.pathname)
@@ -1203,6 +1261,7 @@ async function main() {
       const cards = loadedStages
         .map((s) => {
           const done = provisioned.get(s.id)
+          const pending = pendingSave.get(s.id)
           const stageState = stateByStage.get(s.id)
           const manifestForBrowser = {
             ...s.manifest,
@@ -1211,10 +1270,15 @@ async function main() {
           const formActionWithState = \`\${actionUrl}?state=\${encodeURIComponent(stageState)}\`
           const manifestEscaped = escapeHtml(JSON.stringify(manifestForBrowser))
           const visLabel = s.manifest.public ? 'Public' : 'Private'
+          const statusBlock = done
+            ? \`<span style="color:#1a7f37;font-weight:600">Provisioned (\${escapeHtml(done.slug)} → \${escapeHtml(done.envFile)})</span>\${done.secretSyncError ? \`<div style="color:#cf222e;font-size:12px;margin-top:4px">GitHub secret sync failed: \${escapeHtml(done.secretSyncError)}</div><form action="/retry-secret-sync/\${encodeURIComponent(s.id)}?token=\${encodeURIComponent(retrySyncTokenByStage.get(s.id) || '')}" method="post" style="margin:4px 0 0"><button type="submit" style="padding:6px 12px;border-radius:8px;border:1px solid #cf222e;background:#fff;color:#cf222e;cursor:pointer;font-weight:600">Retry secret sync</button></form>\` : ''}\`
+            : pending
+              ? \`<span style="color:#9a6700;font-weight:600">GitHub App already exists (\${escapeHtml(pending.slug)}) — save pending</span><div style="color:#cf222e;font-size:12px;margin-top:4px">Saving credentials to \${escapeHtml(pending.envFile)} failed: \${escapeHtml(pending.saveError)}</div><div style="font-size:12px;margin-top:4px">Recovery URL: <a href="\${escapeHtml(pending.htmlUrl)}" target="_blank" rel="noopener noreferrer">\${escapeHtml(pending.htmlUrl)}</a></div><form action="/retry-save/\${encodeURIComponent(s.id)}?token=\${encodeURIComponent(retrySaveTokenByStage.get(s.id) || '')}" method="post" style="margin:4px 0 0"><button type="submit" style="padding:6px 12px;border-radius:8px;border:1px solid #9a6700;background:#fff;color:#9a6700;cursor:pointer;font-weight:600">Retry save</button></form>\`
+              : \`<form action="\${escapeHtml(formActionWithState)}" method="post" style="margin:0"><input type="hidden" name="manifest" value="\${manifestEscaped}"><button type="submit" style="padding:8px 14px;border-radius:8px;border:0;background:#111;color:#fff;cursor:pointer;font-weight:600">Create \${escapeHtml(s.id)} GitHub App</button></form>\`
           return \`<div style="border:1px solid #d0d7de;border-radius:12px;padding:16px;margin-bottom:12px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <div><strong>\${escapeHtml(s.label)} (\${escapeHtml(s.id)})</strong> · <code>\${escapeHtml(s.manifest.name)}</code> · <span>\${visLabel}</span></div>
-              <div>\${done ? \`<span style="color:#1a7f37;font-weight:600">Provisioned (\${escapeHtml(done.slug)} → \${escapeHtml(done.envFile)})</span>\${done.secretSyncError ? \`<div style="color:#cf222e;font-size:12px;margin-top:4px">GitHub secret sync failed: \${escapeHtml(done.secretSyncError)}</div><form action="/retry-secret-sync/\${encodeURIComponent(s.id)}?token=\${encodeURIComponent(retrySyncTokenByStage.get(s.id) || '')}" method="post" style="margin:4px 0 0"><button type="submit" style="padding:6px 12px;border-radius:8px;border:1px solid #cf222e;background:#fff;color:#cf222e;cursor:pointer;font-weight:600">Retry secret sync</button></form>\` : ''}\` : \`<form action="\${escapeHtml(formActionWithState)}" method="post" style="margin:0"><input type="hidden" name="manifest" value="\${manifestEscaped}"><button type="submit" style="padding:8px 14px;border-radius:8px;border:0;background:#111;color:#fff;cursor:pointer;font-weight:600">Create \${escapeHtml(s.id)} GitHub App</button></form>\`}</div>
+              <div>\${statusBlock}</div>
             </div>
             <div style="font-size:12px;color:#57606a;margin-top:6px">App URL: <code>\${escapeHtml(s.manifest.url)}</code> · Env File: <code>\${escapeHtml(s.envFile)}</code></div>
           </div>\`
