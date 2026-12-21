@@ -1652,3 +1652,88 @@ test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app
     assert.equal(/\n  package:\n/.test(releaseYml), false, `${wfMode} must omit package job when publishPackage is false`)
   }
 })
+
+test('@eggysh/core cloud-signed direct tag refs, clean OIDC npmjs workflow, & Git-driven SemVer resolution', async () => {
+  // 1. Direct GitHub Cloud `web-flow`-verified tag refs (zero unsigned POST /git/tags calls)
+  const commitSha = 'a'.repeat(40)
+  const seenCalls: Array<{ method: string; url: string; body?: unknown }> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const method = (init?.method || 'GET').toUpperCase()
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    seenCalls.push({ method, url, body })
+    if (method === 'POST' && url.endsWith('/git/tags')) {
+      assert.fail('POST /git/tags must never be called because GitHub leaves bot annotated tags unsigned')
+    }
+    if (method === 'GET' && url.endsWith(`/commits/${commitSha}`)) {
+      return new Response(
+        JSON.stringify({ commit: { verification: { verified: true, reason: 'valid' } } }),
+        { status: 200 }
+      )
+    }
+    if (method === 'GET' && url.includes('/git/ref/tags/')) {
+      return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 })
+    }
+    if (method === 'POST' && url.endsWith('/git/refs')) {
+      return new Response(
+        JSON.stringify({ ref: (body as { ref?: string })?.ref, object: { sha: commitSha, type: 'commit' } }),
+        { status: 201 }
+      )
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  }) as typeof fetch
+  try {
+    const gh = createGitopsGitHubClient({
+      token: 'ghs_test_token_1234567890abcdef',
+      repository: 'eggysh/demo',
+      apiUrl: 'https://api.github.com'
+    })
+    const relTag = await gh.createSignedReleaseTag('v0.1.1', commitSha)
+    assert.equal(relTag.tagSha, commitSha)
+    assert.equal(relTag.verified, true)
+    const floatRes = await gh.syncFloatingTag('v0', commitSha, 'v0.1.1')
+    assert.equal(floatRes, 'created')
+  } finally {
+    globalThis.fetch = origFetch
+  }
+  const postedRefs = seenCalls.filter((c) => c.method === 'POST' && c.url.endsWith('/git/refs'))
+  assert.deepEqual(
+    postedRefs.map((c) => c.body),
+    [
+      { ref: 'refs/tags/v0.1.1', sha: commitSha },
+      { ref: 'refs/tags/v0', sha: commitSha }
+    ]
+  )
+
+  // 2. Clean OIDC Trusted Publishing in `publish-npmjs` (no registry-url on setup-node)
+  const npmLibArtifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('npm-library'),
+    owner: 'eggysh',
+    repoName: 'demo-lib',
+    workflowMode: 'unified-action',
+    publishPackage: true,
+    npmRegistry: 'npmjs',
+  })
+  const npmReleaseYml =
+    npmLibArtifacts.find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
+  assert.ok(npmReleaseYml.includes('publish-npmjs:'))
+  assert.ok(!npmReleaseYml.includes('registry-url: "https://registry.npmjs.org"'))
+  assert.ok(npmReleaseYml.includes(PUBLISHED_ACTION_REFS.eggyshGitops))
+
+  // 3. Zero-env Git/Vercel SemVer resolution ignores baseline '0.0.1' placeholder
+  assert.equal(
+    BlueprintsModule.resolveSemverFromGitEnvironment({
+      APP_VERSION: 'v0.0.1',
+      VERCEL_GIT_COMMIT_MESSAGE: 'release: v1.2.0 (#42)\n\nNotes'
+    }),
+    '1.2.0'
+  )
+  assert.equal(
+    BlueprintsModule.resolveSemverFromGitEnvironment({
+      APP_VERSION: '0.0.1',
+      VERCEL_GIT_COMMIT_REF: 'release/v0.3.0'
+    }),
+    '0.3.0'
+  )
+})
