@@ -1092,16 +1092,22 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
     repoName: 'app-mode-action',
     workflowMode: 'app',
   })
-  assert.ok(
-    (appActionArtifacts.find((f) => f.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? '').includes(
-      '.github/workflows/github-marketplace-release.yml'
-    )
-  )
-  assert.ok(
-    (appActionArtifacts.find((f) => f.path === 'eggy/FEATURES_SETUP.md')?.content ?? '').includes(
-      '.github/workflows/github-marketplace-release.yml'
-    )
-  )
+  const appActionPaths = new Set(appActionArtifacts.map((f) => f.path))
+  const appActionThirdParty =
+    appActionArtifacts.find((f) => f.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? ''
+  const appActionFeatures =
+    appActionArtifacts.find((f) => f.path === 'eggy/FEATURES_SETUP.md')?.content ?? ''
+  assert.equal(appActionThirdParty.includes('.github/workflows/github-marketplace-release.yml'), false)
+  assert.equal(appActionFeatures.includes('.github/workflows/github-marketplace-release.yml'), false)
+  for (const docText of [appActionThirdParty, appActionFeatures]) {
+    for (const match of docText.matchAll(/\.github\/workflows\/([a-z0-9-]+\.yml)/g)) {
+      assert.equal(
+        appActionPaths.has(`.github/workflows/${match[1]}`),
+        true,
+        `expected referenced workflow .github/workflows/${match[1]} to exist in appActionArtifacts`
+      )
+    }
+  }
 
   // 6. Generated SEO policy does not misclassify 2-label production apex domains like studio-dev.com as stage hosts
   //    and keeps preview/hyphenated-stage hosts noindex regardless of canonical equality
@@ -1474,4 +1480,85 @@ test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app
     }),
     /GitHub Team\/Enterprise/
   )
+
+  // 4. Transient non-422 failure during actor probing must NOT cache a partial bypass actor set
+  const seenProbeActors: number[][] = []
+  let failActorAOnce = true
+  const flakyGh = {
+    repository: 'eggysh/flaky-probe',
+    async rest<T = unknown>(
+      path: string,
+      opts?: { method?: string; body?: unknown }
+    ): Promise<{ ok: boolean; status: number; data: T }> {
+      if (path === '/repos/eggysh/flaky-probe') {
+        return { ok: true, status: 200, data: { default_branch: 'main', private: false } as T }
+      }
+      if (path === '/repos/eggysh/flaky-probe/git/ref/heads/dev') {
+        return { ok: true, status: 200, data: { object: { sha: 'abc1234' } } as T }
+      }
+      if (path.startsWith('/repos/eggysh/flaky-probe/rulesets?')) {
+        return {
+          ok: true,
+          status: 200,
+          data: [
+            { id: 1, name: 'Eggy main Protection' },
+            { id: 2, name: 'Eggy dev Protection' },
+            { id: 3, name: 'Eggy release Protection' },
+            { id: 4, name: 'Eggy SemVer Tag Protection' },
+            { id: 5, name: 'Eggy Floating Tag Protection' },
+          ] as T
+        }
+      }
+      if (opts?.method === 'PUT' && path.startsWith('/repos/eggysh/flaky-probe/rulesets/')) {
+        const body = opts.body as { bypass_actors?: Array<{ actor_id: number }> }
+        const ids = (Array.isArray(body?.bypass_actors) ? body.bypass_actors : []).map((a) => a.actor_id)
+        seenProbeActors.push(ids)
+        if (ids.includes(9999999)) {
+          return { ok: false, status: 422, data: { message: 'Not installed' } as T }
+        }
+        if (ids.length === 1 && ids[0] === 6149935 && failActorAOnce) {
+          failActorAOnce = false
+          return { ok: false, status: 503, data: { message: 'Temporary outage' } as T }
+        }
+        return { ok: true, status: 200, data: {} as T }
+      }
+      return { ok: true, status: 200, data: {} as T }
+    }
+  }
+  const flakyRes = await applyRepositoryGovernance(flakyGh, {
+    mode: 'personal',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    eggyAppIds: [6149935, 9999999, 6300614]
+  })
+  // Subsequent ruleset (`Eggy release Protection`, id 3) must still include 6149935 & 6300614!
+  assert.equal(
+    seenProbeActors.some((ids) => ids.length === 2 && ids.includes(6149935) && ids.includes(6300614)),
+    true
+  )
+  assert.ok(flakyRes.warnings.some((w) => /HTTP 503/.test(w)))
+
+  // 5. Dotted production host preview keeps single-level normalized stage defaults (`docs-api-stg.eggy.sh`)
+  const dottedPreview = PresetsModule.resolveCustomDomainSubdomainsPreview({
+    rootDomain: 'docs.api.eggy.sh',
+  })
+  assert.equal(dottedPreview?.prodHost, 'docs.api.eggy.sh')
+  assert.equal(dottedPreview?.stgHost, 'docs-api-stg.eggy.sh')
+  assert.equal(dottedPreview?.hotfixHost, 'docs-api-hot.eggy.sh')
+  assert.equal(dottedPreview?.devHost, 'docs-api-dev.eggy.sh')
+
+  // 6. Explicit `publishPackage: false` omits the GitHub Packages `package:` job in standalone `release.yml`
+  for (const wfMode of ['split-actions', 'unified-action'] as const) {
+    const disabledPkgArtifacts = generateAllConfigurationArtifacts({
+      ...createDefaultUserConfiguration('general'),
+      owner: 'eggysh',
+      repoName: 'no-pkg-repo',
+      workflowMode: wfMode,
+      publishPackage: false,
+      publishGithubPackages: true,
+    })
+    const releaseYml =
+      disabledPkgArtifacts.find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
+    assert.equal(/\n  package:\n/.test(releaseYml), false, `${wfMode} must omit package job when publishPackage is false`)
+  }
 })
