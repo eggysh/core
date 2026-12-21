@@ -1953,6 +1953,25 @@ function matchesAnyPrefix(branchName: string, prefixes: readonly string[]): bool
   return prefixes.some((prefix) => value.startsWith(prefix) && value.length > prefix.length)
 }
 
+export function doesWorkBranchMatchParsedTitle(
+  headRef: string,
+  parsedTitle: Extract<ParsedIssueOrPrTitle, { kind: 'work' }>,
+  linkedIssueNumber?: number | null
+): boolean {
+  const cleanHead = String(headRef ?? '').trim()
+  if (!cleanHead) return false
+  if (cleanHead === parsedTitle.branchName) return true
+  if (
+    typeof linkedIssueNumber === 'number' &&
+    Number.isSafeInteger(linkedIssueNumber) &&
+    linkedIssueNumber >= 1 &&
+    cleanHead === `${parsedTitle.branchName}-${linkedIssueNumber}`
+  ) {
+    return true
+  }
+  return false
+}
+
 export function resolveTargetBranchRule(
   matrix: BranchMatrix,
   baseRef: string
@@ -2261,6 +2280,16 @@ export function validatePullRequest(options: {
         errors.push(
           `Branch '${headRef}' must match commit type '${parsedTitle.type}${parsedTitle.breaking ? '!' : ''}:' (expected prefix '${expectedHotfixPrefix}').`
         )
+      } else if (!sourceMatched && prefixMatched) {
+        const linkedIssueNum =
+          linkedIssues.length === 1 && !linkedIssues[0]!.isPullRequest
+            ? linkedIssues[0]!.number
+            : null
+        if (!doesWorkBranchMatchParsedTitle(headRef, parsedTitle, linkedIssueNum)) {
+          errors.push(
+            `Branch '${headRef}' must match Issue/Pull Request title "${title}" 1:1 (expected branch '${parsedTitle.branchName}').`
+          )
+        }
       }
     }
   } else if (targetRule.kind === 'integration') {
@@ -2275,6 +2304,8 @@ export function validatePullRequest(options: {
       if (typedPrefixes.length > 0) {
         const expectedPrefix = `${parsedTitle.type}/`
         const breakingPrefix = `${parsedTitle.type}-breaking/`
+        const isSystemSyncBranch =
+          headRef.startsWith('chore/sync-') && parsedTitle.type === 'chore'
         if (!targetRule.allowedPrefixes.includes(expectedPrefix)) {
           errors.push(
             `Pull Requests targeting '${baseRef}' must use ${typedPrefixes.map((p) => `'${p.slice(0, -1)}: ...'`).join(', ')} (got "${title}").`
@@ -2288,6 +2319,16 @@ export function validatePullRequest(options: {
           errors.push(
             `Branch '${headRef}' must match commit type '${parsedTitle.type}${parsedTitle.breaking ? '!' : ''}:' (expected prefix '${parsedTitle.breaking ? breakingPrefix : expectedPrefix}').`
           )
+        } else if (!isSystemSyncBranch) {
+          const linkedIssueNum =
+            linkedIssues.length === 1 && !linkedIssues[0]!.isPullRequest
+              ? linkedIssues[0]!.number
+              : null
+          if (!doesWorkBranchMatchParsedTitle(headRef, parsedTitle, linkedIssueNum)) {
+            errors.push(
+              `Branch '${headRef}' must match Issue/Pull Request title "${title}" 1:1 (expected branch '${parsedTitle.branchName}').`
+            )
+          }
         }
       }
     }
