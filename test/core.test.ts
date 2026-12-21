@@ -35,6 +35,8 @@ import {
   buildRulesetPayloads,
   applyRepositoryGovernance,
   KNOWN_EGGY_GITHUB_APPS,
+  EGGY_STAGE_ENVIRONMENTS,
+  resolveEggyAppSlugForUrl,
   resolveKnownEggyAppId,
   resolveEnvironmentEggyAppId,
   resolveEnvironmentBypassAppIds,
@@ -1119,4 +1121,82 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
       publishPackage: false,
     }).find((f) => f.path === '.github/workflows/package.yml')?.content ?? ''
   assert.ok(!disabledLibPkgYml.includes('publish-npmjs:'))
+})
+
+test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & resolveEggyAppSlugForUrl maps all 5 stages', () => {
+  const exactMatch = validatePullRequest({
+    prTitle: 'perf: fast github dashboard load',
+    prBody: 'issues:\n- perf: fast github dashboard load (#26)',
+    baseRef: 'dev',
+    headRef: 'perf/fast-github-dashboard-load',
+    linkedIssues: [
+      { number: 26, title: 'perf: fast github dashboard load', state: 'open', isPullRequest: false },
+    ],
+  })
+  assert.equal(exactMatch.ok, true, exactMatch.errors.join('; '))
+
+  const collisionSuffixMatch = validatePullRequest({
+    prTitle: 'feat: init feat',
+    prBody: 'issues:\n- feat: init feat (#12)',
+    baseRef: 'dev',
+    headRef: 'feat/init-feat-12',
+    linkedIssues: [{ number: 12, title: 'feat: init feat', state: 'open', isPullRequest: false }],
+  })
+  assert.equal(collisionSuffixMatch.ok, true, collisionSuffixMatch.errors.join('; '))
+
+  const systemSyncMatch = validatePullRequest({
+    prTitle: 'chore: sync main (v0.1.0) into dev',
+    prBody: 'issues:\n- chore: sync main (v0.1.0) into dev (#99)',
+    baseRef: 'dev',
+    headRef: 'chore/sync-main-v0-1-0',
+    linkedIssues: [
+      { number: 99, title: 'chore: sync main (v0.1.0) into dev', state: 'open', isPullRequest: false },
+    ],
+  })
+  assert.equal(systemSyncMatch.ok, true, systemSyncMatch.errors.join('; '))
+
+  const mismatchedDevPr = validatePullRequest({
+    prTitle: 'perf: eliminate blocking GitHub fetch waterfall on dashboard load',
+    prBody: 'issues:\n- perf: eliminate blocking GitHub fetch waterfall on dashboard load (#26)',
+    baseRef: 'dev',
+    headRef: 'perf/fast-github-dashboard-load',
+    linkedIssues: [
+      {
+        number: 26,
+        title: 'perf: eliminate blocking GitHub fetch waterfall on dashboard load',
+        state: 'open',
+        isPullRequest: false,
+      },
+    ],
+  })
+  assert.equal(mismatchedDevPr.ok, false)
+  assert.match(mismatchedDevPr.errors.join('\n'), /must match Issue\/Pull Request title .* 1:1/)
+
+  const mismatchedReleasePr = validatePullRequest({
+    prTitle: 'fix: patch checkout timeout',
+    prBody: 'issues:\n- fix: patch checkout timeout (#40)',
+    baseRef: 'release/v0.1.0',
+    headRef: 'fix/other-slug',
+    linkedIssues: [
+      { number: 40, title: 'fix: patch checkout timeout', state: 'open', isPullRequest: false },
+    ],
+  })
+  assert.equal(mismatchedReleasePr.ok, false)
+  assert.match(mismatchedReleasePr.errors.join('\n'), /expected branch 'fix\/patch-checkout-timeout'/)
+
+  assert.equal(EGGY_STAGE_ENVIRONMENTS.local.appSlug, 'eggysh-local')
+  assert.equal(EGGY_STAGE_ENVIRONMENTS.dev.apiUrl, 'https://api-dev.eggy.sh')
+  assert.equal(EGGY_STAGE_ENVIRONMENTS.stg.apiUrl, 'https://api-stg.eggy.sh')
+  assert.equal(EGGY_STAGE_ENVIRONMENTS.hot.apiUrl, 'https://api-hot.eggy.sh')
+  assert.equal(EGGY_STAGE_ENVIRONMENTS.prod.apiUrl, 'https://api.eggy.sh')
+  assert.equal(resolveEggyAppSlugForUrl('http://localhost:3000'), 'eggysh-local')
+  assert.equal(resolveEggyAppSlugForUrl('http://localhost:3001'), 'eggysh-local')
+  assert.equal(resolveEggyAppSlugForUrl('https://api-dev.eggy.sh'), 'eggysh-dev')
+  assert.equal(resolveEggyAppSlugForUrl('https://dev.eggy.sh'), 'eggysh-dev')
+  assert.equal(resolveEggyAppSlugForUrl('https://api-stg.eggy.sh'), 'eggysh-stg')
+  assert.equal(resolveEggyAppSlugForUrl('https://stg.eggy.sh'), 'eggysh-stg')
+  assert.equal(resolveEggyAppSlugForUrl('https://api-hot.eggy.sh'), 'eggysh-hot')
+  assert.equal(resolveEggyAppSlugForUrl('https://hot.eggy.sh'), 'eggysh-hot')
+  assert.equal(resolveEggyAppSlugForUrl('https://api.eggy.sh'), 'eggysh')
+  assert.equal(resolveEggyAppSlugForUrl('https://eggy.sh'), 'eggysh')
 })
