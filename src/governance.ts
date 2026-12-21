@@ -143,6 +143,20 @@ export function formatUnsupportedPrivateRepoRulesetsMessage(params: {
   return `Repository '${params.repository}' cannot enforce GitHub Branch & Tag Rulesets on '${params.mainBranch}' and '${params.devBranch}' because GitHub Free blocks Rulesets on private personal repositories. Upgrade '${owner}' to GitHub Pro, or make '${params.repository}' public.`
 }
 
+export class UnsupportedPrivateRepoRulesetsError extends Error {
+  readonly code = 'UNSUPPORTED_PRIVATE_REPO_RULESETS'
+
+  constructor(params: {
+    repository: string
+    mode: GovernanceAccountMode
+    mainBranch: string
+    devBranch: string
+  }) {
+    super(formatUnsupportedPrivateRepoRulesetsMessage(params))
+    this.name = 'UnsupportedPrivateRepoRulesetsError'
+  }
+}
+
 export type { AllowedMergeMethod, GovernanceAccountMode }
 
 export interface BranchRulesetOptions {
@@ -608,14 +622,12 @@ export async function applyRepositoryGovernance(
       method: 'PATCH',
       body: { delete_branch_on_merge: false }
     })
-    throw new Error(
-      formatUnsupportedPrivateRepoRulesetsMessage({
-        repository: gh.repository,
-        mode: options.mode,
-        mainBranch: options.mainBranch,
-        devBranch: options.devBranch
-      })
-    )
+    throw new UnsupportedPrivateRepoRulesetsError({
+      repository: gh.repository,
+      mode: options.mode,
+      mainBranch: options.mainBranch,
+      devBranch: options.devBranch
+    })
   }
   const existingByName = new Map<string, number | null>()
   if (Array.isArray(existingRes.data)) {
@@ -752,14 +764,12 @@ export async function applyRepositoryGovernance(
             method: 'PATCH',
             body: { delete_branch_on_merge: false }
           })
-          throw new Error(
-            formatUnsupportedPrivateRepoRulesetsMessage({
-              repository: gh.repository,
-              mode: options.mode,
-              mainBranch: options.mainBranch,
-              devBranch: options.devBranch
-            })
-          )
+          throw new UnsupportedPrivateRepoRulesetsError({
+            repository: gh.repository,
+            mode: options.mode,
+            mainBranch: options.mainBranch,
+            devBranch: options.devBranch
+          })
         }
         if (!updateRes.ok) {
           warnings.push(
@@ -783,14 +793,12 @@ export async function applyRepositoryGovernance(
         method: 'PATCH',
         body: { delete_branch_on_merge: false }
       })
-      throw new Error(
-        formatUnsupportedPrivateRepoRulesetsMessage({
-          repository: gh.repository,
-          mode: options.mode,
-          mainBranch: options.mainBranch,
-          devBranch: options.devBranch
-        })
-      )
+      throw new UnsupportedPrivateRepoRulesetsError({
+        repository: gh.repository,
+        mode: options.mode,
+        mainBranch: options.mainBranch,
+        devBranch: options.devBranch
+      })
     }
 
     if (createRes.ok) {
