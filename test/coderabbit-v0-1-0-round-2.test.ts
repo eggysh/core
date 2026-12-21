@@ -56,6 +56,34 @@ test('npm repo slug normalization matches the legacy chain and stays linear on p
     projectType: 'npm-library',
   })
   assert.ok(explicit.endsWith('explicit-pkg'))
+
+  // Scoped repoName with empty packageName must normalize to bare slug, never `@acme/@other/pkg` or foreign `@other/pkg`.
+  const scopedOwner = PresetsModule.resolveEffectiveNpmPackageName({
+    npm: { ...PresetsModule.createDefaultDistributionConfig().npm, packageName: '', scopeMode: 'owner' },
+    owner: 'acme',
+    repoName: '@other/pkg',
+    projectType: 'npm-library',
+  })
+  assert.equal(scopedOwner, '@acme/other-pkg')
+  assert.equal(PresetsModule.isValidNpmPackageName(scopedOwner), true)
+
+  const scopedAuto = PresetsModule.resolveEffectiveNpmPackageName({
+    npm: { ...PresetsModule.createDefaultDistributionConfig().npm, packageName: '', scopeMode: 'auto' },
+    owner: 'acme',
+    repoName: '@other/pkg',
+    projectType: 'npm-library',
+  })
+  assert.equal(scopedAuto, '@acme/other-pkg')
+  assert.equal(PresetsModule.isValidNpmPackageName(scopedAuto), true)
+
+  const scopedUnscoped = PresetsModule.resolveEffectiveNpmPackageName({
+    npm: { ...PresetsModule.createDefaultDistributionConfig().npm, packageName: '', scopeMode: 'unscoped' },
+    owner: 'acme',
+    repoName: '@other/pkg',
+    projectType: 'npm-library',
+  })
+  assert.equal(scopedUnscoped, 'other-pkg')
+  assert.equal(PresetsModule.isValidNpmPackageName(scopedUnscoped), true)
 })
 
 function extractNodeScripts(yaml: string): string[] {
@@ -147,6 +175,29 @@ test('Vercel preview comment creation re-runs the marker lookup instead of blind
   )
   assert.equal(ok.exitCode, null)
   assert.equal(ok.calls.filter((c) => c.init.method === 'POST').length, 1)
+
+  // Paginated lookup (>100 comments): lost POST on page 2 is found and PATCHed instead of duplicating POST.
+  let page2Created = false
+  const fillerPage1 = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, body: `comment ${i + 1}` }))
+  const paginated = await runScript(update, env, async (url, init) => {
+    if (init.method === 'POST') {
+      page2Created = true
+      throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })
+    }
+    if (init.method === 'PATCH') return { ok: true, status: 200, json: async () => ({}) }
+    if (url.endsWith('&page=1')) return { ok: true, status: 200, json: async () => fillerPage1 }
+    if (url.endsWith('&page=2')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => (page2Created ? [{ id: 101, body: '<!-- eggy-vercel-preview:pr-7 -->' }] : []),
+      }
+    }
+    return { ok: true, status: 200, json: async () => [] }
+  })
+  assert.equal(paginated.exitCode, null)
+  assert.equal(paginated.calls.filter((c) => c.init.method === 'POST').length, 1)
+  assert.ok(paginated.calls.some((c) => c.init.method === 'PATCH' && c.url.endsWith('/issues/comments/101')))
 })
 
 function loadSecretSyncHelpers(script: string, execCalls: Array<{ args: string[]; input: string }>) {
