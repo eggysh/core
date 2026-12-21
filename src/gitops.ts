@@ -579,10 +579,42 @@ export function resolveDependabotTargetBranch(config: ResolvedGitopsConfig): str
     : config.devBranch
 }
 
+const MAJOR_BUMP_RANGE_RE =
+  /\bfrom[ \t]{1,8}v?([0-9]{1,8})(?:\.[0-9]{1,8}(?:\.[0-9]{1,8})?)?(?:-[0-9A-Za-z.-]{1,40})?[ \t]{1,8}to[ \t]{1,8}v?([0-9]{1,8})(?:\.[0-9]{1,8}(?:\.[0-9]{1,8})?)?(?:-[0-9A-Za-z.-]{1,40})?\b/i
+const MAJOR_BUMP_ARROW_RE =
+  /\bv?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?[ \t]{0,4}(?:->|→)[ \t]{0,4}v?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?/i
+const STRICT_SEMVER_VERSION_RE =
+  /^v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?(?:-[0-9A-Za-z.-]{1,40})?$/i
+const CANDIDATE_BUMP_RANGE_RE =
+  /\bfrom[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})/gi
+const DEPENDABOT_UPDATE_LINE_RE = /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}\S/i
+const DEPENDABOT_GROUP_UPDATE_LINE_RE = /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}the[ \t]{1,4}\S/i
+
+function trimVersionTokenEdgePunctuation(raw: string): string {
+  let start = 0
+  let end = raw.length
+  while (start < end && (raw[start] === '`' || raw[start] === '"' || raw[start] === "'")) {
+    start += 1
+  }
+  while (
+    end > start &&
+    (raw[end - 1] === '`' ||
+      raw[end - 1] === '"' ||
+      raw[end - 1] === "'" ||
+      raw[end - 1] === '.' ||
+      raw[end - 1] === ':' ||
+      raw[end - 1] === '!' ||
+      raw[end - 1] === '?')
+  ) {
+    end -= 1
+  }
+  return raw.slice(start, end)
+}
+
 /**
  * Fail-closed classifier for Dependabot PRs: returns `true` ONLY when every version bump
  * described in the PR title/body is strictly minor/patch (major >= 1 and same major, or 0.x with same minor).
- * Major, 0.x minor, or unverified bumps without explicit version ranges return `false`.
+ * Major, major-only (`from v4 to v5`), 0.x minor, or unverified bumps without explicit SemVer ranges return `false`.
  */
 export function isDependabotPrSafeMinorOrPatch(input: {
   title?: string
@@ -594,22 +626,47 @@ export function isDependabotPrSafeMinorOrPatch(input: {
   if (!title) return false
 
   const combined = `${title}\n${body}`
-  if (/\bbreaking\b/i.test(title) || /\bmajor\s+(?:update|bump|version)\b/i.test(combined)) {
+  if (
+    /\bbreaking\b/i.test(title) ||
+    /\bmajor[ \t]{1,8}(?:update|bump|version)\b/i.test(combined) ||
+    hasMajorVersionBumpMessage(combined)
+  ) {
     return false
   }
 
-  const rangeRe =
-    /\bfrom[ \t]+v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?(?:-[0-9A-Za-z.-]{1,40})?[ \t]+to[ \t]+v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?(?:-[0-9A-Za-z.-]{1,40})?\b/gi
-  const matches = [...combined.matchAll(rangeRe)]
-  if (matches.length === 0) {
+  if (body) {
+    for (const rawLine of body.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (
+        DEPENDABOT_UPDATE_LINE_RE.test(line) &&
+        !DEPENDABOT_GROUP_UPDATE_LINE_RE.test(line)
+      ) {
+        CANDIDATE_BUMP_RANGE_RE.lastIndex = 0
+        if (!CANDIDATE_BUMP_RANGE_RE.test(line)) {
+          return false
+        }
+      }
+    }
+  }
+
+  CANDIDATE_BUMP_RANGE_RE.lastIndex = 0
+  const candidates = [...combined.matchAll(CANDIDATE_BUMP_RANGE_RE)]
+  if (candidates.length === 0) {
     return false
   }
 
-  for (const m of matches) {
-    const oldMajor = Number(m[1])
-    const oldMinor = Number(m[2])
-    const newMajor = Number(m[4])
-    const newMinor = Number(m[5])
+  for (const m of candidates) {
+    const rawFrom = trimVersionTokenEdgePunctuation(m[1] ?? '')
+    const rawTo = trimVersionTokenEdgePunctuation(m[2] ?? '')
+    const parsedFrom = STRICT_SEMVER_VERSION_RE.exec(rawFrom)
+    const parsedTo = STRICT_SEMVER_VERSION_RE.exec(rawTo)
+    if (!parsedFrom || !parsedTo) {
+      return false
+    }
+    const oldMajor = Number(parsedFrom[1])
+    const oldMinor = Number(parsedFrom[2])
+    const newMajor = Number(parsedTo[1])
+    const newMinor = Number(parsedTo[2])
     if (
       !Number.isSafeInteger(oldMajor) ||
       !Number.isSafeInteger(newMajor) ||
@@ -978,10 +1035,6 @@ export function isSafeDependabotAutoMergeFilePath(filename: string): boolean {
 
 const SECURITY_ALERT_RE =
   /\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|security\s+update|vulnerability)\b/i
-const MAJOR_BUMP_RANGE_RE =
-  /\bfrom[ \t]+v?([0-9]{1,8})\.[0-9]{1,8}(?:\.[0-9]{1,8})?(?:-[^\s]{1,40})?[ \t]+to[ \t]+v?([0-9]{1,8})\.[0-9]{1,8}(?:\.[0-9]{1,8})?/i
-const MAJOR_BUMP_ARROW_RE =
-  /\bv?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?[ \t]*(?:->|→)[ \t]*v?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?/i
 const LIFECYCLE_SCRIPT_RE =
   /^\+\s*"(?:preinstall|install|postinstall|prepare|prepublishOnly)"\s*:/
 
@@ -1940,6 +1993,7 @@ export function validatePullRequest(options: {
   devBranch?: string
   releaseBranch?: string | null
   hotfixBranch?: string | null
+  dependabotPoolBranch?: string | null
   allowedTypes?: readonly string[]
   branchMatrix?: BranchMatrix | null
   isSameRepo?: boolean
@@ -1963,6 +2017,7 @@ export function validatePullRequest(options: {
     devBranch = 'dev',
     releaseBranch = 'release/v*',
     hotfixBranch = 'hotfix',
+    dependabotPoolBranch = null,
     allowedTypes = DEFAULT_COMMIT_TYPES,
     branchMatrix = null,
     isSameRepo = true,
@@ -1982,6 +2037,7 @@ export function validatePullRequest(options: {
       devBranch,
       releaseBranch,
       hotfixBranch,
+      dependabotPoolBranch,
       allowedTypes
     })
   const releaseStem =
@@ -2048,6 +2104,19 @@ export function validatePullRequest(options: {
     }
   }
 
+  const isPoolPromotionTarget =
+    Boolean(matrix.dependabotPoolBranch) &&
+    headRef === matrix.dependabotPoolBranch &&
+    matrix.devCandidates.includes(baseRef)
+  if (isPoolPromotionTarget && !isSameRepo) {
+    errors.push(
+      `Pull Requests from '${headRef}' into '${baseRef}' must originate from the same repository, not a fork.`
+    )
+    return { ok: false, errors, parsedTitle: null }
+  }
+  const isValidDependabotPoolPromotion =
+    isPoolPromotionTarget && isSameRepo && title === DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE
+
   if (String(authorType).trim() === 'Bot' && !matchedBot) {
     errors.push(`Bot '${authorLogin}' from branch '${headRef}' is not permitted to target '${baseRef}'.`)
     return { ok: false, errors, parsedTitle: null }
@@ -2087,7 +2156,8 @@ export function validatePullRequest(options: {
   }
 
   const sourceMatched =
-    targetRule.allowedSources.includes(headRef) && (!targetRule.sameRepoForSources || isSameRepo)
+    (targetRule.allowedSources.includes(headRef) || isValidDependabotPoolPromotion) &&
+    (!targetRule.sameRepoForSources || isSameRepo)
   const prefixMatched =
     matchesAnyPrefix(headRef, targetRule.allowedPrefixes) &&
     (!targetRule.sameRepoForSources || targetRule.kind !== 'release' || isSameRepo)

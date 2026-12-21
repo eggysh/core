@@ -25,6 +25,7 @@ import {
 import {
   isLegacyStandaloneTokenBroker,
   PUBLISHED_ACTION_REFS,
+  resolveEffectiveScaffoldingDependabotConfig,
   validateGitHubOwnerHandle,
   validateRequiredCheckName,
   type EggyUserConfiguration,
@@ -138,11 +139,22 @@ export function buildWorkflowFiles(cfg: EggyUserConfiguration): GeneratedConfigF
       ? `\n      - name: Upload coverage to Codecov (${validTester.plan} plan)\n        if: always()\n        uses: ${PUBLISHED_ACTION_REFS.codecov}\n        with:\n          use_oidc: ${validTester.useOidc ? 'true' : 'false'}\n          fail_ci_if_error: false`
       : ''
 
+  const effectiveDependabot = resolveEffectiveScaffoldingDependabotConfig(cfg)
+  const ciBranchesIgnore = [
+    mainBranch,
+    ...(effectiveDependabot.dependabotMode === 'branch-pool' &&
+    effectiveDependabot.dependabotPoolBranch
+      ? [effectiveDependabot.dependabotPoolBranch]
+      : []),
+  ]
+    .map((b) => JSON.stringify(b))
+    .join(', ')
+
   const ciYml = `name: CI
 
 on:
   push:
-    branches-ignore: [${JSON.stringify(mainBranch)}, "chore/dependabot"]
+    branches-ignore: [${ciBranchesIgnore}]
   pull_request:
 
 permissions:

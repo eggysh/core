@@ -946,8 +946,8 @@ function trimTrailingChar(value: string, charCode: number): string {
 }
 
 export function normalizeNpmPackageScope(raw: string | undefined | null): string {
-  const base = String(raw ?? '').trim().toLowerCase()
-  return trimTrailingChar(trimLeadingChar(base, 64), 47).replace(/\s+/g, '')
+  const base = String(raw ?? '').replace(/\s+/g, '').toLowerCase()
+  return trimTrailingChar(trimLeadingChar(base, 64), 47)
 }
 
 export function isValidNpmPackageScope(raw: string | undefined | null): boolean {
@@ -1007,7 +1007,9 @@ export function resolveEffectiveNpmPackageName(params: {
     ? rawName.slice(rawName.indexOf('/') + 1)
     : trimLeadingChar(rawName, 64)
   const bareSlug =
-    strippedBare && isValidNpmPackageName(strippedBare)
+    strippedBare &&
+    strippedBare.length <= 214 &&
+    /^[a-z0-9-~][a-z0-9-._~]*$/.test(strippedBare)
       ? strippedBare
       : resolveDefaultBareSlug()
 

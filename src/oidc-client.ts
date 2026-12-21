@@ -60,17 +60,24 @@ function isDisallowedNonLoopbackHost(rawHost: string): boolean {
       const low = parseInt(mapped[2]!, 16)
       return isDisallowedNonLoopbackHost([high >> 8, high & 0xff, low >> 8, low & 0xff].join('.'))
     }
-    return (
-      host === '::' ||
-      host === '::1' ||
-      host.startsWith('fc') ||
-      host.startsWith('fd') ||
-      host.startsWith('fe80') ||
-      host.startsWith('::ffff:127.') ||
-      host.startsWith('::ffff:10.') ||
-      host.startsWith('::ffff:169.254.') ||
-      host.startsWith('::ffff:192.168.')
-    )
+    if (host === '::' || host === '::1') {
+      return true
+    }
+    const firstHextetRaw = host.slice(0, host.indexOf(':'))
+    if (/^[0-9a-f]{1,4}$/.test(firstHextetRaw)) {
+      const firstHextet = parseInt(firstHextetRaw, 16)
+      // Reject full IPv6 ULA (fc00::/7), link-local (fe80::/10 -> 0xfe80..0xfebf),
+      // deprecated site-local (fec0::/10 -> 0xfec0..0xfeff), and multicast (ff00::/8).
+      if (
+        (firstHextet & 0xfe00) === 0xfc00 ||
+        (firstHextet & 0xffc0) === 0xfe80 ||
+        (firstHextet & 0xffc0) === 0xfec0 ||
+        (firstHextet & 0xff00) === 0xff00
+      ) {
+        return true
+      }
+    }
+    return false
   }
   return false
 }

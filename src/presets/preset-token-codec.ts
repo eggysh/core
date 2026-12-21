@@ -1531,12 +1531,7 @@ export function encodeEggyCreatePresetPayload(state: EggyCreatePresetState): str
   const g12Dirty = paymentChoice !== 0
 
   const defGov = createDefaultGovernanceSelection()
-  const effGov: EggyCreateGovernanceSelection = {
-    ...defGov,
-    ...(state.governance ?? {}),
-    eggyAppSlug: 'eggysh',
-    brokerUrl: 'https://api.eggy.sh',
-  }
+  const effGov = normalizeGovernanceSelectionForCodec(state.governance, defGov)
   const govPacked = packGovFlagsAndModes(effGov)
   const defaultGovPacked = packGovFlagsAndModes(defGov)
 
@@ -1931,12 +1926,7 @@ function tryEncodeV6InlinePayload(state: EggyCreatePresetState): bigint | null {
   }
 
   const defGov = createDefaultGovernanceSelection()
-  const effGov: EggyCreateGovernanceSelection = {
-    ...defGov,
-    ...(state.governance ?? {}),
-    eggyAppSlug: 'eggysh',
-    brokerUrl: 'https://api.eggy.sh',
-  }
+  const effGov = normalizeGovernanceSelectionForCodec(state.governance, defGov)
   const govTextKeys: ReadonlyArray<keyof EggyCreateGovernanceSelection> = [
     'mainBranch',
     'devBranch',
@@ -2372,6 +2362,107 @@ function decodeLegacyEggyV1PresetToken(trimmed: string): EggyCreatePresetState {
   }
 }
 
+function normalizeGovernanceSelectionForCodec(
+  raw: Partial<EggyCreateGovernanceSelection> | Record<string, unknown> | undefined,
+  baseGov: EggyCreateGovernanceSelection
+): EggyCreateGovernanceSelection {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ...baseGov,
+      eggyAppSlug: 'eggysh',
+      brokerUrl: 'https://api.eggy.sh',
+    }
+  }
+  const g = raw as Record<string, unknown>
+  const cleanBot =
+    typeof g.botAssignee === 'string' && isValidGitHubAssigneeHandle(g.botAssignee)
+      ? `@${g.botAssignee.trim().replace(/^@+/, '')}`
+      : baseGov.botAssignee
+  const cleanCommitMsg =
+    typeof g.commitMessage === 'string'
+      ? g.commitMessage.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 140) ||
+        baseGov.commitMessage
+      : baseGov.commitMessage
+  const cleanCommitDesc =
+    typeof g.commitDescription === 'string'
+      ? g.commitDescription.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, '').trim().slice(0, 500)
+      : baseGov.commitDescription
+  const cleanSshUser =
+    typeof g.coolifySshUser === 'string' && /^[a-z_][a-z0-9_-]{0,31}$/.test(g.coolifySshUser.trim())
+      ? g.coolifySshUser.trim()
+      : baseGov.coolifySshUser
+  const cleanSshPort =
+    typeof g.coolifySshPort === 'number' &&
+    Number.isInteger(g.coolifySshPort) &&
+    g.coolifySshPort >= 1 &&
+    g.coolifySshPort <= 65535
+      ? g.coolifySshPort
+      : baseGov.coolifySshPort
+
+  return {
+    ...baseGov,
+    accountType:
+      g.accountType === 'personal' || g.accountType === 'organization'
+        ? g.accountType
+        : baseGov.accountType,
+    workflowMode:
+      g.workflowMode === 'app' ||
+      g.workflowMode === 'split-actions' ||
+      g.workflowMode === 'unified-action'
+        ? g.workflowMode
+        : baseGov.workflowMode,
+    hashAlgorithm:
+      g.hashAlgorithm === 'sha-1' || g.hashAlgorithm === 'sha-256'
+        ? g.hashAlgorithm
+        : baseGov.hashAlgorithm,
+    mainBranch:
+      typeof g.mainBranch === 'string'
+        ? sanitizeGitBranchRefName(g.mainBranch, baseGov.mainBranch)
+        : baseGov.mainBranch,
+    devBranch:
+      typeof g.devBranch === 'string'
+        ? sanitizeGitBranchRefName(g.devBranch, baseGov.devBranch)
+        : baseGov.devBranch,
+    releaseBranch:
+      typeof g.releaseBranch === 'string'
+        ? sanitizeVersionedBranchGlob(
+            g.releaseBranch,
+            baseGov.releaseBranch ?? 'release/v*'
+          )
+        : baseGov.releaseBranch,
+    hotfixBranch:
+      typeof g.hotfixBranch === 'string'
+        ? sanitizeVersionedBranchGlob(g.hotfixBranch, baseGov.hotfixBranch)
+        : baseGov.hotfixBranch,
+    syncFloatingTags:
+      typeof g.syncFloatingTags === 'boolean'
+        ? g.syncFloatingTags
+        : baseGov.syncFloatingTags,
+    publishGithubPackages:
+      typeof g.publishGithubPackages === 'boolean'
+        ? g.publishGithubPackages
+        : baseGov.publishGithubPackages,
+    revokeOnPost:
+      typeof g.revokeOnPost === 'boolean' ? g.revokeOnPost : baseGov.revokeOnPost,
+    coolifyNetworkSecurity:
+      g.coolifyNetworkSecurity === 'tailscale' ||
+      g.coolifyNetworkSecurity === 'ufw-only'
+        ? g.coolifyNetworkSecurity
+        : baseGov.coolifyNetworkSecurity,
+    coolifyIngress:
+      g.coolifyIngress === 'traefik' || g.coolifyIngress === 'cloudflare-tunnel'
+        ? g.coolifyIngress
+        : baseGov.coolifyIngress,
+    commitMessage: cleanCommitMsg,
+    commitDescription: cleanCommitDesc,
+    botAssignee: cleanBot,
+    coolifySshUser: cleanSshUser,
+    coolifySshPort: cleanSshPort,
+    eggyAppSlug: 'eggysh',
+    brokerUrl: 'https://api.eggy.sh',
+  }
+}
+
 function applyPresetFreeTextExt(
   state: EggyCreatePresetState,
   parsedExt: PresetFreeTextExtension
@@ -2451,94 +2542,10 @@ function applyPresetFreeTextExt(
   }
   if (parsedExt.gov && typeof parsedExt.gov === 'object' && !Array.isArray(parsedExt.gov)) {
     const baseGov = state.governance ?? createDefaultGovernanceSelection()
-    const g = parsedExt.gov as Record<string, unknown>
-    const cleanBot =
-      typeof g.botAssignee === 'string' && isValidGitHubAssigneeHandle(g.botAssignee)
-        ? `@${g.botAssignee.trim().replace(/^@+/, '')}`
-        : baseGov.botAssignee
-    const cleanCommitMsg =
-      typeof g.commitMessage === 'string'
-        ? g.commitMessage.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 140) ||
-          baseGov.commitMessage
-        : baseGov.commitMessage
-    const cleanCommitDesc =
-      typeof g.commitDescription === 'string'
-        ? g.commitDescription.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, '').trim().slice(0, 500)
-        : baseGov.commitDescription
-    const cleanSshUser =
-      typeof g.coolifySshUser === 'string' && /^[a-z_][a-z0-9_-]{0,31}$/.test(g.coolifySshUser.trim())
-        ? g.coolifySshUser.trim()
-        : baseGov.coolifySshUser
-    const cleanSshPort =
-      typeof g.coolifySshPort === 'number' &&
-      Number.isInteger(g.coolifySshPort) &&
-      g.coolifySshPort >= 1 &&
-      g.coolifySshPort <= 65535
-        ? g.coolifySshPort
-        : baseGov.coolifySshPort
-
-    state.governance = {
-      ...baseGov,
-      accountType:
-        g.accountType === 'personal' || g.accountType === 'organization'
-          ? g.accountType
-          : baseGov.accountType,
-      workflowMode:
-        g.workflowMode === 'app' ||
-        g.workflowMode === 'split-actions' ||
-        g.workflowMode === 'unified-action'
-          ? g.workflowMode
-          : baseGov.workflowMode,
-      hashAlgorithm:
-        g.hashAlgorithm === 'sha-1' || g.hashAlgorithm === 'sha-256'
-          ? g.hashAlgorithm
-          : baseGov.hashAlgorithm,
-      mainBranch:
-        typeof g.mainBranch === 'string'
-          ? sanitizeGitBranchRefName(g.mainBranch, baseGov.mainBranch)
-          : baseGov.mainBranch,
-      devBranch:
-        typeof g.devBranch === 'string'
-          ? sanitizeGitBranchRefName(g.devBranch, baseGov.devBranch)
-          : baseGov.devBranch,
-      releaseBranch:
-        typeof g.releaseBranch === 'string'
-          ? sanitizeVersionedBranchGlob(
-              g.releaseBranch,
-              baseGov.releaseBranch ?? 'release/v*'
-            )
-          : baseGov.releaseBranch,
-      hotfixBranch:
-        typeof g.hotfixBranch === 'string'
-          ? sanitizeVersionedBranchGlob(g.hotfixBranch, baseGov.hotfixBranch)
-          : baseGov.hotfixBranch,
-      syncFloatingTags:
-        typeof g.syncFloatingTags === 'boolean'
-          ? g.syncFloatingTags
-          : baseGov.syncFloatingTags,
-      publishGithubPackages:
-        typeof g.publishGithubPackages === 'boolean'
-          ? g.publishGithubPackages
-          : baseGov.publishGithubPackages,
-      revokeOnPost:
-        typeof g.revokeOnPost === 'boolean' ? g.revokeOnPost : baseGov.revokeOnPost,
-      coolifyNetworkSecurity:
-        g.coolifyNetworkSecurity === 'tailscale' ||
-        g.coolifyNetworkSecurity === 'ufw-only'
-          ? g.coolifyNetworkSecurity
-          : baseGov.coolifyNetworkSecurity,
-      coolifyIngress:
-        g.coolifyIngress === 'traefik' || g.coolifyIngress === 'cloudflare-tunnel'
-          ? g.coolifyIngress
-          : baseGov.coolifyIngress,
-      commitMessage: cleanCommitMsg,
-      commitDescription: cleanCommitDesc,
-      botAssignee: cleanBot,
-      coolifySshUser: cleanSshUser,
-      coolifySshPort: cleanSshPort,
-      eggyAppSlug: 'eggysh',
-      brokerUrl: 'https://api.eggy.sh',
-    }
+    state.governance = normalizeGovernanceSelectionForCodec(
+      parsedExt.gov as Record<string, unknown>,
+      baseGov
+    )
   }
   if (parsedExt.php && typeof parsedExt.php === 'object' && !Array.isArray(parsedExt.php)) {
     const basePhp = state.phoneProviders ?? createDefaultPhoneProviderSelection()
