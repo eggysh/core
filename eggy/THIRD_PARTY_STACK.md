@@ -6,8 +6,8 @@ While `@eggysh/core` itself ships with **zero npm runtime dependencies** and **n
 | --- | --- | --- |
 | `--eggy` / `--actions` | `actions` (or `app` via `--eggy`) | **Eggy (`https://eggy.sh`)** — Signed Rulesets, OIDC broker, & GitFlow automation |
 | `--auto-reviewer` | `coderabbit` (`free`) | **CodeRabbit Free Plan** — AI PR review on Ready PRs |
-| `--tester` | `codecov` (`free`) | **Codecov Free Plan** — Tokenless OIDC test coverage gating |
-| `--auth` | Built-in `scrypt` + OAuth/Passkeys/TOTP | **Zero-cost Built-in Auth** — OAuth 2.0/OIDC PKCE + WebAuthn + RFC 6238 TOTP |
+| `--tester` | `codecov` (`free`) | **Codecov Free Plan** — Tokenless OIDC test coverage reporting |
+| `--auth` | Built-in `scrypt` + OAuth/Passkeys/TOTP | **Zero-cost Built-in Auth** — OAuth 2.0/OIDC PKCE + RFC 6238 TOTP + passkey registration/sign-in placeholder scaffold |
 | `--email-provider` | `resend` (`free`) | **Resend Free Tier** — 3,000 emails/mo + Svix inbound webhook |
 | `--monitoring-provider` | `sentry` (`free`) | **Sentry Developer Free + W3C OTel** — 5,000 errors/mo (`sendDefaultPii: false`) |
 | `--bot-protection` | `turnstile` | **Cloudflare Turnstile Free** — Unlimited anti-bot verification |

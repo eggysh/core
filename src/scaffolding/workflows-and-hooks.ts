@@ -351,7 +351,7 @@ jobs:
               process.exit(0);
             }
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const should = publishOverride === true || (Boolean(pkg.name) && pkg.private !== true);
+            const should = pkg.private !== true && (publishOverride === true || Boolean(pkg.name));
             fs.appendFileSync(process.env.GITHUB_OUTPUT, \`should_publish=\${should ? "true" : "false"}\\n\`);
           '
       - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}

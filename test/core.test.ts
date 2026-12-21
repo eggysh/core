@@ -1019,6 +1019,54 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
     development: 'docs-dev.eggy.sh',
   })
   const docsGitflow = docsArtifacts.find((f) => f.path === 'eggy/GITFLOW_STRICT.md')?.content ?? ''
-  assert.ok(docsGitflow.includes('https://docs-stg.eggy.sh'))
-  assert.ok(docsGitflow.includes('https://docs.eggy.sh'))
+  const docsBacktickTokens = new Set(Array.from(docsGitflow.matchAll(/`([^`]+)`/g), (m) => m[1]))
+  assert.ok(docsBacktickTokens.has('https://docs-stg.eggy.sh'))
+  assert.ok(docsBacktickTokens.has('https://docs.eggy.sh'))
+
+  // 4. Service subdomains > 32 chars remain distinct (up to 59 chars) and > 59 chars return null
+  const labelA = 'abcdefghijklmnopqrstuvwxyzabcdefx'
+  const labelB = 'abcdefghijklmnopqrstuvwxyzabcdefy'
+  const resolvedA = PresetsModule.resolveFourStageCustomDomains(`${labelA}.eggy.sh`)
+  const resolvedB = PresetsModule.resolveFourStageCustomDomains(`${labelB}.eggy.sh`)
+  assert.equal(resolvedA?.staging, `${labelA}-stg.eggy.sh`)
+  assert.equal(resolvedB?.staging, `${labelB}-stg.eggy.sh`)
+  assert.notEqual(resolvedA?.staging, resolvedB?.staging)
+  assert.equal(PresetsModule.resolveFourStageCustomDomains(`${'a'.repeat(60)}.eggy.sh`), null)
+  assert.equal(
+    PresetsModule.deriveRegistrableRootDomain('https://docs.eggy.sh//////path:8443'),
+    'eggy.sh'
+  )
+
+  // 5. Non-web CLI with explicitly selected stack integration keeps integration setup docs; without integrations references package.yml
+  const cliBase = createDefaultUserConfiguration('cli')
+  const cliWithCacheCfg = {
+    ...cliBase,
+    owner: 'eggysh',
+    repoName: 'cached-cli',
+    stack: {
+      ...cliBase.stack!,
+      cache: 'upstash-redis' as const,
+    },
+  }
+  const cliWithCacheArtifacts = generateAllConfigurationArtifacts(cliWithCacheCfg)
+  const cliWithCacheSetup =
+    cliWithCacheArtifacts.find((f) => f.path === 'eggy/FEATURES_SETUP.md')?.content ?? ''
+  const cliWithCacheStack =
+    cliWithCacheArtifacts.find((f) => f.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? ''
+  assert.ok(cliWithCacheSetup.includes('Upstash Serverless Redis'))
+  assert.ok(cliWithCacheStack.includes('Upstash'))
+
+  const bareLibSetup =
+    libArtifacts.find((f) => f.path === 'eggy/FEATURES_SETUP.md')?.content ?? ''
+  const bareLibStack =
+    libArtifacts.find((f) => f.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? ''
+  assert.ok(bareLibSetup.includes('.github/workflows/package.yml'))
+  assert.ok(bareLibStack.includes('.github/workflows/package.yml'))
+
+  // 6. Generated SEO policy does not misclassify 2-label production apex domains like studio-dev.com as stage hosts
+  const blueprintCode =
+    docsArtifacts.find((f) => f.path === 'eggy/scaffolding/integrations-blueprint.ts')?.content ?? ''
+  assert.ok(blueprintCode.includes('isHyphenatedStageSubdomain'))
+  assert.ok(blueprintCode.includes('const hasSubdomain = hostParts.length > rootLabelCount'))
+  assert.ok(!blueprintCode.includes('/^[a-z0-9-]+-(?:dev|stg|staging|hot|hotfix|preview)'))
 })
