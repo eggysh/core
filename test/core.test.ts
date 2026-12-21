@@ -880,3 +880,49 @@ test('5-environment Eggy App registry, multi-app bypass_actors, and progressive 
   assert.match(rollingBody, /Security Advisory Fast-Track/)
   assert.ok(rollingBody.endsWith(DEPENDABOT_ROLLING_PR_MARKER))
 })
+
+test('createGitopsGitHubClient.graphql returns structured failure on bounded body read error and codec trims truncated governance fields', async () => {
+  // 1. graphql() returns structured failure object instead of rejecting when body read fails (>10 MiB)
+  const originalFetch = globalThis.fetch
+  try {
+    globalThis.fetch = (async () =>
+      new Response('x'.repeat(10 * 1024 * 1024 + 16), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    const gh = createGitopsGitHubClient({
+      token: 'ghs_test_token',
+      repository: 'eggysh/core',
+      apiUrl: 'https://api.github.com',
+      graphqlUrl: 'https://api.github.com/graphql',
+      serverUrl: 'https://github.com',
+    })
+    const res = await gh.graphql('{ viewer { login } }')
+    assert.equal(res.status, 200)
+    assert.equal(res.ok, false)
+    assert.equal(res.data, null)
+    assert.ok(Array.isArray(res.errors) && res.errors.length === 1)
+    assert.match(String((res.errors[0] as { message?: string })?.message ?? ''), /limit|10/i)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+
+  // 2. Governance commitMessage/commitDescription boundary space after truncation is trimmed canonically
+  const baseState = PresetsModule.createDefaultEggyCreatePresetState()
+  assert.ok(baseState.governance)
+  const stateWithBoundarySpaces: PresetsModule.EggyCreatePresetState = {
+    ...baseState,
+    governance: {
+      ...baseState.governance,
+      commitMessage: `${'a'.repeat(139)} b`,
+      commitDescription: `${'a'.repeat(499)} b`,
+    },
+  }
+  const payload1 = PresetsModule.encodeEggyCreatePresetPayload(stateWithBoundarySpaces)
+  const decoded1 = decodeEggyCreatePresetToken(payload1)
+  assert.ok(decoded1.governance)
+  assert.equal(decoded1.governance.commitMessage, 'a'.repeat(139))
+  assert.equal(decoded1.governance.commitDescription, 'a'.repeat(499))
+  const payload2 = PresetsModule.encodeEggyCreatePresetPayload(decoded1)
+  assert.equal(payload2, payload1, 'Canonical preset payload must remain stable across round-trip')
+})
