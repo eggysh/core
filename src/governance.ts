@@ -709,7 +709,16 @@ export async function applyRepositoryGovernance(
           const actorId = getBypassActorId(actor)
           if (actorId !== null) rejectedBypassActorIds.add(actorId)
         } else {
-          // Do not cache an incomplete actor set when a non-422 failure (e.g. 503/403) interrupts probing.
+          // Reconcile the live ruleset with already-accepted actors before returning a non-422 failure
+          // (e.g. 503/403), without caching the incomplete actor set.
+          if (accepted.length > 1) {
+            await gh
+              .rest<{ id?: unknown; message?: unknown }>(currentPath, {
+                method: currentMethod,
+                body: stripPoolUpdateRuleIfEmptyBypass(ruleset, accepted)
+              })
+              .catch(() => null)
+          }
           return probeRes
         }
       }
