@@ -2380,12 +2380,12 @@ function normalizeGovernanceSelectionForCodec(
       : baseGov.botAssignee
   const cleanCommitMsg =
     typeof g.commitMessage === 'string'
-      ? g.commitMessage.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 140) ||
+      ? g.commitMessage.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 140).trim() ||
         baseGov.commitMessage
       : baseGov.commitMessage
   const cleanCommitDesc =
     typeof g.commitDescription === 'string'
-      ? g.commitDescription.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, '').trim().slice(0, 500)
+      ? g.commitDescription.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, '').trim().slice(0, 500).trim()
       : baseGov.commitDescription
   const cleanSshUser =
     typeof g.coolifySshUser === 'string' && /^[a-z_][a-z0-9_-]{0,31}$/.test(g.coolifySshUser.trim())

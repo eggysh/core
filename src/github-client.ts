@@ -311,7 +311,17 @@ export function createGitopsGitHubClient(options: {
         errors: [{ message: err instanceof Error ? err.message : String(err) }]
       }
     }
-    const text = await readBoundedResponseText(res)
+    let text: string
+    try {
+      text = await readBoundedResponseText(res)
+    } catch (err) {
+      return {
+        status: res.status,
+        ok: false,
+        data: null,
+        errors: [{ message: err instanceof Error ? err.message : String(err) }]
+      }
+    }
     let json: { data?: T; errors?: unknown[] } = {}
     try {
       json = text ? (JSON.parse(text) as { data?: T; errors?: unknown[] }) : {}
