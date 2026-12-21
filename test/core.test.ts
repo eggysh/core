@@ -1289,6 +1289,34 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
   assert.equal(pkDomains?.staging, 'stg.example.com.pk')
   assert.equal(PresetsModule.resolveFourStageCustomDomains('example.co.ae')?.staging, 'stg.example.co.ae')
   assert.equal(PresetsModule.resolveFourStageCustomDomains('api.com.ae')?.staging, 'api-stg.com.ae')
+
+  // Full Public Suffix List (ICANN + wildcards + exceptions) & explicit prod hostname preservation
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('example.co.rs'), 'example.co.rs')
+  assert.equal(PresetsModule.resolveFourStageCustomDomains('example.co.rs')?.staging, 'stg.example.co.rs')
+  const rsAppPreview = PresetsModule.resolveCustomDomainSubdomainsPreview({
+    ...PresetsModule.createDefaultDomainSubdomainConfig(),
+    rootDomain: 'example.co.rs',
+    prodSubdomainMode: 'app',
+  })
+  assert.equal(rsAppPreview?.prodHost, 'app.example.co.rs')
+  assert.equal(rsAppPreview?.stgHost, 'stg.example.co.rs')
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('foo.bar.ck'), 'foo.bar.ck')
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('sub.www.ck'), 'www.ck')
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('sub.city.kawasaki.jp'), 'city.kawasaki.jp')
+  assert.equal(
+    PresetsModule.deriveRegistrableRootDomain('sub.ward.kawasaki.jp'),
+    'sub.ward.kawasaki.jp'
+  )
+  const explicitDevProd = PresetsModule.resolveExplicitFourStageDomains({
+    production: 'shop-dev.example.com',
+  })
+  assert.equal(explicitDevProd?.production, 'shop-dev.example.com')
+  assert.equal(explicitDevProd?.staging, 'shop-stg.example.com')
+  assert.equal(explicitDevProd?.development, 'shop-dev.example.com')
+  const explicitSubProd = PresetsModule.resolveExplicitFourStageDomains({
+    production: 'dev.example.com',
+  })
+  assert.equal(explicitSubProd?.production, 'dev.example.com')
 })
 
 test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & resolveEggyAppSlugForUrl maps all 5 stages', () => {
