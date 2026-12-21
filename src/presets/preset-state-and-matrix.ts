@@ -741,17 +741,16 @@ const HOSTING_MULTI_LABEL_SUFFIXES = new Set([
 ])
 
 export function deriveRegistrableRootDomain(rawHost: string): string {
-  const clean = trimEdgeChar(
-    String(rawHost ?? '')
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/\/.*$/, '')
-      .replace(/:\d+$/, ''),
-    46,
-    false,
-    true
-  )
+  let s = String(rawHost ?? '')
+    .trim()
+    .toLowerCase()
+  if (s.startsWith('https://')) s = s.slice(8)
+  else if (s.startsWith('http://')) s = s.slice(7)
+  const slashIdx = s.indexOf('/')
+  if (slashIdx !== -1) s = s.slice(0, slashIdx)
+  const colonIdx = s.indexOf(':')
+  if (colonIdx !== -1) s = s.slice(0, colonIdx)
+  const clean = trimEdgeChar(s, 46, false, true)
   if (!clean) return ''
   const parts = clean.split('.').filter(Boolean)
   if (parts.length <= 2) return parts.join('.')
@@ -760,6 +759,24 @@ export function deriveRegistrableRootDomain(rawHost: string): string {
     return parts.length >= 3 ? parts.slice(-3).join('.') : clean
   }
   return lastTwo
+}
+
+function normalizeServiceSubdomainLabel(raw: string): string {
+  const lower = String(raw ?? '').toLowerCase()
+  let out = ''
+  let prevDash = false
+  for (let i = 0; i < lower.length; i += 1) {
+    const code = lower.charCodeAt(i)
+    const isAlnum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
+    if (isAlnum) {
+      out += lower[i]!
+      prevDash = false
+    } else if (out.length > 0 && !prevDash) {
+      out += '-'
+      prevDash = true
+    }
+  }
+  return trimEdgeChar(out, 45, true, true)
 }
 
 export interface FourStageCustomDomains {
@@ -782,15 +799,17 @@ const STRICT_CUSTOM_FQDN_RE =
 export function resolveFourStageCustomDomains(
   rawInput?: string | null
 ): FourStageCustomDomains | null {
-  const trimmed = String(rawInput ?? '').trim()
-  if (!trimmed) return null
-  const rawHost = trimmed
-    .replace(/^https?:\/\//i, '')
-    .split('/')[0]!
-    .replace(/:\d+$/, '')
+  let s = String(rawInput ?? '')
     .trim()
     .toLowerCase()
-  const clean = trimEdgeChar(rawHost, 46, false, true)
+  if (!s) return null
+  if (s.startsWith('https://')) s = s.slice(8)
+  else if (s.startsWith('http://')) s = s.slice(7)
+  const slashIdx = s.indexOf('/')
+  if (slashIdx !== -1) s = s.slice(0, slashIdx)
+  const colonIdx = s.indexOf(':')
+  if (colonIdx !== -1) s = s.slice(0, colonIdx)
+  const clean = trimEdgeChar(s.trim(), 46, false, true)
   if (!clean || !STRICT_CUSTOM_FQDN_RE.test(clean)) {
     return null
   }
@@ -839,10 +858,12 @@ export function resolveFourStageCustomDomains(
     }
   }
 
-  const strippedStagePrefix = prefix.replace(/-(?:stg|hot|dev)$/i, '')
-  const rawServiceLabel = sanitizeSubdomainLabel(strippedStagePrefix || prefix, '')
-  const clampedService = trimEdgeChar(rawServiceLabel.slice(0, 58), 45, false, true)
-  if (!clampedService) {
+  const strippedStagePrefix =
+    prefix.endsWith('-stg') || prefix.endsWith('-hot') || prefix.endsWith('-dev')
+      ? prefix.slice(0, -4)
+      : prefix
+  const candidateLabel = normalizeServiceSubdomainLabel(strippedStagePrefix || prefix)
+  if (!candidateLabel) {
     return {
       root,
       production: clean,
@@ -851,13 +872,21 @@ export function resolveFourStageCustomDomains(
       development: `dev.${root}`,
     }
   }
-  const prodHost = prefix === strippedStagePrefix ? clean : `${clampedService}.${root}`
+  // DNS labels are capped at 63 characters; appending `-stg`/`-hot`/`-dev` (4 chars) requires <= 59 chars.
+  // Reject longer service labels rather than truncating and colliding distinct services.
+  if (candidateLabel.length > 59) {
+    return null
+  }
+  const prodHost =
+    prefix === strippedStagePrefix && !prefix.includes('.')
+      ? clean
+      : `${candidateLabel}.${root}`
   return {
     root,
     production: prodHost,
-    staging: `${clampedService}-stg.${root}`,
-    hotfix: `${clampedService}-hot.${root}`,
-    development: `${clampedService}-dev.${root}`,
+    staging: `${candidateLabel}-stg.${root}`,
+    hotfix: `${candidateLabel}-hot.${root}`,
+    development: `${candidateLabel}-dev.${root}`,
   }
 }
 
