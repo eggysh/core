@@ -2232,7 +2232,18 @@ jobs:
             async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha) {
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
               if (existingRef.ok) {
-                return existingRef.json?.object?.sha || commitSha;
+                let resolvedCommitSha = existingRef.json?.object?.sha || "";
+                if (existingRef.json?.object?.type === "tag" && resolvedCommitSha) {
+                  const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedCommitSha));
+                  if (!tagObj.ok) {
+                    throw new Error("Failed to resolve annotated tag " + tagName + " (HTTP " + tagObj.status + ")");
+                  }
+                  resolvedCommitSha = tagObj.json?.object?.sha || "";
+                }
+                if (!resolvedCommitSha || resolvedCommitSha !== commitSha) {
+                  throw new Error("Immutable release tag " + tagName + " already points to " + (resolvedCommitSha || "unknown") + " instead of " + commitSha);
+                }
+                return resolvedCommitSha;
               }
               const createdRef = await ghApi("repos/" + repoFull + "/git/refs", "POST", {
                 ref: "refs/tags/" + tagName,
@@ -2248,15 +2259,17 @@ jobs:
                 return;
               }
               if (existingRef.ok) {
-                await ghApi("repos/" + repoFull + "/git/refs/tags/" + encodeURIComponent(tagName), "PATCH", {
+                const patchRes = await ghApi("repos/" + repoFull + "/git/refs/tags/" + encodeURIComponent(tagName), "PATCH", {
                   sha: commitSha,
                   force: true,
                 });
+                if (!patchRes.ok) throw new Error("Failed to update floating tag " + tagName + " (HTTP " + patchRes.status + ")");
               } else {
-                await ghApi("repos/" + repoFull + "/git/refs", "POST", {
+                const postRes = await ghApi("repos/" + repoFull + "/git/refs", "POST", {
                   ref: "refs/tags/" + tagName,
                   sha: commitSha,
                 });
+                if (!postRes.ok) throw new Error("Failed to create floating tag " + tagName + " (HTTP " + postRes.status + ")");
               }
             }
 
