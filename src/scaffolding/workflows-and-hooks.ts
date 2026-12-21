@@ -253,6 +253,7 @@ jobs:
       : projectPublishesNpmPackage(projectType)
   const configuredNpmRegistry = cfg.npmRegistry ?? 'npmjs'
   const publishesToNpmJs = shouldPublishPkg && configuredNpmRegistry !== 'github'
+  const publishesToGitHubPackages = cfg.publishGithubPackages && cfg.publishPackage !== false
 
   if (cfg.workflowMode === 'app') {
     const appNpmRegistryJob =
@@ -621,7 +622,7 @@ jobs:
           fi
 `
       : ''
-    const pkgJob = cfg.publishGithubPackages
+    const pkgJob = publishesToGitHubPackages
       ? `
   package:
     needs: [release]
@@ -904,7 +905,7 @@ ${validateStep}
           fi
 `
     : ''
-  const splitPkgJob = cfg.publishGithubPackages
+  const splitPkgJob = publishesToGitHubPackages
     ? `
   package:
     needs: [release]

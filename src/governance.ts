@@ -708,6 +708,9 @@ export async function applyRepositoryGovernance(
         } else if (probeRes.status === 422) {
           const actorId = getBypassActorId(actor)
           if (actorId !== null) rejectedBypassActorIds.add(actorId)
+        } else {
+          // Do not cache an incomplete actor set when a non-422 failure (e.g. 503/403) interrupts probing.
+          return probeRes
         }
       }
       acceptedBypassActorIds = accepted
