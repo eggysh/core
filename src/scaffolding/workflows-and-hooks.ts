@@ -309,7 +309,7 @@ jobs:
           CLEAN_VER="\${RELEASE_TAG#v}"
           npm version "$CLEAN_VER" --no-git-tag-version --allow-same-version
           pnpm run build --if-present
-          TARBALL=\$(npm pack --silent | tail -n 1)
+          TARBALL=\$(pnpm pack --out "%s-%v.tgz" | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA Sigstore provenance
         if: steps.detect-npm.outputs.should_publish == 'true'
@@ -343,7 +343,7 @@ jobs:
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eq 'ENEEDAUTH|E401|E403|E404|Access token expired'; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
                   echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
@@ -428,7 +428,7 @@ jobs:
           CLEAN_VER="\${RELEASE_TAG#v}"
           npm version "$CLEAN_VER" --no-git-tag-version --allow-same-version
           pnpm run build --if-present
-          TARBALL=\$(npm pack --silent | tail -n 1)
+          TARBALL=\$(pnpm pack --out "%s-%v.tgz" | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest signed build provenance (Sigstore / GitHub Attestations)
         if: steps.detect.outputs.should_publish == 'true'
@@ -611,7 +611,7 @@ jobs:
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(npm pack --silent | tail -n 1)"
+          TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA build provenance (Sigstore)
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -643,7 +643,7 @@ jobs:
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eq 'ENEEDAUTH|E401|E403|E404|Access token expired'; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
                   echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
@@ -689,7 +689,7 @@ jobs:
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(npm pack --silent | tail -n 1)"
+          TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -912,7 +912,7 @@ ${validateStep}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(npm pack --silent | tail -n 1)"
+          TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA build provenance (Sigstore)
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -944,7 +944,7 @@ ${validateStep}
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eq 'ENEEDAUTH|E401|E403|E404|Access token expired'; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
                   echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
@@ -990,7 +990,7 @@ ${validateStep}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(npm pack --silent | tail -n 1)"
+          TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
         uses: ${PUBLISHED_ACTION_REFS.attest}

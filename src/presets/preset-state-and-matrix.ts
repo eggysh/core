@@ -760,8 +760,47 @@ export function resolveExplicitFourStageDomains(domains?: {
   if (!domains?.production) return null
   const validProd = normalizeValidatedCustomFqdn(domains.production)
   if (!validProd) return null
-  const derived = resolveFourStageCustomDomains(validProd)
+  const root = deriveRegistrableRootDomain(validProd)
+  if (!root) return null
   const production = validProd
+  const suffix = `.${root}`
+  const prefix =
+    validProd === root
+      ? ''
+      : validProd.endsWith(suffix)
+        ? validProd.slice(0, -suffix.length)
+        : ''
+  let derivedStaging: string | undefined
+  let derivedHotfix: string | undefined
+  let derivedDevelopment: string | undefined
+  if (!prefix || prefix === 'www' || prefix === 'app') {
+    derivedStaging = `stg.${root}`
+    derivedHotfix = `hot.${root}`
+    derivedDevelopment = `dev.${root}`
+  } else {
+    let baseLabel = normalizeServiceSubdomainLabel(prefix)
+    if (baseLabel.length > 59) {
+      baseLabel = trimEdgeChar(baseLabel.slice(0, 59), 45, true, true)
+    }
+    if (
+      baseLabel &&
+      (`${baseLabel}-stg.${root}` === validProd ||
+        `${baseLabel}-hot.${root}` === validProd ||
+        `${baseLabel}-dev.${root}` === validProd)
+    ) {
+      const shortened = trimEdgeChar(baseLabel.slice(0, 57), 45, true, true)
+      baseLabel = shortened ? `${shortened}-p` : ''
+    }
+    if (baseLabel) {
+      derivedStaging = normalizeValidatedCustomFqdn(`${baseLabel}-stg.${root}`) ?? undefined
+      derivedHotfix = normalizeValidatedCustomFqdn(`${baseLabel}-hot.${root}`) ?? undefined
+      derivedDevelopment = normalizeValidatedCustomFqdn(`${baseLabel}-dev.${root}`) ?? undefined
+    } else {
+      derivedStaging = `stg.${root}`
+      derivedHotfix = `hot.${root}`
+      derivedDevelopment = `dev.${root}`
+    }
+  }
   const resolveStage = (
     explicitValue: string | null | undefined,
     derivedFallback: string | undefined
@@ -772,9 +811,9 @@ export function resolveExplicitFourStageDomains(domains?: {
     }
     return derivedFallback ?? null
   }
-  const staging = resolveStage(domains.staging, derived?.staging)
-  const hotfix = resolveStage(domains.hotfix, derived?.hotfix)
-  const development = resolveStage(domains.development, derived?.development)
+  const staging = resolveStage(domains.staging, derivedStaging)
+  const hotfix = resolveStage(domains.hotfix, derivedHotfix)
+  const development = resolveStage(domains.development, derivedDevelopment)
   if (!staging || !hotfix || !development) return null
   return { production, staging, hotfix, development }
 }
