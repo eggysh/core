@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as BlueprintsModule from '../src/blueprints/index.ts'
+import { buildFeaturesGuideMarkdown } from '../src/features-preset.ts'
 import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
 import {
@@ -1246,6 +1247,46 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
       }).find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
     assert.ok(!disabledStandaloneRelease.includes('publish-npmjs:'), `expected ${mode} publishPackage=false to omit publish-npmjs`)
   }
+
+  // Dedicated package.yml flag in split-actions mode + real multi-label ccTLDs (co.ke, com.pk)
+  const dedicatedPkgStack = BlueprintsModule.buildThirdPartyStackMarkdown({
+    repoName: 'dedicated-cli',
+    owner: 'acme',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    projectType: 'cli',
+    workflowMode: 'split-actions',
+    hasDedicatedPackageWorkflow: true,
+    hasShadcn: false,
+    hasNextJs: false,
+    hasBackend: false,
+    auth: cliBase.auth!,
+    email: cliBase.email!,
+    monitoring: cliBase.monitoring!,
+    stack: cliBase.stack!,
+  })
+  assert.ok(dedicatedPkgStack.includes('.github/workflows/package.yml'))
+  assert.ok(!dedicatedPkgStack.includes('.github/workflows/release.yml'))
+
+  const dedicatedPkgFeatures = buildFeaturesGuideMarkdown({
+    repoName: 'dedicated-cli',
+    auth: cliBase.auth!,
+    email: cliBase.email!,
+    monitoring: cliBase.monitoring!,
+    stack: cliBase.stack!,
+    projectType: 'cli',
+    workflowMode: 'split-actions',
+    hasDedicatedPackageWorkflow: true,
+  })
+  assert.ok(dedicatedPkgFeatures.includes('.github/workflows/{ci,codeql,package,release}.yml'))
+  assert.ok(dedicatedPkgFeatures.includes('via `.github/workflows/package.yml`'))
+
+  const keDomains = PresetsModule.resolveFourStageCustomDomains('example.co.ke')
+  assert.equal(keDomains?.production, 'example.co.ke')
+  assert.equal(keDomains?.staging, 'stg.example.co.ke')
+  const pkDomains = PresetsModule.resolveFourStageCustomDomains('example.com.pk')
+  assert.equal(pkDomains?.production, 'example.com.pk')
+  assert.equal(pkDomains?.staging, 'stg.example.com.pk')
 })
 
 test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & resolveEggyAppSlugForUrl maps all 5 stages', () => {
