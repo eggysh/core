@@ -33,6 +33,7 @@ import {
   type EggyCreateSurfaceSelection,
   type EggyCreateThirdPartySelection,
 } from './preset-catalogs.ts'
+import { getPublicSuffixLabelCount, normalizeHostToAscii } from './public-suffix-list.ts'
 
 export { ZERO_DOMAIN_FALLBACK_MODES, type ZeroDomainFallbackMode }
 
@@ -449,13 +450,24 @@ export function buildRecommendedInitialAiPrompt(params: {
   ].join('\n')
 }
 
+function trimEdgeChar(value: string, charCode: number, trimStart = true, trimEnd = true): string {
+  let start = 0
+  let end = value.length
+  if (trimStart) {
+    while (start < end && value.charCodeAt(start) === charCode) start += 1
+  }
+  if (trimEnd) {
+    while (end > start && value.charCodeAt(end - 1) === charCode) end -= 1
+  }
+  return value.slice(start, end)
+}
+
 export function sanitizeSubdomainLabel(raw: string | undefined, fallback: string): string {
-  const clean = String(raw ?? '')
+  const collapsed = String(raw ?? '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32)
+  const clean = trimEdgeChar(collapsed, 45).slice(0, 32)
   return clean || fallback
 }
 
@@ -471,7 +483,7 @@ export function sanitizeCustomLanguageLabel(raw: string): string {
  * ASCII alphanumeric or single internal hyphens, cannot start/end with hyphen).
  */
 export function isValidGitHubOwnerHandle(raw: string): boolean {
-  const clean = String(raw ?? '').trim().replace(/^@+/, '')
+  const clean = trimEdgeChar(String(raw ?? '').trim(), 64, true, false)
   if (!clean || clean.length > 39) return false
   if (clean.includes('--')) return false
   return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(clean)
@@ -482,7 +494,7 @@ export function isValidGitHubOwnerHandle(raw: string): boolean {
  * Strictly rejects spaces, shell metacharacters, slashes, and control characters.
  */
 export function isValidGitHubAssigneeHandle(raw: string): boolean {
-  const clean = String(raw ?? '').trim().replace(/^@+/, '')
+  const clean = trimEdgeChar(String(raw ?? '').trim(), 64, true, false)
   if (!clean || clean.length > 44) return false
   const withoutBot = clean.endsWith('[bot]') ? clean.slice(0, -5) : clean
   return isValidGitHubOwnerHandle(withoutBot)
@@ -676,27 +688,238 @@ export interface ResolvedCustomDomainSubdomains {
   allHosts: string[]
 }
 
+export function deriveRegistrableRootDomain(rawHost: string): string {
+  const clean = normalizeHostToAscii(rawHost)
+  if (!clean) return ''
+  const parts = clean.split('.').filter(Boolean)
+  if (parts.length <= 2) return parts.join('.')
+  const suffixLabels = getPublicSuffixLabelCount(parts)
+  const rootLabels = suffixLabels + 1
+  return parts.length >= rootLabels ? parts.slice(-rootLabels).join('.') : clean
+}
+
+function normalizeServiceSubdomainLabel(raw: string): string {
+  const lower = String(raw ?? '').toLowerCase()
+  let out = ''
+  let prevNonAlnumSep = false
+  for (let i = 0; i < lower.length; i += 1) {
+    const code = lower.charCodeAt(i)
+    const isAlnum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
+    if (isAlnum) {
+      out += lower[i]!
+      prevNonAlnumSep = false
+    } else if (code === 45) {
+      // Preserve valid internal hyphens (including `--`) so distinct services do not collide.
+      if (out.length > 0) {
+        out += '-'
+      }
+      prevNonAlnumSep = false
+    } else if (out.length > 0 && !prevNonAlnumSep && !out.endsWith('-')) {
+      out += '-'
+      prevNonAlnumSep = true
+    }
+  }
+  return trimEdgeChar(out, 45, true, true)
+}
+
+export interface FourStageCustomDomains {
+  root: string
+  production: string
+  staging: string
+  hotfix: string
+  development: string
+}
+
+const STRICT_CUSTOM_FQDN_RE =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
+
+export function normalizeValidatedCustomFqdn(rawInput?: string | null): string | null {
+  let s = String(rawInput ?? '')
+    .trim()
+    .toLowerCase()
+  if (!s) return null
+  if (s.startsWith('https://')) s = s.slice(8)
+  else if (s.startsWith('http://')) s = s.slice(7)
+  const slashIdx = s.indexOf('/')
+  if (slashIdx !== -1) s = s.slice(0, slashIdx)
+  const colonIdx = s.indexOf(':')
+  if (colonIdx !== -1) s = s.slice(0, colonIdx)
+  const clean = trimEdgeChar(s.trim(), 46, false, true)
+  if (!clean || !STRICT_CUSTOM_FQDN_RE.test(clean)) {
+    return null
+  }
+  return clean
+}
+
+export function resolveExplicitFourStageDomains(domains?: {
+  production?: string | null
+  staging?: string | null
+  hotfix?: string | null
+  development?: string | null
+} | null): Omit<FourStageCustomDomains, 'root'> | null {
+  if (!domains?.production) return null
+  const validProd = normalizeValidatedCustomFqdn(domains.production)
+  if (!validProd) return null
+  const root = deriveRegistrableRootDomain(validProd)
+  if (!root) return null
+  const production = validProd
+  const suffix = `.${root}`
+  const prefix =
+    validProd === root
+      ? ''
+      : validProd.endsWith(suffix)
+        ? validProd.slice(0, -suffix.length)
+        : ''
+  let derivedStaging: string | undefined
+  let derivedHotfix: string | undefined
+  let derivedDevelopment: string | undefined
+  if (!prefix || prefix === 'www' || prefix === 'app') {
+    derivedStaging = `stg.${root}`
+    derivedHotfix = `hot.${root}`
+    derivedDevelopment = `dev.${root}`
+  } else {
+    let baseLabel = normalizeServiceSubdomainLabel(prefix)
+    if (baseLabel.length > 59) {
+      baseLabel = trimEdgeChar(baseLabel.slice(0, 59), 45, true, true)
+    }
+    if (
+      baseLabel &&
+      (`${baseLabel}-stg.${root}` === validProd ||
+        `${baseLabel}-hot.${root}` === validProd ||
+        `${baseLabel}-dev.${root}` === validProd)
+    ) {
+      const shortened = trimEdgeChar(baseLabel.slice(0, 57), 45, true, true)
+      baseLabel = shortened ? `${shortened}-p` : ''
+    }
+    if (baseLabel) {
+      derivedStaging = normalizeValidatedCustomFqdn(`${baseLabel}-stg.${root}`) ?? undefined
+      derivedHotfix = normalizeValidatedCustomFqdn(`${baseLabel}-hot.${root}`) ?? undefined
+      derivedDevelopment = normalizeValidatedCustomFqdn(`${baseLabel}-dev.${root}`) ?? undefined
+    } else {
+      derivedStaging = `stg.${root}`
+      derivedHotfix = `hot.${root}`
+      derivedDevelopment = `dev.${root}`
+    }
+  }
+  const resolveStage = (
+    explicitValue: string | null | undefined,
+    derivedFallback: string | undefined
+  ): string | null => {
+    const trimmed = String(explicitValue ?? '').trim()
+    if (trimmed) {
+      return normalizeValidatedCustomFqdn(trimmed)
+    }
+    return derivedFallback ?? null
+  }
+  const staging = resolveStage(domains.staging, derivedStaging)
+  const hotfix = resolveStage(domains.hotfix, derivedHotfix)
+  const development = resolveStage(domains.development, derivedDevelopment)
+  if (!staging || !hotfix || !development) return null
+  return { production, staging, hotfix, development }
+}
+
+/**
+ * Resolves a custom production hostname into 4 Cloudflare Universal-SSL-compatible
+ * single-level stage hostnames:
+ * - Root apex (`eggy.sh`, `www.eggy.sh`, `app.eggy.sh`) -> `stg.eggy.sh`, `hot.eggy.sh`, `dev.eggy.sh`
+ * - Service subdomain (`docs.eggy.sh`, `api.eggy.sh`) -> `docs-stg.eggy.sh`, `docs-hot.eggy.sh`, `docs-dev.eggy.sh`
+ */
+export function resolveFourStageCustomDomains(
+  rawInput?: string | null
+): FourStageCustomDomains | null {
+  const clean = normalizeValidatedCustomFqdn(rawInput)
+  if (!clean) return null
+  const root = deriveRegistrableRootDomain(clean)
+  if (!root) return null
+
+  if (clean === root) {
+    return {
+      root,
+      production: root,
+      staging: `stg.${root}`,
+      hotfix: `hot.${root}`,
+      development: `dev.${root}`,
+    }
+  }
+
+  const suffix = `.${root}`
+  const prefix = clean.endsWith(suffix) ? clean.slice(0, -suffix.length) : ''
+  if (!prefix) {
+    return {
+      root,
+      production: clean,
+      staging: `stg.${root}`,
+      hotfix: `hot.${root}`,
+      development: `dev.${root}`,
+    }
+  }
+
+  if (prefix === 'www' || prefix === 'app') {
+    return {
+      root,
+      production: clean,
+      staging: `stg.${root}`,
+      hotfix: `hot.${root}`,
+      development: `dev.${root}`,
+    }
+  }
+
+  if (prefix === 'stg' || prefix === 'hot' || prefix === 'dev') {
+    return {
+      root,
+      production: root,
+      staging: `stg.${root}`,
+      hotfix: `hot.${root}`,
+      development: `dev.${root}`,
+    }
+  }
+
+  const strippedStagePrefix =
+    prefix.endsWith('-stg') || prefix.endsWith('-hot') || prefix.endsWith('-dev')
+      ? prefix.slice(0, -4)
+      : prefix
+  const candidateLabel = normalizeServiceSubdomainLabel(strippedStagePrefix || prefix)
+  if (!candidateLabel) {
+    return {
+      root,
+      production: clean,
+      staging: `stg.${root}`,
+      hotfix: `hot.${root}`,
+      development: `dev.${root}`,
+    }
+  }
+  // DNS labels are capped at 63 characters; appending `-stg`/`-hot`/`-dev` (4 chars) requires <= 59 chars.
+  // Reject longer service labels rather than truncating and colliding distinct services.
+  if (candidateLabel.length > 59) {
+    return null
+  }
+  const prodHost =
+    prefix === strippedStagePrefix ? clean : `${candidateLabel}.${root}`
+  return {
+    root,
+    production: prodHost,
+    staging: `${candidateLabel}-stg.${root}`,
+    hotfix: `${candidateLabel}-hot.${root}`,
+    development: `${candidateLabel}-dev.${root}`,
+  }
+}
+
 export function resolveMultiStageDomainPreview(rawDomain: string): {
   root: string
   prod: string
   stg: string
   dev: string
 } | null {
-  const clean = String(rawDomain ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/\.+$/, '')
-    .replace(/^(?:www|app|stg|dev)\.(?=[a-z0-9.-]+\.[a-z]{2,}$)/, '')
-  if (!clean || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(clean)) {
-    return null
-  }
+  const four = resolveFourStageCustomDomains(rawDomain)
+  if (!four) return null
+  const isApexAlias =
+    four.production === `www.${four.root}` || four.production === `app.${four.root}`
+  const prodHost = isApexAlias ? four.root : four.production
   return {
-    root: clean,
-    prod: `https://${clean}`,
-    stg: `https://stg.${clean}`,
-    dev: `https://dev.${clean}`,
+    root: four.root,
+    prod: `https://${prodHost}`,
+    stg: `https://${four.staging}`,
+    dev: `https://${four.development}`,
   }
 }
 
@@ -704,10 +927,18 @@ export function resolveCustomDomainSubdomainsPreview(
   input: Partial<EggyCreateDomainSubdomainConfig>,
   options: { hasBackend?: boolean; isCoolify?: boolean } = {}
 ): ResolvedCustomDomainSubdomains | null {
-  const base = resolveMultiStageDomainPreview(input.rootDomain ?? '')
-  if (!base) return null
-  const root = base.root
+  const four = resolveFourStageCustomDomains(input.rootDomain ?? '')
+  if (!four) return null
+  const root = four.root
   const prodMode = input.prodSubdomainMode ?? 'root'
+  const inputHasServicePrefix =
+    four.production !== root &&
+    four.production !== `www.${root}` &&
+    four.production !== `app.${root}` &&
+    four.production.endsWith(`.${root}`)
+  const inputServiceLabel = inputHasServicePrefix
+    ? four.production.slice(0, -(root.length + 1))
+    : ''
   const prodPrefix =
     prodMode === 'app'
       ? 'app'
@@ -715,16 +946,46 @@ export function resolveCustomDomainSubdomainsPreview(
         ? 'www'
         : prodMode === 'custom'
           ? sanitizeSubdomainLabel(input.prodCustomSubdomain, 'app')
-          : ''
+          : inputServiceLabel
   const prodHost = prodPrefix ? `${prodPrefix}.${root}` : root
+
+  const useFourStageDefaults = prodMode === 'root' && inputHasServicePrefix
+  const rawStageServicePrefix =
+    prodMode === 'custom' && prodPrefix && prodPrefix !== 'app' && prodPrefix !== 'www'
+      ? prodPrefix
+      : ''
+  // Keep generated default stage prefixes within the 63-char DNS label cap (`+4` chars for `-stg`/`-hot`/`-dev`).
+  const stageServicePrefix = rawStageServicePrefix.length <= 59 ? rawStageServicePrefix : ''
+  const defaultStgPrefix = useFourStageDefaults
+    ? four.staging.slice(0, -(root.length + 1))
+    : stageServicePrefix
+      ? `${stageServicePrefix}-stg`
+      : 'stg'
+  const defaultHotPrefix = useFourStageDefaults
+    ? four.hotfix.slice(0, -(root.length + 1))
+    : stageServicePrefix
+      ? `${stageServicePrefix}-hot`
+      : 'hot'
+  const defaultDevPrefix = useFourStageDefaults
+    ? four.development.slice(0, -(root.length + 1))
+    : stageServicePrefix
+      ? `${stageServicePrefix}-dev`
+      : 'dev'
+
   const enableStaging = input.enableStaging ?? true
-  const stgPrefix = sanitizeSubdomainLabel(input.stagingSubdomain, 'stg')
+  const rawStgOverride =
+    inputHasServicePrefix && input.stagingSubdomain === 'stg' ? undefined : input.stagingSubdomain
+  const stgPrefix = sanitizeSubdomainLabel(rawStgOverride, defaultStgPrefix)
   const stgHost = enableStaging ? `${stgPrefix}.${root}` : null
   const enableHotfix = input.enableHotfix ?? true
-  const hotfixPrefix = sanitizeSubdomainLabel(input.hotfixSubdomain, 'hot')
+  const rawHotOverride =
+    inputHasServicePrefix && input.hotfixSubdomain === 'hot' ? undefined : input.hotfixSubdomain
+  const hotfixPrefix = sanitizeSubdomainLabel(rawHotOverride, defaultHotPrefix)
   const hotfixHost = enableHotfix ? `${hotfixPrefix}.${root}` : null
   const enableDev = input.enableDev ?? true
-  const devPrefix = sanitizeSubdomainLabel(input.devSubdomain, 'dev')
+  const rawDevOverride =
+    inputHasServicePrefix && input.devSubdomain === 'dev' ? undefined : input.devSubdomain
+  const devPrefix = sanitizeSubdomainLabel(rawDevOverride, defaultDevPrefix)
   const devHost = enableDev ? `${devPrefix}.${root}` : null
 
   const enableApi =
@@ -831,14 +1092,16 @@ export function buildVercelEnvSubdomainHost(
 ): string {
   const cleanSuffix = sanitizeSubdomainLabel(envSuffix, 'env').slice(0, 24)
   const cleanBase =
-    String(baseProjectSlug ?? '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/-+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'my-app'
+    trimEdgeChar(
+      String(baseProjectSlug ?? '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/-+/g, '-'),
+      45
+    ) || 'my-app'
   const maxBaseLen = Math.max(1, 63 - cleanSuffix.length - 1)
-  const clampedBase = cleanBase.slice(0, maxBaseLen).replace(/-+$/g, '') || 'app'
+  const clampedBase = trimEdgeChar(cleanBase.slice(0, maxBaseLen), 45, false, true) || 'app'
   return `${clampedBase}-${cleanSuffix}.vercel.app`
 }
 
@@ -888,15 +1151,16 @@ export function resolveZeroDomainFallbackPreview(
   }
 
   if (options.deploymentTarget === 'vercel') {
-    const cleanSlug =
+    const rawSlug = trimEdgeChar(
       String(options.projectSlug ?? '')
         .trim()
         .toLowerCase()
         .replace(/[^a-z0-9-]+/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 58)
-        .replace(/-+$/g, '') || 'my-app'
+        .replace(/-+/g, '-'),
+      45
+    )
+    const cleanSlug =
+      trimEdgeChar(rawSlug.slice(0, 58), 45, false, true) || 'my-app'
     const root = `${cleanSlug}.vercel.app`
     const prodHost = root
 

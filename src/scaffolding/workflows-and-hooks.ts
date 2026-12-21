@@ -25,6 +25,7 @@ import {
 import {
   isLegacyStandaloneTokenBroker,
   PUBLISHED_ACTION_REFS,
+  resolveEffectiveScaffoldingDependabotConfig,
   validateGitHubOwnerHandle,
   validateRequiredCheckName,
   type EggyUserConfiguration,
@@ -138,11 +139,22 @@ export function buildWorkflowFiles(cfg: EggyUserConfiguration): GeneratedConfigF
       ? `\n      - name: Upload coverage to Codecov (${validTester.plan} plan)\n        if: always()\n        uses: ${PUBLISHED_ACTION_REFS.codecov}\n        with:\n          use_oidc: ${validTester.useOidc ? 'true' : 'false'}\n          fail_ci_if_error: false`
       : ''
 
+  const effectiveDependabot = resolveEffectiveScaffoldingDependabotConfig(cfg)
+  const ciBranchesIgnore = [
+    mainBranch,
+    ...(effectiveDependabot.dependabotMode === 'branch-pool' &&
+    effectiveDependabot.dependabotPoolBranch
+      ? [effectiveDependabot.dependabotPoolBranch]
+      : []),
+  ]
+    .map((b) => JSON.stringify(b))
+    .join(', ')
+
   const ciYml = `name: CI
 
 on:
   push:
-    branches-ignore: [${JSON.stringify(mainBranch)}]
+    branches-ignore: [${ciBranchesIgnore}]
   pull_request:
 
 permissions:
@@ -235,9 +247,18 @@ jobs:
     content: codeqlYml
   })
 
+  const shouldPublishPkg =
+    typeof cfg.publishPackage === 'boolean'
+      ? cfg.publishPackage
+      : projectPublishesNpmPackage(projectType)
+  const configuredNpmRegistry = cfg.npmRegistry ?? 'npmjs'
+  const publishesToNpmJs = shouldPublishPkg && configuredNpmRegistry !== 'github'
+  const publishesToGitHubPackages = cfg.publishGithubPackages && cfg.publishPackage !== false
+
   if (cfg.workflowMode === 'app') {
-    const appNpmRegistryJob = projectPublishesNpmPackage(cfg.projectType)
-      ? `
+    const appNpmRegistryJob =
+      publishesToNpmJs
+        ? `
   publish-npmjs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -249,13 +270,38 @@ jobs:
       - uses: ${PUBLISHED_ACTION_REFS.checkout}
         with:
           persist-credentials: false
+      - id: detect-npm
+        name: Check if repository publishes to npmjs.com
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            let publishOverride = null;
+            let npmRegistry = ${JSON.stringify(configuredNpmRegistry)};
+            if (fs.existsSync(".github/eggy.json")) {
+              try {
+                const cfg = JSON.parse(fs.readFileSync(".github/eggy.json", "utf8"));
+                if (typeof cfg.publishPackage === "boolean") publishOverride = cfg.publishPackage;
+                if (typeof cfg.npmRegistry === "string" && cfg.npmRegistry.trim()) npmRegistry = cfg.npmRegistry.trim().toLowerCase();
+              } catch {}
+            }
+            if (publishOverride === false || npmRegistry === "github" || !fs.existsSync("package.json")) {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\\n");
+              process.exit(0);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const should = pkg.private !== true && (publishOverride === true || Boolean(pkg.name));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, \`should_publish=\${should ? "true" : "false"}\\n\`);
+          '
       - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+        if: steps.detect-npm.outputs.should_publish == 'true'
       - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        if: steps.detect-npm.outputs.should_publish == 'true'
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
       - id: pack-npm
         name: Stamp release SemVer, build, and pack npmjs.com tarball
+        if: steps.detect-npm.outputs.should_publish == 'true'
         env:
           RELEASE_TAG: \${{ github.event.release.tag_name }}
         run: |
@@ -263,19 +309,24 @@ jobs:
           CLEAN_VER="\${RELEASE_TAG#v}"
           npm version "$CLEAN_VER" --no-git-tag-version --allow-same-version
           pnpm run build --if-present
-          TARBALL=\$(npm pack --silent | tail -n 1)
+          TARBALL=\$(pnpm pack --out "%s-%v.tgz" | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA Sigstore provenance
+        if: steps.detect-npm.outputs.should_publish == 'true'
         uses: ${PUBLISHED_ACTION_REFS.attest}
         with:
           subject-path: \${{ steps.pack-npm.outputs.tarball }}
       - name: Publish signed & attested package to npmjs.com (Signed Provenance Badge)
+        if: steps.detect-npm.outputs.should_publish == 'true'
         env:
           NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}
           TARBALL_PATH: \${{ steps.pack-npm.outputs.tarball }}
           IS_PRIVATE_REPO: \${{ github.event.repository.private }}
         run: |
-          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+          HAS_NPM_TOKEN="false"
+          if [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            HAS_NPM_TOKEN="true"
+          else
             unset NODE_AUTH_TOKEN
             if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
               grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
@@ -283,15 +334,30 @@ jobs:
             fi
           fi
           if [ "$IS_PRIVATE_REPO" = "false" ]; then
-            npm publish "$TARBALL_PATH" --provenance --access public
-          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            if [ "$HAS_NPM_TOKEN" = "true" ]; then
+              npm publish "$TARBALL_PATH" --provenance --access public
+            else
+              set +e
+              NPM_PUB_OUT="$(npm publish "$TARBALL_PATH" --provenance --access public 2>&1)"
+              NPM_PUB_STATUS=$?
+              set -e
+              printf '%s\\n' "$NPM_PUB_OUT"
+              if [ "$NPM_PUB_STATUS" -ne 0 ]; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                else
+                  exit "$NPM_PUB_STATUS"
+                fi
+              fi
+            fi
+          elif [ "$HAS_NPM_TOKEN" = "true" ]; then
             echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
             npm publish "$TARBALL_PATH"
           else
             echo "::notice::Configure NPM_TOKEN (or npmjs OIDC Trusted Publishing on a public repository) to publish to npmjs.com."
           fi
 `
-      : ''
+        : ''
     files.push({
       path: '.github/workflows/package.yml',
       category: 'workflow',
@@ -328,18 +394,20 @@ jobs:
           node -e '
             const fs = require("node:fs");
             let publishOverride = null;
+            let npmRegistry = "both";
             if (fs.existsSync(".github/eggy.json")) {
               try {
                 const cfg = JSON.parse(fs.readFileSync(".github/eggy.json", "utf8"));
                 if (typeof cfg.publishPackage === "boolean") publishOverride = cfg.publishPackage;
+                if (typeof cfg.npmRegistry === "string" && cfg.npmRegistry.trim()) npmRegistry = cfg.npmRegistry.trim().toLowerCase();
               } catch {}
             }
-            if (publishOverride === false || !fs.existsSync("package.json")) {
+            if (publishOverride === false || npmRegistry === "npmjs" || !fs.existsSync("package.json")) {
               fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\\n");
               process.exit(0);
             }
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const should = publishOverride === true || (Boolean(pkg.name) && pkg.private !== true);
+            const should = pkg.private !== true && (publishOverride === true || Boolean(pkg.name));
             fs.appendFileSync(process.env.GITHUB_OUTPUT, \`should_publish=\${should ? "true" : "false"}\\n\`);
           '
       - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
@@ -360,7 +428,7 @@ jobs:
           CLEAN_VER="\${RELEASE_TAG#v}"
           npm version "$CLEAN_VER" --no-git-tag-version --allow-same-version
           pnpm run build --if-present
-          TARBALL=\$(npm pack --silent | tail -n 1)
+          TARBALL=\$(pnpm pack --out "%s-%v.tgz" | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest signed build provenance (Sigstore / GitHub Attestations)
         if: steps.detect.outputs.should_publish == 'true'
@@ -372,7 +440,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           TARBALL_PATH: \${{ steps.pack.outputs.tarball }}
-        run: npm publish "$TARBALL_PATH" --provenance
+        run: npm publish "$TARBALL_PATH" --registry "https://npm.pkg.github.com"
 ${appNpmRegistryJob}`
     })
     return files
@@ -496,7 +564,7 @@ jobs:
           use-oidc: "true"${brokerLine}${branchBlock}
 
   close-linked-issue:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request_target' && github.event.action == 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -504,6 +572,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       checks: write
+      contents: write
       issues: write
       pull-requests: write
     steps:
@@ -513,7 +582,6 @@ jobs:
 `
     })
 
-    const publishesToNpmJs = projectPublishesNpmPackage(projectType)
     const npmJsPkgJob = publishesToNpmJs
       ? `
   publish-npmjs:
@@ -543,7 +611,7 @@ jobs:
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(npm pack --silent | tail -n 1)"
+          TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA build provenance (Sigstore)
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -555,7 +623,10 @@ jobs:
           TARBALL: \${{ steps.pack.outputs.tarball }}
           IS_PRIVATE_REPO: \${{ github.event.repository.private }}
         run: |
-          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+          HAS_NPM_TOKEN="false"
+          if [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            HAS_NPM_TOKEN="true"
+          else
             unset NODE_AUTH_TOKEN
             if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
               grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
@@ -563,8 +634,23 @@ jobs:
             fi
           fi
           if [ "$IS_PRIVATE_REPO" = "false" ]; then
-            npm publish "$TARBALL" --provenance --access public
-          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            if [ "$HAS_NPM_TOKEN" = "true" ]; then
+              npm publish "$TARBALL" --provenance --access public
+            else
+              set +e
+              NPM_PUB_OUT="$(npm publish "$TARBALL" --provenance --access public 2>&1)"
+              NPM_PUB_STATUS=$?
+              set -e
+              printf '%s\\n' "$NPM_PUB_OUT"
+              if [ "$NPM_PUB_STATUS" -ne 0 ]; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                else
+                  exit "$NPM_PUB_STATUS"
+                fi
+              fi
+            fi
+          elif [ "$HAS_NPM_TOKEN" = "true" ]; then
             echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
             npm publish "$TARBALL"
           else
@@ -572,7 +658,7 @@ jobs:
           fi
 `
       : ''
-    const pkgJob = cfg.publishGithubPackages
+    const pkgJob = publishesToGitHubPackages
       ? `
   package:
     needs: [release]
@@ -603,7 +689,7 @@ jobs:
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(pnpm pack --silent | tail -n 1)"
+          TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -613,7 +699,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           TARBALL: \${{ steps.pack.outputs.tarball }}
-        run: pnpm publish "$TARBALL" --no-git-checks
+        run: npm publish "$TARBALL" --registry "https://npm.pkg.github.com"
       - id: token
         uses: ${appAction}
         with:
@@ -781,22 +867,23 @@ ${validateStep}
           github-token: \${{ steps.token.outputs.token }}${branchBlock}
 
   close-linked-issue:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.merged == true
+    if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.action == 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
       group: pr-close-\${{ github.event.pull_request.number }}
       cancel-in-progress: false
     permissions:
+      checks: write
+      contents: write
       issues: write
-      pull-requests: read
+      pull-requests: write
     steps:
 ${validateStep}
 `
   })
 
-  const publishesToNpmJsSplit = projectPublishesNpmPackage(projectType)
-  const splitNpmJsJob = publishesToNpmJsSplit
+  const splitNpmJsJob = publishesToNpmJs
     ? `
   publish-npmjs:
     needs: [release]
@@ -825,7 +912,7 @@ ${validateStep}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(npm pack --silent | tail -n 1)"
+          TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA build provenance (Sigstore)
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -837,7 +924,10 @@ ${validateStep}
           TARBALL: \${{ steps.pack.outputs.tarball }}
           IS_PRIVATE_REPO: \${{ github.event.repository.private }}
         run: |
-          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+          HAS_NPM_TOKEN="false"
+          if [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            HAS_NPM_TOKEN="true"
+          else
             unset NODE_AUTH_TOKEN
             if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
               grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
@@ -845,8 +935,23 @@ ${validateStep}
             fi
           fi
           if [ "$IS_PRIVATE_REPO" = "false" ]; then
-            npm publish "$TARBALL" --provenance --access public
-          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            if [ "$HAS_NPM_TOKEN" = "true" ]; then
+              npm publish "$TARBALL" --provenance --access public
+            else
+              set +e
+              NPM_PUB_OUT="$(npm publish "$TARBALL" --provenance --access public 2>&1)"
+              NPM_PUB_STATUS=$?
+              set -e
+              printf '%s\\n' "$NPM_PUB_OUT"
+              if [ "$NPM_PUB_STATUS" -ne 0 ]; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                else
+                  exit "$NPM_PUB_STATUS"
+                fi
+              fi
+            fi
+          elif [ "$HAS_NPM_TOKEN" = "true" ]; then
             echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
             npm publish "$TARBALL"
           else
@@ -854,7 +959,7 @@ ${validateStep}
           fi
 `
     : ''
-  const splitPkgJob = cfg.publishGithubPackages
+  const splitPkgJob = publishesToGitHubPackages
     ? `
   package:
     needs: [release]
@@ -885,7 +990,7 @@ ${validateStep}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(pnpm pack --silent | tail -n 1)"
+          TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -895,7 +1000,7 @@ ${validateStep}
         env:
           NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           TARBALL: \${{ steps.pack.outputs.tarball }}
-        run: pnpm publish "$TARBALL" --no-git-checks
+        run: npm publish "$TARBALL" --registry "https://npm.pkg.github.com"
       - id: token
         uses: ${PUBLISHED_ACTION_REFS.tokenSetup}${tokenWith}
       - name: Upload attested package to GitHub Release
@@ -990,9 +1095,9 @@ case "$branch" in
     ;;
 esac
 
-added_lines=$(git diff --cached --no-color -U0 --diff-filter=ACMR | grep -E '^\\+' | grep -Ev '^\\+\\+\\+' || true)
+added_lines=$(git -c core.quotePath=false diff --cached --no-ext-diff --no-color -U0 --diff-filter=ACMRT | awk '/^@@ /{h=1;next} /^diff --git /{h=0} h && /^\\+/{print substr($0,2)}' || true)
 
-secret_pattern='(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|"private_key"[[:space:]]*:[[:space:]]*"-----BEGIN|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{20,}|_authToken[[:space:]]*=[[:space:]]*[^[:space:]]+)'
+secret_pattern='(-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|"private_key"[[:space:]]*:[[:space:]]*"-----BEGIN|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|eggy_cli_[A-Za-z0-9_-]{20,}|tskey-(auth|client)-[A-Za-z0-9_-]{10,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|https://hooks\\.slack\\.com/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{16,}|(sk|rk)_live_[A-Za-z0-9]{20,}|(^|[^[:alnum:]_])re_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|sk-(proj|svcacct)-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|sbp_[a-f0-9]{40}|_authToken[[:space:]]*=[[:space:]]*[^$<{[:space:]][^[:space:]]*)'
 if [ -n "$added_lines" ] && printf '%s\\n' "$added_lines" | grep -Eq "$secret_pattern"; then
   echo "eggy: potential secret or credential detected in staged changes. Remove it before committing." >&2
   exit 1
@@ -1005,27 +1110,33 @@ if [ -n "$added_lines" ] && command -v node >/dev/null 2>&1; then
   fi
 fi
 
-sensitive_files=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)(\\.env(\\..+)?|[^/]*\\.(pem|key|p8|p12|pfx)|id_(rsa|ed25519|ecdsa))$' | grep -Ev '\\.env\\.example$' || true)
+sensitive_files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRT | grep -Ei '(^|/)(\\.env(\\..+)?|[^/]+\\.env|\\.dev\\.vars|master\\.key|\\.netrc|\\.pypirc|\\.git-credentials|\\.htpasswd|kubeconfig|\\.eggy-local-session\\.enc|(credentials|auth)\\.json|[^/]*(service-account|firebase-adminsdk)[^/]*\\.json|[^/]*\\.(pem|key|p8|p12|pfx|keystore|jks|kdbx|ovpn|ppk|tfstate)|[^/]*\\.tfstate\\.backup|id_(rsa|dsa|ed25519|ed25519_sk|ecdsa|ecdsa_sk))$' | grep -Eiv '(^|/)(\\.env|[^/]+\\.env)\\.(example|sample|template)$' || true)
 if [ -n "$sensitive_files" ]; then
   echo "eggy: refusing to commit sensitive files:" >&2
   echo "$sensitive_files" >&2
   exit 1
 fi
 
-if [ -f "scripts/verify-design-system.mjs" ] && command -v node >/dev/null 2>&1; then
-  node scripts/verify-design-system.mjs
-fi
+if [ "\${EGGY_VERIFIERS_ALREADY_RAN:-0}" != "1" ]; then
+  if [ -f "scripts/verify-design-system.mjs" ] && command -v node >/dev/null 2>&1; then
+    node scripts/verify-design-system.mjs
+  fi
 
-if [ -f "scripts/verify-nextjs-best-practices.mjs" ] && command -v node >/dev/null 2>&1; then
-  node scripts/verify-nextjs-best-practices.mjs
-fi
+  if [ -f "scripts/verify-nextjs-best-practices.mjs" ] && command -v node >/dev/null 2>&1; then
+    node scripts/verify-nextjs-best-practices.mjs
+  fi
 
-if [ -f "scripts/verify-backend-architecture.mjs" ] && command -v node >/dev/null 2>&1; then
-  node scripts/verify-backend-architecture.mjs
-fi
+  if [ -f "scripts/verify-backend-architecture.mjs" ] && command -v node >/dev/null 2>&1; then
+    node scripts/verify-backend-architecture.mjs
+  fi
 
-if [ -f "scripts/verify-production-readiness.mjs" ] && command -v node >/dev/null 2>&1; then
-  node scripts/verify-production-readiness.mjs
+  if [ -f "scripts/verify-production-readiness.mjs" ] && command -v node >/dev/null 2>&1; then
+    node scripts/verify-production-readiness.mjs
+  fi
+
+  if [ -f "scripts/verify-marketplace-readiness.mjs" ] && command -v node >/dev/null 2>&1; then
+    node scripts/verify-marketplace-readiness.mjs
+  fi
 fi
 
 exit 0

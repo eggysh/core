@@ -10,6 +10,16 @@ import {
   DEFAULT_DEV_ALLOWED_SOURCES,
   DEFAULT_MAIN_ALLOWED_PREFIXES,
   DEFAULT_MAIN_ALLOWED_SOURCES,
+  DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
+  DEPENDABOT_POOL_MODES,
+  DEPENDABOT_PROMOTE_DAYS,
+  DEPENDABOT_PROMOTE_MODES,
+  DEPENDABOT_PROMOTE_SCHEDULES,
+  type DependabotPoolIssueLabel,
+  type DependabotPoolMode,
+  type DependabotPromoteDay,
+  type DependabotPromoteMode,
+  type DependabotPromoteSchedule,
   type DevQueueLockMode,
   type GitopsEngineMode,
   type TargetBranchKind,
@@ -22,9 +32,102 @@ export {
   DEFAULT_DEV_ALLOWED_SOURCES,
   DEFAULT_MAIN_ALLOWED_PREFIXES,
   DEFAULT_MAIN_ALLOWED_SOURCES,
+  DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
+  DEPENDABOT_POOL_MODES,
+  DEPENDABOT_PROMOTE_DAYS,
+  DEPENDABOT_PROMOTE_MODES,
+  DEPENDABOT_PROMOTE_SCHEDULES,
+  type DependabotPoolIssueLabel,
+  type DependabotPoolMode,
+  type DependabotPromoteDay,
+  type DependabotPromoteMode,
+  type DependabotPromoteSchedule,
   type DevQueueLockMode,
   type GitopsEngineMode,
   type TargetBranchKind,
+}
+export const DEFAULT_DEPENDABOT_POOL_BRANCH = 'chore/dependabot' as const
+export const DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE = 'chore: dependabot' as const
+export const DEFAULT_DEPENDABOT_POOL_PRIORITY = 'Low' as const
+export const DEFAULT_DEPENDABOT_COOLDOWN_DAYS = 7 as const
+export const DEFAULT_DEPENDABOT_PROMOTE_MODE: DependabotPromoteMode = 'rolling-pr'
+export const DEFAULT_DEPENDABOT_PROMOTE_SCHEDULE: DependabotPromoteSchedule = 'weekly'
+export const DEFAULT_DEPENDABOT_PROMOTE_AUTO_MERGE_SCHEDULE: DependabotPromoteSchedule = 'biweekly'
+export const DEFAULT_DEPENDABOT_PROMOTE_DAY: DependabotPromoteDay = 'wednesday'
+export const DEFAULT_DEPENDABOT_PROMOTE_POOL_SOAK_HOURS = 24 as const
+export const DEFAULT_DEPENDABOT_PROMOTE_DORMANCY_DAYS = 90 as const
+export const DEPENDABOT_PAUSE_AUTOPROMOTE_LABELS = [
+  'do-not-merge',
+  'pause-automerge',
+] as const
+export const DEPENDABOT_ROLLING_PR_MARKER = '<!-- eggy-dependabot-rolling-pr -->' as const
+
+export interface DependabotPoolLabelSpec {
+  name: DependabotPoolIssueLabel
+  color: string
+  description: string
+}
+
+export const DEFAULT_DEPENDABOT_POOL_LABEL_SPECS: readonly DependabotPoolLabelSpec[] = [
+  {
+    name: 'dependencies',
+    color: '0366d6',
+    description: 'Pull requests and tracking issues that update a dependency file',
+  },
+  {
+    name: 'do-not-close',
+    color: 'b60205',
+    description: 'Managed automatically by Eggy lifecycle — do not close manually',
+  },
+] as const
+
+function encodeUrlRefPath(ref: string): string {
+  return ref
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+}
+
+function stripTrailingSlashes(raw: string): string {
+  let end = raw.length
+  while (end > 0 && raw.charCodeAt(end - 1) === 47) end -= 1
+  return raw.slice(0, end)
+}
+
+/**
+ * Builds the canonical clickable Markdown body for the `chore: dependabot` pool tracking Issue.
+ */
+export function buildDependabotPoolIssueBody(options: {
+  owner: string
+  repo: string
+  devBranch?: string
+  poolBranch?: string
+  issueTitle?: string
+  githubBaseUrl?: string
+}): string {
+  const githubBase = stripTrailingSlashes(options.githubBaseUrl || 'https://github.com')
+  const devBranch = options.devBranch?.trim() || 'dev'
+  const poolBranch = options.poolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
+  const issueTitle = options.issueTitle?.trim() || DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE
+  const repoUrl = `${githubBase}/${encodeURIComponent(options.owner)}/${encodeURIComponent(options.repo)}`
+  const poolTreeUrl = `${repoUrl}/tree/${encodeUrlRefPath(poolBranch)}`
+  const devTreeUrl = `${repoUrl}/tree/${encodeUrlRefPath(devBranch)}`
+  const compareUrl = `${repoUrl}/compare/${encodeUrlRefPath(devBranch)}...${encodeUrlRefPath(poolBranch)}`
+  const dependabotBotUrl = `${githubBase}/dependabot`
+  const depsPromoteDocsUrl = 'https://docs.eggy.sh/cli/deps#promote'
+  const dependabotPromoteDocsUrl = 'https://docs.eggy.sh/cli/dependabot#promote'
+
+  return [
+    `Automated Dependabot pool tracking issue for bot-only branch [\`${poolBranch}\`](${poolTreeUrl}).`,
+    '',
+    `- Only verified GitHub dependency bots ([\`dependabot[bot]\`](${dependabotBotUrl})) may merge into [\`${poolBranch}\`](${poolTreeUrl}).`,
+    `- Promote pooled updates into [\`${devBranch}\`](${devTreeUrl}) via [\`eggy deps promote\`](${depsPromoteDocsUrl}) (or [\`eggy dependabot promote\`](${dependabotPromoteDocsUrl})) or a manual PR titled [\`${issueTitle}\`](${compareUrl}) referencing this issue.`,
+    '',
+    '> [!IMPORTANT]',
+    `> **Do not close this issue manually.** This issue is automatically closed and [\`${poolBranch}\`](${poolTreeUrl}) is automatically deleted once pooled updates are squash-merged into [\`${devBranch}\`](${devTreeUrl}) — then Eggy automatically creates a fresh \`${issueTitle}\` issue and linked [\`${poolBranch}\`](${poolTreeUrl}) branch from [\`${devBranch}\`](${devTreeUrl}) for the next cycle.`,
+    '',
+    `<!-- eggy-existing-branch: ${poolBranch} -->`,
+  ].join('\n')
 }
 export const DEFAULT_DEV_ALLOWED_PREFIXES = DEFAULT_COMMIT_TYPES.flatMap((t) => [
   `${t}/`,
@@ -97,6 +200,7 @@ export interface BranchMatrix {
   devBranch: string
   releaseBranch?: string
   hotfixBranch: string | null
+  dependabotPoolBranch?: string | null
   devCandidates: string[]
   targets: Map<string, TargetBranchRule>
 }
@@ -137,6 +241,17 @@ export interface LinkedIssueRef {
   missing?: boolean
 }
 
+export interface ResolvedDependabotPromoteConfig {
+  mode: DependabotPromoteMode
+  schedule: DependabotPromoteSchedule
+  day: DependabotPromoteDay
+  cooldownDays: number
+  poolSoakHours: number
+  dormancyDays: number
+  autoMergeOnlyMinorPatch: boolean
+  blockOnWorkflowScriptChange: boolean
+}
+
 export interface ResolvedGitopsConfig {
   mainBranch: string
   devBranch: string
@@ -151,6 +266,9 @@ export interface ResolvedGitopsConfig {
   accountType?: 'personal' | 'organization'
   gitopsMode?: GitopsEngineMode
   devQueueLock?: DevQueueLockMode
+  dependabotMode?: DependabotPoolMode
+  dependabotPoolBranch?: string | null
+  dependabotPromote?: ResolvedDependabotPromoteConfig
   autoMerge?: boolean
 }
 
@@ -331,11 +449,244 @@ export function matchTrustedBotRule(options: {
   return null
 }
 
+/**
+ * Verifies whether a Pull Request originates from a trusted same-repo GitHub Bot
+ * (e.g. `dependabot[bot]`, `renovate[bot]`, `step-security-bot[bot]`) allowed on `targetRule`.
+ * Fork PRs and human accounts (`authorType !== 'Bot'`) always fail closed.
+ */
+export function isTrustedBotPullRequest(input: {
+  headRef: string
+  authorLogin?: string
+  authorType?: string
+  isSameRepo?: boolean
+  targetRule: TargetBranchRule | null | undefined
+}): boolean {
+  if (!input.targetRule) return false
+  return Boolean(
+    matchTrustedBotRule({
+      headRef: input.headRef,
+      authorLogin: input.authorLogin,
+      authorType: input.authorType,
+      isSameRepo: input.isSameRepo,
+      botRules: input.targetRule.allowedBots
+    })
+  )
+}
+
+/**
+ * Detects Dependabot Security Update PRs that GitHub forces onto `default_branch` (`main`)
+ * instead of `dev`, so Eggy can safely retarget them to `dev` without weakening `main` rules.
+ * Strictly requires same-repo `Bot` identity and a matching bot rule on `devBranch`.
+ */
+export function isDependabotSecurityPrTargetingMain(input: {
+  headRef: string
+  baseRef: string
+  authorLogin?: string
+  authorType?: string
+  isSameRepo?: boolean
+  config: ResolvedGitopsConfig
+}): boolean {
+  if (!input.isSameRepo || String(input.authorType ?? '').trim() !== 'Bot') {
+    return false
+  }
+  if (
+    !input.baseRef ||
+    input.baseRef !== input.config.mainBranch ||
+    input.config.devBranch === input.config.mainBranch
+  ) {
+    return false
+  }
+  const devRule = input.config.branchMatrix.targets.get(input.config.devBranch)
+  if (!devRule) return false
+  return Boolean(
+    matchTrustedBotRule({
+      headRef: input.headRef,
+      authorLogin: input.authorLogin,
+      authorType: input.authorType,
+      isSameRepo: true,
+      botRules: devRule.allowedBots
+    })
+  )
+}
+
+/**
+ * Validates a dedicated Dependabot pool branch name (e.g. `chore/dependabot`).
+ * Rejects bare `dependabot` / `dependabot/*` (fatal Git D/F ref collision with Dependabot PR head refs),
+ * protected base branches, and non-`<type>/<slug>` refs so promoting `pool -> dev` natively matches Eggy's rules.
+ */
+export function validateDependabotPoolBranch(
+  raw: unknown,
+  reserved: {
+    mainBranch: string
+    devBranch: string
+    hotfixBranch: string | null
+    /** Resolved release branch stem (e.g. `release` for `release/v*`, `chore/releases` for `chore/releases/v*`). */
+    releaseStem?: string | null
+    allowedTypes?: readonly string[]
+  }
+): string {
+  const valid = validateBranchName(raw, 'dependabot-pool-branch')
+  const lower = valid.toLowerCase()
+  if (
+    lower === 'dependabot' ||
+    lower.startsWith('dependabot/') ||
+    lower === 'renovate' ||
+    lower.startsWith('renovate/') ||
+    lower === 'stepsecurity' ||
+    lower.startsWith('stepsecurity/')
+  ) {
+    throw new GitOpsError(
+      `Invalid dependabot-pool-branch '${valid}': would collide with bot PR refs (e.g. 'dependabot/*'). Use '${DEFAULT_DEPENDABOT_POOL_BRANCH}'.`
+    )
+  }
+  const conflictsWithRef = (candidate: string, protectedRef: string | null | undefined): boolean => {
+    const cleanRef = protectedRef?.trim()
+    if (!cleanRef) return false
+    return (
+      candidate === cleanRef ||
+      candidate.startsWith(`${cleanRef}/`) ||
+      cleanRef.startsWith(`${candidate}/`)
+    )
+  }
+  if (
+    conflictsWithRef(valid, reserved.mainBranch) ||
+    conflictsWithRef(valid, reserved.devBranch) ||
+    conflictsWithRef(valid, reserved.hotfixBranch) ||
+    conflictsWithRef(valid, reserved.releaseStem?.trim() || 'release')
+  ) {
+    throw new GitOpsError(
+      `Invalid dependabot-pool-branch '${valid}': cannot conflict with protected branches.`
+    )
+  }
+  const slashIdx = valid.indexOf('/')
+  const typePrefix = slashIdx > 0 ? valid.slice(0, slashIdx) : ''
+  const allowed = reserved.allowedTypes ?? DEFAULT_COMMIT_TYPES
+  if (!typePrefix || !allowed.includes(typePrefix)) {
+    throw new GitOpsError(
+      `Invalid dependabot-pool-branch '${valid}': must use '<type>/<slug>' (e.g. '${DEFAULT_DEPENDABOT_POOL_BRANCH}').`
+    )
+  }
+  return valid
+}
+
+/**
+ * Resolves the effective target branch for Dependabot PRs (`chore/dependabot` in `branch-pool` mode,
+ * otherwise `devBranch`).
+ */
+export function resolveDependabotTargetBranch(config: ResolvedGitopsConfig): string {
+  return config.dependabotMode === 'branch-pool' && config.dependabotPoolBranch
+    ? config.dependabotPoolBranch
+    : config.devBranch
+}
+
+const MAJOR_BUMP_RANGE_RE =
+  /\bfrom[ \t]{1,8}v?([0-9]{1,8})(?:\.[0-9]{1,8}(?:\.[0-9]{1,8})?)?(?:-[0-9A-Za-z.-]{1,40})?[ \t]{1,8}to[ \t]{1,8}v?([0-9]{1,8})(?:\.[0-9]{1,8}(?:\.[0-9]{1,8})?)?(?:-[0-9A-Za-z.-]{1,40})?\b/i
+const MAJOR_BUMP_ARROW_RE =
+  /\bv?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?[ \t]{0,4}(?:->|→)[ \t]{0,4}v?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?/i
+const STRICT_SEMVER_VERSION_RE =
+  /^v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?(?:-[0-9A-Za-z.-]{1,40})?$/i
+const CANDIDATE_BUMP_RANGE_RE =
+  /\bfrom[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})/gi
+const DEPENDABOT_UPDATE_LINE_RE = /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}\S/i
+const DEPENDABOT_GROUP_UPDATE_LINE_RE = /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}the[ \t]{1,4}\S/i
+
+function trimVersionTokenEdgePunctuation(raw: string): string {
+  let start = 0
+  let end = raw.length
+  while (start < end && (raw[start] === '`' || raw[start] === '"' || raw[start] === "'")) {
+    start += 1
+  }
+  while (
+    end > start &&
+    (raw[end - 1] === '`' ||
+      raw[end - 1] === '"' ||
+      raw[end - 1] === "'" ||
+      raw[end - 1] === '.' ||
+      raw[end - 1] === ':' ||
+      raw[end - 1] === '!' ||
+      raw[end - 1] === '?')
+  ) {
+    end -= 1
+  }
+  return raw.slice(start, end)
+}
+
+/**
+ * Fail-closed classifier for Dependabot PRs: returns `true` ONLY when every version bump
+ * described in the PR title/body is strictly minor/patch (major >= 1 and same major, or 0.x with same minor).
+ * Major, major-only (`from v4 to v5`), 0.x minor, or unverified bumps without explicit SemVer ranges return `false`.
+ */
+export function isDependabotPrSafeMinorOrPatch(input: {
+  title?: string
+  headRef?: string
+  body?: string
+}): boolean {
+  const title = String(input.title ?? '').trim()
+  const body = String(input.body ?? '').trim()
+  if (!title) return false
+
+  const combined = `${title}\n${body}`
+  if (
+    /\bbreaking\b/i.test(title) ||
+    /\bmajor[ \t]{1,8}(?:update|bump|version)\b/i.test(combined) ||
+    hasMajorVersionBumpMessage(combined)
+  ) {
+    return false
+  }
+
+  if (body) {
+    for (const rawLine of body.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (
+        DEPENDABOT_UPDATE_LINE_RE.test(line) &&
+        !DEPENDABOT_GROUP_UPDATE_LINE_RE.test(line)
+      ) {
+        CANDIDATE_BUMP_RANGE_RE.lastIndex = 0
+        if (!CANDIDATE_BUMP_RANGE_RE.test(line)) {
+          return false
+        }
+      }
+    }
+  }
+
+  CANDIDATE_BUMP_RANGE_RE.lastIndex = 0
+  const candidates = [...combined.matchAll(CANDIDATE_BUMP_RANGE_RE)]
+  if (candidates.length === 0) {
+    return false
+  }
+
+  for (const m of candidates) {
+    const rawFrom = trimVersionTokenEdgePunctuation(m[1] ?? '')
+    const rawTo = trimVersionTokenEdgePunctuation(m[2] ?? '')
+    const parsedFrom = STRICT_SEMVER_VERSION_RE.exec(rawFrom)
+    const parsedTo = STRICT_SEMVER_VERSION_RE.exec(rawTo)
+    if (!parsedFrom || !parsedTo) {
+      return false
+    }
+    const oldMajor = Number(parsedFrom[1])
+    const oldMinor = Number(parsedFrom[2])
+    const newMajor = Number(parsedTo[1])
+    const newMinor = Number(parsedTo[2])
+    if (
+      !Number.isSafeInteger(oldMajor) ||
+      !Number.isSafeInteger(newMajor) ||
+      newMajor !== oldMajor
+    ) {
+      return false
+    }
+    if (oldMajor === 0 && newMinor !== oldMinor) {
+      return false
+    }
+  }
+  return true
+}
+
 export function buildBranchMatrix(options: {
   mainBranch?: string
   devBranch?: string
   releaseBranch?: string | null
   hotfixBranch?: string | null
+  dependabotPoolBranch?: string | null
   mainAllowedSources?: unknown
   mainAllowedPrefixes?: unknown
   devAllowedSources?: unknown
@@ -350,6 +701,7 @@ export function buildBranchMatrix(options: {
     devBranch = 'dev',
     releaseBranch = 'release/v*',
     hotfixBranch = 'hotfix',
+    dependabotPoolBranch = null,
     mainAllowedSources,
     mainAllowedPrefixes,
     devAllowedSources,
@@ -456,6 +808,29 @@ export function buildBranchMatrix(options: {
     sameRepoForSources: true
   })
 
+  let validPoolBranch: string | null = null
+  if (
+    dependabotPoolBranch !== undefined &&
+    dependabotPoolBranch !== null &&
+    String(dependabotPoolBranch).trim() !== '' &&
+    !isNoneKeyword(dependabotPoolBranch)
+  ) {
+    validPoolBranch = validateDependabotPoolBranch(dependabotPoolBranch, {
+      mainBranch: validMain,
+      devBranch: validDev,
+      hotfixBranch: validHotfix,
+      releaseStem: validReleaseStem,
+      allowedTypes
+    })
+    targets.set(validPoolBranch, {
+      kind: 'integration',
+      allowedSources: [],
+      allowedPrefixes: [],
+      allowedBots: [...resolvedDevBots],
+      sameRepoForSources: true
+    })
+  }
+
   if (branchMatrixJson && String(branchMatrixJson).trim()) {
     let parsedJson: unknown
     try {
@@ -520,6 +895,7 @@ export function buildBranchMatrix(options: {
     devBranch: validDev,
     releaseBranch: validReleaseStem,
     hotfixBranch: validHotfix,
+    dependabotPoolBranch: validPoolBranch,
     devCandidates: devTargetCandidates,
     targets
   }
@@ -568,6 +944,305 @@ export function parseAuthorAssociations(raw: unknown): Set<string> {
   return new Set(valid)
 }
 
+function clampIntInRange(raw: unknown, fallback: number, min: number, max: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback
+  const rounded = Math.trunc(raw)
+  if (rounded < min) return min
+  if (rounded > max) return max
+  return rounded
+}
+
+export function resolveDependabotPromoteConfig(raw: unknown): ResolvedDependabotPromoteConfig {
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  const mode: DependabotPromoteMode =
+    obj.mode === 'manual' || obj.mode === 'auto-merge' || obj.mode === 'rolling-pr'
+      ? obj.mode
+      : DEFAULT_DEPENDABOT_PROMOTE_MODE
+  const defaultSchedule: DependabotPromoteSchedule =
+    mode === 'auto-merge'
+      ? DEFAULT_DEPENDABOT_PROMOTE_AUTO_MERGE_SCHEDULE
+      : DEFAULT_DEPENDABOT_PROMOTE_SCHEDULE
+  const schedule: DependabotPromoteSchedule =
+    obj.schedule === 'weekly' || obj.schedule === 'biweekly' || obj.schedule === 'monthly'
+      ? obj.schedule
+      : defaultSchedule
+  const rawDay = typeof obj.day === 'string' ? obj.day.trim().toLowerCase() : ''
+  const day: DependabotPromoteDay =
+    rawDay === 'monday' ||
+    rawDay === 'tuesday' ||
+    rawDay === 'wednesday' ||
+    rawDay === 'thursday'
+      ? rawDay
+      : DEFAULT_DEPENDABOT_PROMOTE_DAY
+  return {
+    mode,
+    schedule,
+    day,
+    cooldownDays: clampIntInRange(obj.cooldownDays, DEFAULT_DEPENDABOT_COOLDOWN_DAYS, 1, 30),
+    poolSoakHours: clampIntInRange(
+      obj.poolSoakHours,
+      DEFAULT_DEPENDABOT_PROMOTE_POOL_SOAK_HOURS,
+      0,
+      168
+    ),
+    dormancyDays: clampIntInRange(
+      obj.dormancyDays,
+      DEFAULT_DEPENDABOT_PROMOTE_DORMANCY_DAYS,
+      14,
+      365
+    ),
+    autoMergeOnlyMinorPatch: obj.autoMergeOnlyMinorPatch !== false,
+    blockOnWorkflowScriptChange: obj.blockOnWorkflowScriptChange !== false,
+  }
+}
+
+const PROMOTE_DAY_TO_UTC_WEEKDAY: Record<DependabotPromoteDay, number> = {
+  monday: 1,
+  tuesday: 2,
+  wednesday: 3,
+  thursday: 4,
+}
+
+export function isDependabotPromoteScheduleDue(
+  policy: ResolvedDependabotPromoteConfig,
+  nowUtc: Date = new Date()
+): boolean {
+  const utcDay = nowUtc.getUTCDay()
+  if (utcDay !== PROMOTE_DAY_TO_UTC_WEEKDAY[policy.day]) return false
+  if (policy.schedule === 'weekly') return true
+  const dayOfMonth = nowUtc.getUTCDate()
+  if (policy.schedule === 'monthly') return dayOfMonth <= 7
+  return dayOfMonth <= 7 || (dayOfMonth >= 15 && dayOfMonth <= 21)
+}
+
+const SAFE_DEPENDABOT_FILE_PATTERNS: readonly RegExp[] = [
+  /(?:^|\/)(?:package\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock|bun\.lockb|npm-shrinkwrap\.json)$/,
+  /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/,
+  /^\.github\/dependabot\.ya?ml$/,
+  /(?:^|\/)(?:Dockerfile(?:\.[A-Za-z0-9_.-]+)?|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|pyproject\.toml|poetry\.lock|uv\.lock|requirements(?:-[A-Za-z0-9_.-]+)?\.txt|Gemfile|Gemfile\.lock|composer\.json|composer\.lock)$/,
+]
+
+export function isSafeDependabotAutoMergeFilePath(filename: string): boolean {
+  const clean = String(filename ?? '').trim()
+  if (!clean || clean.startsWith('/') || clean.includes('..') || /[\x00-\x1f\x7f]/.test(clean)) {
+    return false
+  }
+  return SAFE_DEPENDABOT_FILE_PATTERNS.some((re) => re.test(clean))
+}
+
+const SECURITY_ALERT_RE =
+  /\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|security\s+update|vulnerability)\b/i
+const LIFECYCLE_SCRIPT_RE =
+  /^\+\s*"(?:preinstall|install|postinstall|prepare|prepublishOnly)"\s*:/
+
+function isDependabotCommitMessageSafeMinorOrPatch(message: string): boolean {
+  const newlineIdx = message.indexOf('\n')
+  const title = newlineIdx === -1 ? message : message.slice(0, newlineIdx)
+  const body = newlineIdx === -1 ? '' : message.slice(newlineIdx + 1)
+  return isDependabotPrSafeMinorOrPatch({ title, body })
+}
+
+function hasMajorVersionBumpMessage(message: string): boolean {
+  if (/^[a-z][a-z0-9-]*(?:\([^)]+\))?!:/m.test(message) || /\bBREAKING CHANGE\b/.test(message)) {
+    return true
+  }
+  for (const re of [MAJOR_BUMP_RANGE_RE, MAJOR_BUMP_ARROW_RE]) {
+    const globalRe = new RegExp(re.source, 'gi')
+    for (const match of message.matchAll(globalRe)) {
+      if (match[1] && match[2]) {
+        const fromMajor = Number(match[1])
+        const toMajor = Number(match[2])
+        if (Number.isFinite(fromMajor) && Number.isFinite(toMajor) && toMajor > fromMajor) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+export function evaluateDependabotPromoteSafetyGuard(input: {
+  changedFiles: ReadonlyArray<{ filename: string; patch?: string }>
+  commitMessages: ReadonlyArray<string>
+  latestPoolCommitAt?: string | null
+  latestHumanDevCommitAt?: string | null
+  labels?: ReadonlyArray<string>
+  nowUtc?: Date
+  policy: ResolvedDependabotPromoteConfig
+}): {
+  safeForAutoMerge: boolean
+  hasSecurityAlert: boolean
+  dormant: boolean
+  reasons: string[]
+} {
+  const nowUtc = input.nowUtc ?? new Date()
+  const reasons: string[] = []
+  const labelsLower = new Set(
+    (input.labels ?? []).map((l) => String(l ?? '').trim().toLowerCase()).filter(Boolean)
+  )
+
+  if (
+    DEPENDABOT_PAUSE_AUTOPROMOTE_LABELS.some((pauseLabel) => labelsLower.has(pauseLabel))
+  ) {
+    reasons.push('kill-switch-label')
+  }
+
+  if (input.changedFiles.length === 0) {
+    reasons.push('no-changed-files')
+  } else {
+    for (const file of input.changedFiles) {
+      if (!isSafeDependabotAutoMergeFilePath(file.filename)) {
+        reasons.push(`non-dependency-file-changed:${file.filename}`)
+        continue
+      }
+      if (input.policy.blockOnWorkflowScriptChange && typeof file.patch === 'string' && file.patch) {
+        const addedLines = file.patch
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+        if (/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(file.filename)) {
+          for (const line of addedLines) {
+            const usesMatch = line.match(/^\+\s*(?:-\s*)?uses:\s*([^\s#]+)/)
+            const refSpec = usesMatch?.[1]?.replace(/^['"]|['"]$/g, '') || ''
+            if (
+              refSpec &&
+              !refSpec.startsWith('./') &&
+              !refSpec.startsWith('docker://') &&
+              !/@[0-9a-f]{40}\b/i.test(refSpec)
+            ) {
+              reasons.push(`unpinned-workflow-action:${file.filename}`)
+              break
+            }
+          }
+        } else if (/(?:^|\/)package\.json$/.test(file.filename)) {
+          if (addedLines.some((line) => LIFECYCLE_SCRIPT_RE.test(line))) {
+            reasons.push(`package-lifecycle-script-modified:${file.filename}`)
+          }
+        }
+      }
+    }
+  }
+
+  if (input.policy.autoMergeOnlyMinorPatch) {
+    const messages = input.commitMessages.map((msg) => String(msg ?? '').trim())
+    if (messages.some((msg) => hasMajorVersionBumpMessage(msg))) {
+      reasons.push('major-version-bump-detected')
+    } else if (
+      messages.length === 0 ||
+      messages.some((msg) => !isDependabotCommitMessageSafeMinorOrPatch(msg))
+    ) {
+      // Fail closed: require POSITIVE minor/patch evidence (explicit `from X to Y` ranges)
+      // using the same rules as `isDependabotPrSafeMinorOrPatch` (0.x minor bumps are breaking).
+      reasons.push('unverified-or-non-minor-patch-version-bump')
+    }
+  }
+
+  if (input.policy.poolSoakHours > 0 && input.latestPoolCommitAt) {
+    const parsedPoolDate = Date.parse(input.latestPoolCommitAt)
+    if (Number.isFinite(parsedPoolDate)) {
+      const elapsedHours = (nowUtc.getTime() - parsedPoolDate) / (60 * 60 * 1000)
+      if (elapsedHours < input.policy.poolSoakHours) {
+        reasons.push('pool-soak-time-pending')
+      }
+    }
+  }
+
+  let dormant = false
+  if (input.latestHumanDevCommitAt) {
+    const parsedDevDate = Date.parse(input.latestHumanDevCommitAt)
+    if (Number.isFinite(parsedDevDate)) {
+      const elapsedDays = (nowUtc.getTime() - parsedDevDate) / (24 * 60 * 60 * 1000)
+      if (elapsedDays > input.policy.dormancyDays) {
+        dormant = true
+        reasons.push('repo-dormant')
+      }
+    }
+  }
+
+  const hasSecurityAlert =
+    labelsLower.has('security') ||
+    input.commitMessages.some((msg) => SECURITY_ALERT_RE.test(String(msg ?? '')))
+
+  return {
+    safeForAutoMerge: reasons.length === 0,
+    hasSecurityAlert,
+    dormant,
+    reasons,
+  }
+}
+
+export function buildDependabotRollingPrBody(input: {
+  owner: string
+  repo: string
+  devBranch?: string
+  poolBranch?: string
+  issueNumber: number
+  commits: ReadonlyArray<{ sha: string; message: string }>
+  changedFiles: ReadonlyArray<{ filename: string }>
+  policy: ResolvedDependabotPromoteConfig
+  guard: {
+    safeForAutoMerge: boolean
+    hasSecurityAlert: boolean
+    dormant: boolean
+    reasons: string[]
+  }
+  githubBaseUrl?: string
+}): string {
+  const githubBase = stripTrailingSlashes(input.githubBaseUrl || 'https://github.com')
+  const devBranch = input.devBranch?.trim() || 'dev'
+  const poolBranch = input.poolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
+  const repoUrl = `${githubBase}/${encodeURIComponent(input.owner)}/${encodeURIComponent(input.repo)}`
+  const poolTreeUrl = `${repoUrl}/tree/${encodeUrlRefPath(poolBranch)}`
+  const devTreeUrl = `${repoUrl}/tree/${encodeUrlRefPath(devBranch)}`
+  const compareUrl = `${repoUrl}/compare/${encodeUrlRefPath(devBranch)}...${encodeUrlRefPath(poolBranch)}`
+  const depsPromoteDocsUrl = 'https://docs.eggy.sh/cli/deps#promote'
+
+  const summaryLines = [
+    `Rolling dependency promotion from [\`${poolBranch}\`](${poolTreeUrl}) into [\`${devBranch}\`](${devTreeUrl}) ([compare diff](${compareUrl})).`,
+    '',
+    `- **Promotion mode:** \`${input.policy.mode}\` (\`${input.policy.schedule}\` on \`${input.policy.day}\` UTC, \`${input.policy.cooldownDays}-day\` Dependabot supply-chain cooldown).`,
+    `- **CLI shortcut:** [\`eggy deps promote\`](${depsPromoteDocsUrl}).`,
+  ]
+
+  if (input.guard.hasSecurityAlert) {
+    summaryLines.push(
+      '',
+      '> [!WARNING]',
+      '> **Security Advisory Fast-Track:** One or more pooled commits address a security advisory/CVE. Review the diff and merge promptly.'
+    )
+  }
+
+  if (input.guard.reasons.length > 0) {
+    summaryLines.push(
+      '',
+      '> [!NOTE]',
+      `> **Auto-merge guardrail hold:** \`${input.guard.reasons.join('`, `')}\` — awaiting explicit maintainer review before squash-merging into [\`${devBranch}\`](${devTreeUrl}).`
+    )
+  }
+
+  const maxFiles = 20
+  const displayedFiles = input.changedFiles.slice(0, maxFiles)
+  if (displayedFiles.length > 0) {
+    summaryLines.push('', '### Changed Files', '')
+    for (const file of displayedFiles) {
+      summaryLines.push(`- \`${file.filename}\``)
+    }
+    if (input.changedFiles.length > maxFiles) {
+      summaryLines.push(`- _...and ${input.changedFiles.length - maxFiles} more file(s)_`)
+    }
+  }
+
+  const baseDescription = buildPrDescription({
+    issue: { number: input.issueNumber, title: DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE },
+    commits: input.commits,
+    existingBody: summaryLines.join('\n'),
+  })
+
+  return `${baseDescription}\n\n${DEPENDABOT_ROLLING_PR_MARKER}`
+}
+
 export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsConfig {
   if (!rawJson || !rawJson.trim()) {
     const allowedTypes = [...DEFAULT_COMMIT_TYPES]
@@ -581,7 +1256,10 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
       allowedTypes,
       syncFloatingTags: true,
       branchAuthorAssociations: new Set(DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS),
-      requiredChecks: []
+      requiredChecks: [],
+      dependabotMode: 'draft-pool',
+      dependabotPoolBranch: null,
+      dependabotPromote: resolveDependabotPromoteConfig(undefined),
     }
   }
 
@@ -591,7 +1269,9 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
 
   let parsed: unknown
   try {
-    parsed = JSON.parse(rawJson)
+    parsed = JSON.parse(rawJson, (key, value) =>
+      key === '__proto__' || key === 'constructor' || key === 'prototype' ? undefined : value
+    )
   } catch {
     throw new GitOpsError('Invalid JSON in .github/eggy.json.')
   }
@@ -601,6 +1281,18 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
 
   const cfg = parsed as Record<string, unknown>
   const allowedTypes = parseAllowedTypes(cfg.allowedTypes)
+  const dependabotMode: DependabotPoolMode =
+    cfg.dependabotMode === 'auto-merge'
+      ? 'auto-merge'
+      : cfg.dependabotMode === 'branch-pool'
+        ? 'branch-pool'
+        : 'draft-pool'
+  const rawPoolBranch =
+    dependabotMode === 'branch-pool'
+      ? typeof cfg.dependabotPoolBranch === 'string' && cfg.dependabotPoolBranch.trim()
+        ? cfg.dependabotPoolBranch
+        : DEFAULT_DEPENDABOT_POOL_BRANCH
+      : null
   const branchMatrix = buildBranchMatrix({
     mainBranch: typeof cfg.mainBranch === 'string' ? cfg.mainBranch : 'main',
     devBranch: typeof cfg.devBranch === 'string' ? cfg.devBranch : 'dev',
@@ -611,6 +1303,7 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
         : typeof cfg.hotfixBranch === 'string'
           ? cfg.hotfixBranch
           : 'hotfix',
+    dependabotPoolBranch: rawPoolBranch,
     mainAllowedSources: cfg.mainAllowedSources,
     mainAllowedPrefixes: cfg.mainAllowedPrefixes,
     devAllowedSources: cfg.devAllowedSources,
@@ -664,6 +1357,7 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
     devBranch: branchMatrix.devBranch,
     releaseBranch: branchMatrix.releaseBranch,
     hotfixBranch: branchMatrix.hotfixBranch,
+    dependabotPoolBranch: branchMatrix.dependabotPoolBranch ?? null,
     branchMatrix,
     allowedTypes,
     syncFloatingTags: cfg.syncFloatingTags !== false,
@@ -672,6 +1366,8 @@ export function resolveRepoEggyConfig(rawJson: string | null): ResolvedGitopsCon
     botReviewer,
     accountType,
     autoMerge,
+    dependabotMode,
+    dependabotPromote: resolveDependabotPromoteConfig(cfg.dependabotPromote),
     ...(gitopsMode ? { gitopsMode } : {}),
     ...(devQueueLock ? { devQueueLock } : {})
   }
@@ -1257,6 +1953,25 @@ function matchesAnyPrefix(branchName: string, prefixes: readonly string[]): bool
   return prefixes.some((prefix) => value.startsWith(prefix) && value.length > prefix.length)
 }
 
+export function doesWorkBranchMatchParsedTitle(
+  headRef: string,
+  parsedTitle: Extract<ParsedIssueOrPrTitle, { kind: 'work' }>,
+  linkedIssueNumber?: number | null
+): boolean {
+  const cleanHead = String(headRef ?? '').trim()
+  if (!cleanHead) return false
+  if (cleanHead === parsedTitle.branchName) return true
+  if (
+    typeof linkedIssueNumber === 'number' &&
+    Number.isSafeInteger(linkedIssueNumber) &&
+    linkedIssueNumber >= 1 &&
+    cleanHead === `${parsedTitle.branchName}-${linkedIssueNumber}`
+  ) {
+    return true
+  }
+  return false
+}
+
 export function resolveTargetBranchRule(
   matrix: BranchMatrix,
   baseRef: string
@@ -1297,6 +2012,7 @@ export function validatePullRequest(options: {
   devBranch?: string
   releaseBranch?: string | null
   hotfixBranch?: string | null
+  dependabotPoolBranch?: string | null
   allowedTypes?: readonly string[]
   branchMatrix?: BranchMatrix | null
   isSameRepo?: boolean
@@ -1320,6 +2036,7 @@ export function validatePullRequest(options: {
     devBranch = 'dev',
     releaseBranch = 'release/v*',
     hotfixBranch = 'hotfix',
+    dependabotPoolBranch = null,
     allowedTypes = DEFAULT_COMMIT_TYPES,
     branchMatrix = null,
     isSameRepo = true,
@@ -1339,6 +2056,7 @@ export function validatePullRequest(options: {
       devBranch,
       releaseBranch,
       hotfixBranch,
+      dependabotPoolBranch,
       allowedTypes
     })
   const releaseStem =
@@ -1405,6 +2123,19 @@ export function validatePullRequest(options: {
     }
   }
 
+  const isPoolPromotionTarget =
+    Boolean(matrix.dependabotPoolBranch) &&
+    headRef === matrix.dependabotPoolBranch &&
+    matrix.devCandidates.includes(baseRef)
+  if (isPoolPromotionTarget && !isSameRepo) {
+    errors.push(
+      `Pull Requests from '${headRef}' into '${baseRef}' must originate from the same repository, not a fork.`
+    )
+    return { ok: false, errors, parsedTitle: null }
+  }
+  const isValidDependabotPoolPromotion =
+    isPoolPromotionTarget && isSameRepo && title === DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE
+
   if (String(authorType).trim() === 'Bot' && !matchedBot) {
     errors.push(`Bot '${authorLogin}' from branch '${headRef}' is not permitted to target '${baseRef}'.`)
     return { ok: false, errors, parsedTitle: null }
@@ -1444,7 +2175,8 @@ export function validatePullRequest(options: {
   }
 
   const sourceMatched =
-    targetRule.allowedSources.includes(headRef) && (!targetRule.sameRepoForSources || isSameRepo)
+    (targetRule.allowedSources.includes(headRef) || isValidDependabotPoolPromotion) &&
+    (!targetRule.sameRepoForSources || isSameRepo)
   const prefixMatched =
     matchesAnyPrefix(headRef, targetRule.allowedPrefixes) &&
     (!targetRule.sameRepoForSources || targetRule.kind !== 'release' || isSameRepo)
@@ -1548,6 +2280,16 @@ export function validatePullRequest(options: {
         errors.push(
           `Branch '${headRef}' must match commit type '${parsedTitle.type}${parsedTitle.breaking ? '!' : ''}:' (expected prefix '${expectedHotfixPrefix}').`
         )
+      } else if (!sourceMatched && prefixMatched) {
+        const linkedIssueNum =
+          linkedIssues.length === 1 && !linkedIssues[0]!.isPullRequest
+            ? linkedIssues[0]!.number
+            : null
+        if (!doesWorkBranchMatchParsedTitle(headRef, parsedTitle, linkedIssueNum)) {
+          errors.push(
+            `Branch '${headRef}' must match Issue/Pull Request title "${title}" 1:1 (expected branch '${parsedTitle.branchName}').`
+          )
+        }
       }
     }
   } else if (targetRule.kind === 'integration') {
@@ -1562,6 +2304,11 @@ export function validatePullRequest(options: {
       if (typedPrefixes.length > 0) {
         const expectedPrefix = `${parsedTitle.type}/`
         const breakingPrefix = `${parsedTitle.type}-breaking/`
+        const isSystemSyncBranch =
+          Boolean(isSameRepo) &&
+          (baseRef === matrix.devBranch || matrix.devCandidates.includes(baseRef)) &&
+          headRef.startsWith('chore/sync-') &&
+          parsedTitle.type === 'chore'
         if (!targetRule.allowedPrefixes.includes(expectedPrefix)) {
           errors.push(
             `Pull Requests targeting '${baseRef}' must use ${typedPrefixes.map((p) => `'${p.slice(0, -1)}: ...'`).join(', ')} (got "${title}").`
@@ -1575,6 +2322,16 @@ export function validatePullRequest(options: {
           errors.push(
             `Branch '${headRef}' must match commit type '${parsedTitle.type}${parsedTitle.breaking ? '!' : ''}:' (expected prefix '${parsedTitle.breaking ? breakingPrefix : expectedPrefix}').`
           )
+        } else if (!isSystemSyncBranch) {
+          const linkedIssueNum =
+            linkedIssues.length === 1 && !linkedIssues[0]!.isPullRequest
+              ? linkedIssues[0]!.number
+              : null
+          if (!doesWorkBranchMatchParsedTitle(headRef, parsedTitle, linkedIssueNum)) {
+            errors.push(
+              `Branch '${headRef}' must match Issue/Pull Request title "${title}" 1:1 (expected branch '${parsedTitle.branchName}').`
+            )
+          }
         }
       }
     }

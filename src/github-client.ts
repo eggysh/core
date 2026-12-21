@@ -16,6 +16,89 @@ export class GitopsRuntimeError extends Error {
   }
 }
 
+const MAX_RESPONSE_BYTES = 10 * 1024 * 1024
+const REBIND_WILDCARD_DOMAIN_RE = /\.(?:nip|sslip|xip|localtest|lvh)\.me$|\.(?:nip|sslip|xip)\.io$/i
+
+function isDisallowedNonLoopbackHost(rawHost: string): boolean {
+  let host = rawHost.toLowerCase().replace(/^\[|\]$/g, '')
+  while (host.endsWith('.')) host = host.slice(0, -1)
+  if (!host || host.endsWith('.internal') || host.endsWith('.local') || REBIND_WILDCARD_DOMAIN_RE.test(host)) {
+    return true
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1])
+    const b = Number(ipv4Match[2])
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    )
+  }
+  if (host.includes(':')) {
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
+    if (mapped) {
+      const high = parseInt(mapped[1]!, 16)
+      const low = parseInt(mapped[2]!, 16)
+      return isDisallowedNonLoopbackHost([high >> 8, high & 0xff, low >> 8, low & 0xff].join('.'))
+    }
+    if (host === '::' || host === '::1') {
+      return true
+    }
+    const firstHextetRaw = host.slice(0, host.indexOf(':'))
+    if (/^[0-9a-f]{1,4}$/.test(firstHextetRaw)) {
+      const firstHextet = parseInt(firstHextetRaw, 16)
+      // Reject full IPv6 ULA (fc00::/7), link-local (fe80::/10 -> 0xfe80..0xfebf),
+      // deprecated site-local (fec0::/10 -> 0xfec0..0xfeff), and multicast (ff00::/8).
+      if (
+        (firstHextet & 0xfe00) === 0xfc00 ||
+        (firstHextet & 0xffc0) === 0xfe80 ||
+        (firstHextet & 0xffc0) === 0xfec0 ||
+        (firstHextet & 0xff00) === 0xff00
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+  return false
+}
+
+async function readBoundedResponseText(res: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
+  if (!res.body) {
+    const text = await res.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new GitopsRuntimeError(`GitHub API response exceeded ${maxBytes} bytes limit.`)
+    }
+    return text
+  }
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) {
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new GitopsRuntimeError(`GitHub API response exceeded ${maxBytes} bytes limit.`)
+        }
+        chunks.push(value)
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, total))
+}
+
 function validateEndpointUrl(name: string, rawUrl: string): string {
   let url: URL
   try {
@@ -32,6 +115,9 @@ function validateEndpointUrl(name: string, rawUrl: string): string {
   const isLoopback = LOOPBACK_HOSTS.has(url.hostname)
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new AppHttpError(500, `${name} must use HTTPS.`)
+  }
+  if (!isLoopback && isDisallowedNonLoopbackHost(url.hostname)) {
+    throw new AppHttpError(500, `${name} points to a disallowed private or rebinding host.`)
   }
   return url.toString().replace(/\/+$/, '')
 }
@@ -151,6 +237,9 @@ export function createGitopsGitHubClient(options: {
     'GITHUB_GRAPHQL_URL',
     options.graphqlUrl || `${baseApi}/graphql`
   )
+  if (new URL(baseGraphql).hostname.toLowerCase() !== new URL(baseApi).hostname.toLowerCase()) {
+    throw new AppHttpError(500, 'GITHUB_GRAPHQL_URL host must match GITHUB_API_URL host.')
+  }
   const baseServer = validateEndpointUrl(
     'GITHUB_SERVER_URL',
     options.serverUrl || 'https://github.com'
@@ -186,7 +275,7 @@ export function createGitopsGitHubClient(options: {
       )
     }
 
-    const text = await res.text()
+    const text = await readBoundedResponseText(res)
     let data: T | null = null
     try {
       data = text ? (JSON.parse(text) as T) : null
@@ -222,7 +311,23 @@ export function createGitopsGitHubClient(options: {
         errors: [{ message: err instanceof Error ? err.message : String(err) }]
       }
     }
-    const json = (await res.json().catch(() => ({}))) as { data?: T; errors?: unknown[] }
+    let text: string
+    try {
+      text = await readBoundedResponseText(res)
+    } catch (err) {
+      return {
+        status: res.status,
+        ok: false,
+        data: null,
+        errors: [{ message: err instanceof Error ? err.message : String(err) }]
+      }
+    }
+    let json: { data?: T; errors?: unknown[] } = {}
+    try {
+      json = text ? (JSON.parse(text) as { data?: T; errors?: unknown[] }) : {}
+    } catch {
+      json = {}
+    }
     return {
       status: res.status,
       ok: res.ok && !json.errors?.length,

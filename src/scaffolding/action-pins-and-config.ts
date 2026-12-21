@@ -40,20 +40,32 @@ import {
 import {
   DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
   DEFAULT_COMMIT_TYPES,
+  DEFAULT_DEPENDABOT_POOL_BRANCH,
   DEFAULT_DEV_ALLOWED_BOTS,
   DEFAULT_HOTFIX_BRANCH_PATTERN,
   DEFAULT_RELEASE_BRANCH_PATTERN,
+  type DependabotPoolMode,
+  extractVersionedBranchStem,
   formatOptionalHotfixBranchPattern,
   formatVersionedBranchPattern,
   GitOpsError,
+  resolveDependabotPromoteConfig,
+  type ResolvedDependabotPromoteConfig,
   validateBranchName,
+  validateDependabotPoolBranch,
 } from '../gitops.ts'
 import { normalizeBrokerUrl } from '../oidc-client.ts'
 import type { DynamicPolicyRule } from '../policy.ts'
 import {
+  resolveExplicitFourStageDomains,
+  resolveFourStageCustomDomains,
+} from '../presets/preset-state-and-matrix.ts'
+import {
   createDefaultShadcnConfiguration,
   projectHasBackend,
   projectHasWebFrontend,
+  projectPublishesGitHubApp,
+  projectPublishesNpmPackage,
   validateProjectType,
   validateShadcnConfiguration,
   type ShadcnUiConfiguration,
@@ -153,12 +165,12 @@ export const PUBLISHED_ACTION_REFS = {
     'sigstore/cosign-installer@3454372f43399081ed03b604cbefbe029fe80a16 # v3.8.1',
   tailscale:
     'tailscale/github-action@39453e845c2eb9bdd8fb9bf2fb2ad6b8be93640a # v3.2.0',
-  codecov: 'codecov/codecov-action@671740ac38dd9b0130fbe1cec585b89eea48d3de # v5.5.2',
+  codecov: 'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1',
   dependencyReview:
-    'actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0',
-  codeqlInit: 'github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+    'actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1',
+  codeqlInit: 'github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7',
   codeqlAnalyze:
-    'github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5',
+    'github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7',
   tokenSetup: 'mnrendra/eggy-token-setup@6398dd3fea1f931eb2cfbdfa073aa44992135f49 # v0.1.0',
   gitops: 'mnrendra/eggy-gitops@2ab9954e11e7c3f341d5043d3dcd012f1b813652 # v0.1.1',
   eggyAppPlaceholder: 'eggysh/gitops@0000000000000000000000000000000000000000 # v0.1.0'
@@ -168,7 +180,50 @@ export function buildProductionReadinessMarkdown(options: {
   repoName: string
   mainBranch: string
   devBranch: string
+  dependabotTargetBranch?: string
+  dependabotCooldownDays?: number
+  projectType?: EggyProjectType
 }): string {
+  const dependabotTarget = options.dependabotTargetBranch?.trim() || options.devBranch
+  const cooldownDays =
+    typeof options.dependabotCooldownDays === 'number' && Number.isFinite(options.dependabotCooldownDays)
+      ? Math.max(1, Math.min(30, Math.trunc(options.dependabotCooldownDays)))
+      : 7
+  const projectType = options.projectType
+  const isPackageOrCli = projectType === 'cli' || projectType === 'npm-library'
+  const isGitHubAction = projectType === 'github-action'
+  const section2 = isPackageOrCli
+    ? `## 2. Production Package & CLI Security & Reliability Invariants
+
+1. **Zero Secret Leakage, Safe Subprocesses, & Remote Transport Hygiene:**
+   - Never commit \`.env*\` (except \`.env.example\` with non-secret placeholders), private keys (\`*.pem\`, \`*.key\`), or credentials, and never accept tokens via CLI flags (\`ps\`-visible) or write credentials into \`.git/config\`.
+   - Execute external subprocesses exclusively via \`execFileSync\` / \`execFile\` with fixed argument arrays (\`shell: false\`) and enforce strict Git remote transport and input validation.
+2. **Hardened Outbound HTTP & Bounded Streams:**
+   - Enforce HTTPS on outbound API endpoints (loopback HTTP allowed only in local tests), set \`redirect: "error"\`, apply explicit \`AbortSignal.timeout(...)\` on every \`fetch\`, and bound response body reads before JSON parsing.
+3. **Deterministic Builds & Provenance Publishing:**
+   - Keep builds reproducible under \`pnpm\`, forbid \`package-lock.json\` / \`yarn.lock\`, validate package contents via \`pnpm pack --dry-run\`, and publish only through governed SemVer release workflows with Sigstore build provenance attestation.`
+    : isGitHubAction
+      ? `## 2. Production GitHub Action Security & Reliability Invariants
+
+1. **Untrusted Event Isolation & Zero Script Injection:**
+   - Treat all Pull Request titles, bodies, branch names, and issue comments as untrusted input; never execute untrusted PR code inside privileged workflows or interpolate event payloads directly into shell scripts.
+2. **Least-Privilege OIDC Token Lifecycle & Secret Scrubbing:**
+   - Mint short-lived, single-repository GitHub App tokens via OIDC (\`https://api.eggy.sh\`) or minimal \`GITHUB_TOKEN\` scopes, mask tokens in logs, and revoke installation tokens in \`runs.post\`.
+3. **Hardened Outbound HTTP & Fail-Closed GitOps Gates:**
+   - Enforce HTTPS with \`redirect: "error"\` and \`AbortSignal.timeout(...)\` on every GitHub/OIDC API request, bound response bodies, and fail closed on malformed \`.github/eggy.json\` or policy mismatches.`
+      : `## 2. Production Security, Reliability, & Observability Invariants
+
+1. **Zero Secret Leakage, Fail-Closed CSRF, & OAuth Account-Linking Safety:**
+   - Never commit \`.env*\` (except \`.env.example\` with non-secret placeholders), private keys (\`*.pem\`, \`*.key\`), or credentials.
+   - Validate environment configuration at startup, enforce strong signing secrets (>= 32 chars in production), pin canonical origins (\`APP_URL\` / \`AUTH_BASE_URL\`) against Host-header poisoning, require a valid matching \`Origin\` or \`Referer\` header on state-changing cookie mutations, clear unverified pre-registered password credentials + sessions on initial verified OAuth linking, require current-password confirmation on email changes, and read bounded request streams before JSON/HMAC verification.
+2. **Trusted-Proxy Rate Limiting & Two-Phase Anti-Replay Idempotency:**
+   - Extract rate-limit client IPs from trusted reverse-proxy hops (\`x-vercel-forwarded-for\` or rightmost \`TRUSTED_PROXY_HOPS\` of \`x-forwarded-for\`), enforce sliding-window rate limits (\`429 Too Many Requests\` + \`Retry-After\`), and deduplicate webhook/token replay IDs (\`X-GitHub-Delivery\`, \`svix-id\`, \`jti\`) while rolling back webhook delivery locks on transient \`>= 500\` errors.
+3. **Defense-in-Depth HTTP Security Headers & Request Correlation:**
+   - Emit \`Strict-Transport-Security\`, \`Content-Security-Policy\`, \`X-Content-Type-Options: nosniff\`, \`X-Frame-Options: DENY\`, \`Cross-Origin-Opener-Policy: same-origin\`, \`Permissions-Policy\`, and \`Cache-Control: no-store\` on dynamic/API responses.
+   - Propagate and echo \`X-Request-Id\` across frontend, backend, and sanitized error responses without leaking internal stack traces.
+4. **Health Probes, Timeouts, & Serverless Resilience:**
+   - Apply explicit \`AbortSignal.timeout(...)\` and \`redirect: "error"\` on outbound \`fetch\` calls, \`await\` audit/sync persistence before returning serverless responses, verify live database/capability readiness on health endpoints, and evict rejected cold-start promises so serverless containers recover automatically.`
+
   return `# GitHub & Production Readiness Specification (Non-Negotiable)
 
 This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, Observability, and Production Readiness specification** for **${options.repoName}**. Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass \`node scripts/verify-production-readiness.mjs\`.
@@ -184,24 +239,13 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
 3. **Zero Workflow Script Injection:**
    - Never interpolate untrusted GitHub event expressions (\`github.event.issue.title\`, \`github.event.issue.body\`, \`github.event.pull_request.title\`, \`github.event.pull_request.body\`, \`github.event.comment.body\`, \`github.head_ref\`) directly inside \`run:\` shell scripts. Pass values exclusively through \`env:\` variables or verified Node 24 actions.
 4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
-   - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates targeting \`${options.devBranch}\` active.
-5. **Repository Governance & Signed GitOps Discipline:**
-   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, and run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`).
+   - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates with a ${cooldownDays}-day supply-chain cooldown targeting \`${dependabotTarget}\` active.
+5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`):**
+   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
 ---
 
-## 2. Production Security, Reliability, & Observability Invariants
-
-1. **Zero Secret Leakage, Fail-Closed CSRF, & OAuth Account-Linking Safety:**
-   - Never commit \`.env*\` (except \`.env.example\` with non-secret placeholders), private keys (\`*.pem\`, \`*.key\`), or credentials.
-   - Validate environment configuration at startup, enforce strong signing secrets (>= 32 chars in production), pin canonical origins (\`APP_URL\` / \`AUTH_BASE_URL\`) against Host-header poisoning, require a valid matching \`Origin\` or \`Referer\` header on state-changing cookie mutations, clear unverified pre-registered password credentials + sessions on initial verified OAuth linking, require current-password confirmation on email changes, and read bounded request streams before JSON/HMAC verification.
-2. **Trusted-Proxy Rate Limiting & Two-Phase Anti-Replay Idempotency:**
-   - Extract rate-limit client IPs from trusted reverse-proxy hops (\`x-vercel-forwarded-for\` or rightmost \`TRUSTED_PROXY_HOPS\` of \`x-forwarded-for\`), enforce sliding-window rate limits (\`429 Too Many Requests\` + \`Retry-After\`), and deduplicate webhook/token replay IDs (\`X-GitHub-Delivery\`, \`svix-id\`, \`jti\`) while rolling back webhook delivery locks on transient \`>= 500\` errors.
-3. **Defense-in-Depth HTTP Security Headers & Request Correlation:**
-   - Emit \`Strict-Transport-Security\`, \`Content-Security-Policy\`, \`X-Content-Type-Options: nosniff\`, \`X-Frame-Options: DENY\`, \`Cross-Origin-Opener-Policy: same-origin\`, \`Permissions-Policy\`, and \`Cache-Control: no-store\` on dynamic/API responses.
-   - Propagate and echo \`X-Request-Id\` across frontend, backend, and sanitized error responses without leaking internal stack traces.
-4. **Health Probes, Timeouts, & Serverless Resilience:**
-   - Apply explicit \`AbortSignal.timeout(...)\` and \`redirect: "error"\` on outbound \`fetch\` calls, \`await\` audit/sync persistence before returning serverless responses, verify live database/capability readiness on health endpoints, and evict rejected cold-start promises so serverless containers recover automatically.
+${section2}
 `
 }
 
@@ -219,6 +263,7 @@ function fail(msg) {
 
 for (const reqFile of [
   "eggy/README.md",
+  "eggy/GITFLOW_STRICT.md",
   "eggy/AI_AUTOPILOT.md",
   "eggy/PRODUCTION_READINESS.md",
   "eggy/THIRD_PARTY_STACK.md",
@@ -239,13 +284,21 @@ for (const reqFile of [
 }
 
 for (const [docPath, marker] of [
+  ["AGENTS.md", "eggy/GITFLOW_STRICT.md"],
   ["AGENTS.md", "eggy/PRODUCTION_READINESS.md"],
   ["AGENTS.md", "eggy/AI_AUTOPILOT.md"],
+  ["AGENTS.md", "eggy commit"],
+  ["eggy/GITFLOW_STRICT.md", "eggy commit"],
+  ["eggy/AI_AUTOPILOT.md", "eggy commit"],
+  ["CLAUDE.md", "@eggy/GITFLOW_STRICT.md"],
   ["CLAUDE.md", "@eggy/PRODUCTION_READINESS.md"],
   ["CLAUDE.md", "@eggy/AI_AUTOPILOT.md"],
+  ["GEMINI.md", "@eggy/GITFLOW_STRICT.md"],
   ["GEMINI.md", "@eggy/PRODUCTION_READINESS.md"],
   ["GEMINI.md", "@eggy/AI_AUTOPILOT.md"],
+  [".github/copilot-instructions.md", "eggy/GITFLOW_STRICT.md"],
   [".github/copilot-instructions.md", "eggy/PRODUCTION_READINESS.md"],
+  [".github/copilot-instructions.md", "eggy commit"],
 ]) {
   const full = join(ROOT_DIR, docPath);
   if (existsSync(full)) {
@@ -521,6 +574,14 @@ export interface EggyUserConfiguration {
   merger?: MergerFeatureConfiguration
   coolify?: CoolifyHostingConfiguration
   vercel?: VercelHostingConfiguration
+  publishPackage?: boolean
+  npmRegistry?: 'npmjs' | 'github' | 'both'
+  domains?: {
+    production: string
+    staging?: string
+    hotfix?: string
+    development?: string
+  } | null
 
   // Architecture & Workflow Mode
   workflowMode: EggyWorkflowMode
@@ -533,6 +594,9 @@ export interface EggyUserConfiguration {
   devBranch: string
   releaseBranch?: string
   hotfixBranch: string
+  dependabotMode?: DependabotPoolMode
+  dependabotPoolBranch?: string | null
+  dependabotPromote?: Partial<ResolvedDependabotPromoteConfig>
   mainAllowedSources: string[]
   devAllowedSources: string[]
   allowedTypes: string[]
@@ -665,6 +729,39 @@ export interface GeneratedConfigFile {
   encoding?: 'utf-8' | 'base64'
 }
 
+export function resolveEffectiveScaffoldingDependabotConfig(
+  cfg: Pick<EggyUserConfiguration, 'workflowMode' | 'dependabotMode' | 'dependabotPoolBranch'> &
+    Partial<Pick<EggyUserConfiguration, 'mainBranch' | 'devBranch' | 'hotfixBranch' | 'releaseBranch' | 'allowedTypes'>>
+): { dependabotMode: DependabotPoolMode; dependabotPoolBranch: string | null } {
+  const dependabotMode: DependabotPoolMode =
+    cfg.dependabotMode ?? (cfg.workflowMode === 'app' ? 'branch-pool' : 'draft-pool')
+  if (dependabotMode !== 'branch-pool') {
+    return { dependabotMode, dependabotPoolBranch: null }
+  }
+  const rawPool = cfg.dependabotPoolBranch?.trim() || DEFAULT_DEPENDABOT_POOL_BRANCH
+  const mainBranch = cfg.mainBranch?.trim() || 'main'
+  const devBranch = cfg.devBranch?.trim() || 'dev'
+  const rawHotfix = typeof cfg.hotfixBranch === 'string' ? cfg.hotfixBranch.trim() : 'hotfix'
+  const hotfixBranch =
+    !rawHotfix || rawHotfix.toLowerCase() === 'none'
+      ? null
+      : extractVersionedBranchStem(rawHotfix, 'hotfix-branch')
+  const rawRelease = typeof cfg.releaseBranch === 'string' ? cfg.releaseBranch.trim() : ''
+  const releaseStem = rawRelease
+    ? extractVersionedBranchStem(rawRelease, 'release-branch') ?? 'release'
+    : 'release'
+  const dependabotPoolBranch = validateDependabotPoolBranch(rawPool, {
+    mainBranch,
+    devBranch,
+    hotfixBranch,
+    releaseStem,
+    ...(Array.isArray(cfg.allowedTypes) && cfg.allowedTypes.length > 0
+      ? { allowedTypes: cfg.allowedTypes }
+      : {}),
+  })
+  return { dependabotMode, dependabotPoolBranch }
+}
+
 export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   const defaultTypesCsv = DEFAULT_COMMIT_TYPES.join(',')
   const currentTypesCsv = cfg.allowedTypes.join(',')
@@ -672,6 +769,12 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   const currentBotsCsv = cfg.devAllowedBots.join(',')
   const defaultAssocCsv = DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS.join(',')
   const currentAssocCsv = cfg.branchAuthorAssociations.join(',')
+  const effectiveDependabot = resolveEffectiveScaffoldingDependabotConfig(cfg)
+
+  const resolvedPromote =
+    effectiveDependabot.dependabotMode === 'branch-pool'
+      ? resolveDependabotPromoteConfig(cfg.dependabotPromote)
+      : null
 
   const obj: Record<string, unknown> = {
     gitopsMode:
@@ -680,6 +783,34 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
         : cfg.workflowMode === 'unified-action'
           ? 'unified-action'
           : 'actions',
+    dependabotMode: effectiveDependabot.dependabotMode,
+    ...(effectiveDependabot.dependabotPoolBranch
+      ? { dependabotPoolBranch: effectiveDependabot.dependabotPoolBranch }
+      : {}),
+    ...(resolvedPromote
+      ? {
+          dependabotPromote: {
+            mode: resolvedPromote.mode,
+            schedule: resolvedPromote.schedule,
+            day: resolvedPromote.day,
+            ...(cfg.dependabotPromote?.cooldownDays !== undefined
+              ? { cooldownDays: resolvedPromote.cooldownDays }
+              : {}),
+            ...(cfg.dependabotPromote?.poolSoakHours !== undefined
+              ? { poolSoakHours: resolvedPromote.poolSoakHours }
+              : {}),
+            ...(cfg.dependabotPromote?.dormancyDays !== undefined
+              ? { dormancyDays: resolvedPromote.dormancyDays }
+              : {}),
+            ...(cfg.dependabotPromote?.autoMergeOnlyMinorPatch !== undefined
+              ? { autoMergeOnlyMinorPatch: resolvedPromote.autoMergeOnlyMinorPatch }
+              : {}),
+            ...(cfg.dependabotPromote?.blockOnWorkflowScriptChange !== undefined
+              ? { blockOnWorkflowScriptChange: resolvedPromote.blockOnWorkflowScriptChange }
+              : {}),
+          },
+        }
+      : {}),
     mainBranch: cfg.mainBranch,
     devBranch: cfg.devBranch,
     releaseBranch: formatVersionedBranchPattern(cfg.releaseBranch, 'release', 'release-branch'),
@@ -737,11 +868,61 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   if (projectType !== 'general') {
     obj.projectType = projectType
   }
+  const hasWebOrBackendSurface =
+    projectHasWebFrontend(projectType) ||
+    projectHasBackend(projectType) ||
+    projectPublishesGitHubApp(projectType)
   if (projectHasWebFrontend(projectType)) {
     obj.shadcn = validateShadcnConfiguration(cfg.shadcn ?? {})
   }
   if (projectHasBackend(projectType)) {
     obj.backend = validateBackendConfiguration(cfg.backend ?? {})
+  }
+  const shouldPublishPkg =
+    typeof cfg.publishPackage === 'boolean'
+      ? cfg.publishPackage
+      : projectPublishesNpmPackage(projectType)
+  if (shouldPublishPkg) {
+    obj.publishPackage = true
+    obj.npmRegistry = cfg.npmRegistry ?? 'npmjs'
+  } else if (cfg.publishPackage === false || projectType === 'github-action') {
+    obj.publishPackage = false
+  }
+  if (cfg.domains === null) {
+    obj.domains = null
+  } else if (cfg.domains?.production) {
+    const explicitDomains = resolveExplicitFourStageDomains(cfg.domains)
+    if (explicitDomains) {
+      obj.domains = explicitDomains
+    }
+  } else if (hasWebOrBackendSurface) {
+    const candidateDomain =
+      [
+        cfg.vercel?.appDomain,
+        cfg.vercel?.userDomain,
+        cfg.coolify?.appDomain,
+        cfg.coolify?.userDomain,
+      ]
+        .map((v) => String(v ?? '').trim())
+        .find(
+          (v) =>
+            Boolean(v) &&
+            !isPlaceholderDomainInput(v) &&
+            !v.toLowerCase().endsWith('.vercel.app')
+        ) ?? ''
+    if (candidateDomain) {
+      const resolved = resolveFourStageCustomDomains(candidateDomain)
+      if (resolved) {
+        obj.domains = {
+          production: resolved.production,
+          staging: resolved.staging,
+          hotfix: resolved.hotfix,
+          development: resolved.development,
+        }
+      }
+    }
+  } else if (projectType !== 'general') {
+    obj.domains = null
   }
   const validAuth = validateAuthFeatureConfiguration(cfg.auth, projectType)
   if (validAuth.enabled) {

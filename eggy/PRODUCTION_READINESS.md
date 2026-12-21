@@ -1,6 +1,6 @@
 # GitHub & Production Readiness Specification (Non-Negotiable)
 
-This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, and Production Readiness specification** for **eggy-cli**. Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass `node scripts/verify-production-readiness.mjs`.
+This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, and Production Readiness specification** for **@eggysh/core** (the zero-runtime-dependency Node 24 TypeScript Single Source of Truth library powering `@eggysh/cli`, `@eggysh/gitops`, and `@eggysh/platform`). Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass `node scripts/verify-production-readiness.mjs`.
 
 ---
 
@@ -19,9 +19,11 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
 
 ---
 
-## 2. Production CLI Security & Reliability Invariants
+## 2. Production Library Security, Determinism, & SSoT Invariants (`@eggysh/core`)
 
-1. **Zero Runtime Dependencies, Remote Transport Allowlist, & Subprocess Safety:**
-   - Keep `src/*.ts` strictly on Node 24 built-ins, never accept tokens via CLI flags (`ps`-visible), never write tokens into `.git/config`, enforce an explicit Git remote transport allowlist (`https://`, `ssh://`, SCP SSH, `file://`, and loopback-only `http://`, rejecting `ext::`, `<helper>::`, `git://`, `ftp://`, and embedded URL credentials), and execute `git`/`gh` subprocesses exclusively via `execFileSync` with fixed argument arrays (`shell: false`).
-2. **Hardened Outbound HTTP, Secret Hygiene, & Partial-Failure Recovery:**
-   - Enforce HTTPS on `GITHUB_API_URL` (HTTP allowed only for loopback in local tests), set `redirect: "error"`, apply `AbortSignal.timeout(...)` on every `fetch`, emit actionable partial-progress recovery guidance if a post-creation GitHub step fails, and never commit `.env*` secrets or `package-lock.json` / `yarn.lock`.
+1. **Zero Runtime Dependencies & Pure Deterministic Exports:**
+   - Keep `src/**/*.ts` strictly on Node 24 built-ins with zero `"dependencies"` in `package.json`, forbid `package-lock.json` and `yarn.lock`, and keep all preset codecs, branch matrix validators, and scaffolding builders 100% deterministic.
+2. **Hardened Outbound HTTP & Bounded Response Reads:**
+   - Enforce HTTPS on `GITHUB_API_URL` and broker URLs (HTTP allowed only for loopback in local tests), set `redirect: "error"`, apply `AbortSignal.timeout(...)` on every `fetch`, enforce bounded response reads before JSON parsing, and never commit `.env*` secrets or private keys.
+3. **SSoT Consumer Parity & Attested Package Releases:**
+   - With sibling checkouts at `../cli/src` and `../platform/packages/core/src` present (missing sibling directories are skipped rather than proving parity), keep `node scripts/sync-consumers.mjs --check` at 100% SHA-256 parity across `@eggysh/cli` and `@eggysh/platform`, verify tarball integrity via `pnpm pack --dry-run`, and ship exclusively through governed SemVer releases (`.github/workflows/release.yml` packs via `pnpm pack --out "%s-%v.tgz"`, attests via `actions/attest`, publishes to GitHub Packages `https://npm.pkg.github.com` via `--registry` and `npmjs.com` `https://registry.npmjs.org` via `publish-npmjs` OIDC Trusted Publishing / `NPM_TOKEN`, and uploads the attested tarball to GitHub Releases; no web domain).
