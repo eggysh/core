@@ -1062,17 +1062,57 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
     libArtifacts.find((f) => f.path === 'eggy/FEATURES_SETUP.md')?.content ?? ''
   const bareLibStack =
     libArtifacts.find((f) => f.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? ''
-  assert.ok(bareLibSetup.includes('.github/workflows/package.yml'))
-  assert.ok(bareLibStack.includes('.github/workflows/package.yml'))
+  assert.ok(libArtifacts.some((f) => f.path === '.github/workflows/release.yml'))
+  assert.ok(bareLibSetup.includes('.github/workflows/release.yml'))
+  assert.ok(bareLibStack.includes('.github/workflows/release.yml'))
+
+  const appLibArtifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('npm-library'),
+    owner: 'eggysh',
+    repoName: 'app-mode-lib',
+    workflowMode: 'app',
+  })
+  assert.ok(appLibArtifacts.some((f) => f.path === '.github/workflows/package.yml'))
+  assert.ok(
+    (appLibArtifacts.find((f) => f.path === 'eggy/FEATURES_SETUP.md')?.content ?? '').includes(
+      '.github/workflows/package.yml'
+    )
+  )
+  assert.ok(
+    (appLibArtifacts.find((f) => f.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? '').includes(
+      '.github/workflows/package.yml'
+    )
+  )
+
+  const appActionArtifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('github-action'),
+    owner: 'eggysh',
+    repoName: 'app-mode-action',
+    workflowMode: 'app',
+  })
+  assert.ok(
+    (appActionArtifacts.find((f) => f.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? '').includes(
+      '.github/workflows/github-marketplace-release.yml'
+    )
+  )
+  assert.ok(
+    (appActionArtifacts.find((f) => f.path === 'eggy/FEATURES_SETUP.md')?.content ?? '').includes(
+      '.github/workflows/github-marketplace-release.yml'
+    )
+  )
 
   // 6. Generated SEO policy does not misclassify 2-label production apex domains like studio-dev.com as stage hosts
+  //    and keeps preview/hyphenated-stage hosts noindex regardless of canonical equality
   const blueprintCode =
     docsArtifacts.find((f) => f.path === 'eggy/scaffolding/integrations-blueprint.ts')?.content ?? ''
   assert.ok(blueprintCode.includes('isHyphenatedStageSubdomain'))
   assert.ok(blueprintCode.includes('const hasSubdomain = hostParts.length > rootLabelCount'))
   assert.ok(!blueprintCode.includes('/^[a-z0-9-]+-(?:dev|stg|staging|hot|hotfix|preview)'))
+  assert.ok(!blueprintCode.includes('(!canonicalHost || host !== canonicalHost) &&\n    host.endsWith'))
 
-  // 7. ccTLD 2nd-level suffix boundaries (`example.com.cn`), Coolify placeholder skip, and npmRegistry/publishPackage workflow gating
+  // 7. Public suffix boundaries (`example.com.cn`, `docs.info.fr`, `school.k12.ca.us`),
+  //    preserved consecutive hyphens (`api--docs.eggy.sh`), preserved dotted production host (`docs.api.eggy.sh`),
+  //    explicit 60-char domain map retention, and npmRegistry/publishPackage gating across ALL workflow modes
   assert.equal(PresetsModule.deriveRegistrableRootDomain('example.com.cn'), 'example.com.cn')
   const cnResolved = PresetsModule.resolveFourStageCustomDomains('example.com.cn')
   assert.deepEqual(cnResolved, {
@@ -1081,6 +1121,61 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
     staging: 'stg.example.com.cn',
     hotfix: 'hot.example.com.cn',
     development: 'dev.example.com.cn',
+  })
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('docs.info.fr'), 'info.fr')
+  assert.deepEqual(PresetsModule.resolveFourStageCustomDomains('docs.info.fr'), {
+    root: 'info.fr',
+    production: 'docs.info.fr',
+    staging: 'docs-stg.info.fr',
+    hotfix: 'docs-hot.info.fr',
+    development: 'docs-dev.info.fr',
+  })
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('school.k12.ca.us'), 'school.k12.ca.us')
+  assert.deepEqual(PresetsModule.resolveFourStageCustomDomains('school.k12.ca.us'), {
+    root: 'school.k12.ca.us',
+    production: 'school.k12.ca.us',
+    staging: 'stg.school.k12.ca.us',
+    hotfix: 'hot.school.k12.ca.us',
+    development: 'dev.school.k12.ca.us',
+  })
+  assert.deepEqual(PresetsModule.resolveFourStageCustomDomains('api--docs.eggy.sh'), {
+    root: 'eggy.sh',
+    production: 'api--docs.eggy.sh',
+    staging: 'api--docs-stg.eggy.sh',
+    hotfix: 'api--docs-hot.eggy.sh',
+    development: 'api--docs-dev.eggy.sh',
+  })
+  assert.notEqual(
+    PresetsModule.resolveFourStageCustomDomains('api--docs.eggy.sh')?.staging,
+    PresetsModule.resolveFourStageCustomDomains('api-docs.eggy.sh')?.staging
+  )
+  assert.deepEqual(PresetsModule.resolveFourStageCustomDomains('docs.api.eggy.sh'), {
+    root: 'eggy.sh',
+    production: 'docs.api.eggy.sh',
+    staging: 'docs-api-stg.eggy.sh',
+    hotfix: 'docs-api-hot.eggy.sh',
+    development: 'docs-api-dev.eggy.sh',
+  })
+
+  const longLabelProd = `${'a'.repeat(60)}.eggy.sh`
+  const explicitLongDomainEggy = JSON.parse(
+    generateAllConfigurationArtifacts({
+      ...createDefaultUserConfiguration('web-frontend'),
+      owner: 'acme',
+      repoName: 'long-domain-web',
+      domains: {
+        production: longLabelProd,
+        staging: 'stg.eggy.sh',
+        hotfix: 'hot.eggy.sh',
+        development: 'dev.eggy.sh',
+      },
+    }).find((f) => f.path === '.github/eggy.json')?.content ?? '{}'
+  ) as { domains?: Record<string, string> }
+  assert.deepEqual(explicitLongDomainEggy.domains, {
+    production: longLabelProd,
+    staging: 'stg.eggy.sh',
+    hotfix: 'hot.eggy.sh',
+    development: 'dev.eggy.sh',
   })
 
   const coolifyBase = createDefaultUserConfiguration('backend')
@@ -1121,6 +1216,28 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
       publishPackage: false,
     }).find((f) => f.path === '.github/workflows/package.yml')?.content ?? ''
   assert.ok(!disabledLibPkgYml.includes('publish-npmjs:'))
+
+  for (const mode of ['split-actions', 'unified-action'] as const) {
+    const ghOnlyStandaloneRelease =
+      generateAllConfigurationArtifacts({
+        ...createDefaultUserConfiguration('npm-library'),
+        owner: 'acme',
+        repoName: `gh-${mode}`,
+        workflowMode: mode,
+        npmRegistry: 'github',
+      }).find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
+    assert.ok(!ghOnlyStandaloneRelease.includes('publish-npmjs:'), `expected ${mode} npmRegistry=github to omit publish-npmjs`)
+
+    const disabledStandaloneRelease =
+      generateAllConfigurationArtifacts({
+        ...createDefaultUserConfiguration('npm-library'),
+        owner: 'acme',
+        repoName: `disabled-${mode}`,
+        workflowMode: mode,
+        publishPackage: false,
+      }).find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
+    assert.ok(!disabledStandaloneRelease.includes('publish-npmjs:'), `expected ${mode} publishPackage=false to omit publish-npmjs`)
+  }
 })
 
 test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & resolveEggyAppSlugForUrl maps all 5 stages', () => {
@@ -1149,11 +1266,25 @@ test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & res
     prBody: 'issues:\n- chore: sync main (v0.1.0) into dev (#99)',
     baseRef: 'dev',
     headRef: 'chore/sync-main-v0-1-0',
+    isSameRepo: true,
     linkedIssues: [
       { number: 99, title: 'chore: sync main (v0.1.0) into dev', state: 'open', isPullRequest: false },
     ],
   })
   assert.equal(systemSyncMatch.ok, true, systemSyncMatch.errors.join('; '))
+
+  const forkSyncBypass = validatePullRequest({
+    prTitle: 'chore: update docs',
+    prBody: 'issues:\n- chore: update docs (#100)',
+    baseRef: 'dev',
+    headRef: 'chore/sync-unrelated',
+    isSameRepo: false,
+    linkedIssues: [
+      { number: 100, title: 'chore: update docs', state: 'open', isPullRequest: false },
+    ],
+  })
+  assert.equal(forkSyncBypass.ok, false)
+  assert.match(forkSyncBypass.errors.join('\n'), /must match Issue\/Pull Request title .* 1:1/)
 
   const mismatchedDevPr = validatePullRequest({
     prTitle: 'perf: eliminate blocking GitHub fetch waterfall on dashboard load',

@@ -2305,7 +2305,10 @@ export function validatePullRequest(options: {
         const expectedPrefix = `${parsedTitle.type}/`
         const breakingPrefix = `${parsedTitle.type}-breaking/`
         const isSystemSyncBranch =
-          headRef.startsWith('chore/sync-') && parsedTitle.type === 'chore'
+          Boolean(isSameRepo) &&
+          (baseRef === matrix.devBranch || matrix.devCandidates.includes(baseRef)) &&
+          headRef.startsWith('chore/sync-') &&
+          parsedTitle.type === 'chore'
         if (!targetRule.allowedPrefixes.includes(expectedPrefix)) {
           errors.push(
             `Pull Requests targeting '${baseRef}' must use ${typedPrefixes.map((p) => `'${p.slice(0, -1)}: ...'`).join(', ')} (got "${title}").`

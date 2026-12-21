@@ -713,19 +713,116 @@ const REGISTRABLE_MULTI_LABEL_TLDS = new Set([
   'ac.jp',
   'com.br',
   'org.br',
+  'net.br',
+  'gov.br',
+  'edu.br',
+  'com.cn',
+  'net.cn',
+  'org.cn',
+  'gov.cn',
+  'ac.cn',
+  'edu.cn',
   'com.sg',
+  'org.sg',
+  'net.sg',
+  'gov.sg',
+  'edu.sg',
   'com.my',
+  'org.my',
+  'net.my',
+  'gov.my',
+  'edu.my',
   'com.hk',
+  'org.hk',
+  'edu.hk',
+  'gov.hk',
   'com.tw',
+  'org.tw',
+  'edu.tw',
+  'gov.tw',
   'co.kr',
+  'or.kr',
+  'ne.kr',
+  'go.kr',
+  'ac.kr',
   'co.in',
+  'net.in',
+  'org.in',
+  'ac.in',
+  'edu.in',
+  'gov.in',
   'co.za',
+  'org.za',
+  'net.za',
+  'gov.za',
+  'ac.za',
   'com.mx',
+  'org.mx',
+  'gob.mx',
+  'edu.mx',
   'com.tr',
+  'org.tr',
+  'net.tr',
+  'gov.tr',
+  'edu.tr',
   'com.vn',
+  'net.vn',
+  'org.vn',
+  'edu.vn',
+  'gov.vn',
   'com.ph',
+  'org.ph',
+  'net.ph',
+  'edu.ph',
+  'gov.ph',
   'co.th',
+  'in.th',
+  'ac.th',
+  'go.th',
+  'or.th',
   'com.ar',
+  'org.ar',
+  'net.ar',
+  'gob.ar',
+  'edu.ar',
+  'com.co',
+  'org.co',
+  'net.co',
+  'gov.co',
+  'edu.co',
+  'com.pe',
+  'org.pe',
+  'net.pe',
+  'gob.pe',
+  'edu.pe',
+  'co.il',
+  'org.il',
+  'net.il',
+  'gov.il',
+  'ac.il',
+  'com.eg',
+  'org.eg',
+  'net.eg',
+  'gov.eg',
+  'edu.eg',
+  'com.ng',
+  'org.ng',
+  'net.ng',
+  'gov.ng',
+  'edu.ng',
+  'com.ua',
+  'org.ua',
+  'net.ua',
+  'gov.ua',
+  'com.pl',
+  'net.pl',
+  'org.pl',
+  'gov.pl',
+  'com.es',
+  'nom.es',
+  'org.es',
+  'gob.es',
+  'edu.es',
 ])
 
 const HOSTING_MULTI_LABEL_SUFFIXES = new Set([
@@ -740,47 +837,40 @@ const HOSTING_MULTI_LABEL_SUFFIXES = new Set([
   'github.io',
 ])
 
-const COMMON_CCTLD_SECOND_LEVEL_LABELS = new Set([
-  'com',
-  'co',
-  'net',
-  'org',
-  'gov',
-  'gob',
-  'govt',
-  'edu',
-  'ac',
-  'mil',
-  'sch',
-  'web',
-  'biz',
-  'info',
-  'nom',
-  'or',
-  'ne',
-  'go',
-  'ed',
-  'gr',
-  'lg',
-  'ad',
-  're',
-  'pe',
-  'asn',
-  'id',
-  'ltd',
-  'plc',
-  'me',
-  'nhs',
-  'police',
-  'gen',
-  'firm',
-  'ind',
-  'res',
-  'inf',
-  'desa',
-  'ponpes',
-  'school',
+const US_STATE_AND_TERRITORY_CODES = new Set([
+  'ak', 'al', 'ar', 'as', 'az', 'ca', 'co', 'ct', 'dc', 'de', 'fl', 'ga', 'gu',
+  'hi', 'ia', 'id', 'il', 'in', 'ks', 'ky', 'la', 'ma', 'md', 'me', 'mi', 'mn',
+  'mo', 'mp', 'ms', 'mt', 'nc', 'nd', 'ne', 'nh', 'nj', 'nm', 'nv', 'ny', 'oh',
+  'ok', 'or', 'pa', 'pr', 'ri', 'sc', 'sd', 'tn', 'tx', 'ut', 'va', 'vi', 'vt',
+  'wa', 'wi', 'wv', 'wy',
 ])
+
+const US_PUBLIC_LOCALITY_LABELS = new Set(['k12', 'cc', 'lib', 'state', 'gen', 'dni'])
+
+function getPublicSuffixLabelCount(parts: string[]): number {
+  if (parts.length >= 4) {
+    const tld = parts[parts.length - 1] ?? ''
+    const state = parts[parts.length - 2] ?? ''
+    const third = parts[parts.length - 3] ?? ''
+    if (
+      tld === 'us' &&
+      US_STATE_AND_TERRITORY_CODES.has(state) &&
+      US_PUBLIC_LOCALITY_LABELS.has(third)
+    ) {
+      return 3
+    }
+  }
+  if (parts.length >= 3) {
+    const lastTwo = parts.slice(-2).join('.')
+    if (
+      REGISTRABLE_MULTI_LABEL_TLDS.has(lastTwo) ||
+      HOSTING_MULTI_LABEL_SUFFIXES.has(lastTwo)
+    ) {
+      return 2
+    }
+  }
+  return 1
+}
 
 export function deriveRegistrableRootDomain(rawHost: string): string {
   let s = String(rawHost ?? '')
@@ -796,38 +886,30 @@ export function deriveRegistrableRootDomain(rawHost: string): string {
   if (!clean) return ''
   const parts = clean.split('.').filter(Boolean)
   if (parts.length <= 2) return parts.join('.')
-  const lastTwo = parts.slice(-2).join('.')
-  const tld = parts[parts.length - 1] ?? ''
-  const sld = parts[parts.length - 2] ?? ''
-  const isGenericCcTldSecondLevel =
-    tld.length === 2 &&
-    tld >= 'aa' &&
-    tld <= 'zz' &&
-    /^[a-z]{2}$/.test(tld) &&
-    COMMON_CCTLD_SECOND_LEVEL_LABELS.has(sld)
-  if (
-    REGISTRABLE_MULTI_LABEL_TLDS.has(lastTwo) ||
-    HOSTING_MULTI_LABEL_SUFFIXES.has(lastTwo) ||
-    isGenericCcTldSecondLevel
-  ) {
-    return parts.length >= 3 ? parts.slice(-3).join('.') : clean
-  }
-  return lastTwo
+  const suffixLabels = getPublicSuffixLabelCount(parts)
+  const rootLabels = suffixLabels + 1
+  return parts.length >= rootLabels ? parts.slice(-rootLabels).join('.') : clean
 }
 
 function normalizeServiceSubdomainLabel(raw: string): string {
   const lower = String(raw ?? '').toLowerCase()
   let out = ''
-  let prevDash = false
+  let prevNonAlnumSep = false
   for (let i = 0; i < lower.length; i += 1) {
     const code = lower.charCodeAt(i)
     const isAlnum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
     if (isAlnum) {
       out += lower[i]!
-      prevDash = false
-    } else if (out.length > 0 && !prevDash) {
+      prevNonAlnumSep = false
+    } else if (code === 45) {
+      // Preserve valid internal hyphens (including `--`) so distinct services do not collide.
+      if (out.length > 0) {
+        out += '-'
+      }
+      prevNonAlnumSep = false
+    } else if (out.length > 0 && !prevNonAlnumSep && !out.endsWith('-')) {
       out += '-'
-      prevDash = true
+      prevNonAlnumSep = true
     }
   }
   return trimEdgeChar(out, 45, true, true)
@@ -844,15 +926,7 @@ export interface FourStageCustomDomains {
 const STRICT_CUSTOM_FQDN_RE =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
 
-/**
- * Resolves a custom production hostname into 4 Cloudflare Universal-SSL-compatible
- * single-level stage hostnames:
- * - Root apex (`eggy.sh`, `www.eggy.sh`, `app.eggy.sh`) -> `stg.eggy.sh`, `hot.eggy.sh`, `dev.eggy.sh`
- * - Service subdomain (`docs.eggy.sh`, `api.eggy.sh`) -> `docs-stg.eggy.sh`, `docs-hot.eggy.sh`, `docs-dev.eggy.sh`
- */
-export function resolveFourStageCustomDomains(
-  rawInput?: string | null
-): FourStageCustomDomains | null {
+export function normalizeValidatedCustomFqdn(rawInput?: string | null): string | null {
   let s = String(rawInput ?? '')
     .trim()
     .toLowerCase()
@@ -867,6 +941,48 @@ export function resolveFourStageCustomDomains(
   if (!clean || !STRICT_CUSTOM_FQDN_RE.test(clean)) {
     return null
   }
+  return clean
+}
+
+export function resolveExplicitFourStageDomains(domains?: {
+  production?: string | null
+  staging?: string | null
+  hotfix?: string | null
+  development?: string | null
+} | null): Omit<FourStageCustomDomains, 'root'> | null {
+  if (!domains?.production) return null
+  const validProd = normalizeValidatedCustomFqdn(domains.production)
+  if (!validProd) return null
+  const derived = resolveFourStageCustomDomains(validProd)
+  const production = derived ? derived.production : validProd
+  const resolveStage = (
+    explicitValue: string | null | undefined,
+    derivedFallback: string | undefined
+  ): string | null => {
+    const trimmed = String(explicitValue ?? '').trim()
+    if (trimmed) {
+      return normalizeValidatedCustomFqdn(trimmed)
+    }
+    return derivedFallback ?? null
+  }
+  const staging = resolveStage(domains.staging, derived?.staging)
+  const hotfix = resolveStage(domains.hotfix, derived?.hotfix)
+  const development = resolveStage(domains.development, derived?.development)
+  if (!staging || !hotfix || !development) return null
+  return { production, staging, hotfix, development }
+}
+
+/**
+ * Resolves a custom production hostname into 4 Cloudflare Universal-SSL-compatible
+ * single-level stage hostnames:
+ * - Root apex (`eggy.sh`, `www.eggy.sh`, `app.eggy.sh`) -> `stg.eggy.sh`, `hot.eggy.sh`, `dev.eggy.sh`
+ * - Service subdomain (`docs.eggy.sh`, `api.eggy.sh`) -> `docs-stg.eggy.sh`, `docs-hot.eggy.sh`, `docs-dev.eggy.sh`
+ */
+export function resolveFourStageCustomDomains(
+  rawInput?: string | null
+): FourStageCustomDomains | null {
+  const clean = normalizeValidatedCustomFqdn(rawInput)
+  if (!clean) return null
   const root = deriveRegistrableRootDomain(clean)
   if (!root) return null
 
@@ -932,9 +1048,7 @@ export function resolveFourStageCustomDomains(
     return null
   }
   const prodHost =
-    prefix === strippedStagePrefix && !prefix.includes('.')
-      ? clean
-      : `${candidateLabel}.${root}`
+    prefix === strippedStagePrefix ? clean : `${candidateLabel}.${root}`
   return {
     root,
     production: prodHost,

@@ -112,7 +112,10 @@ import {
   type EggyUserConfiguration,
   type GeneratedConfigFile,
 } from './action-pins-and-config.ts'
-import { resolveFourStageCustomDomains } from '../presets/preset-state-and-matrix.ts'
+import {
+  resolveExplicitFourStageDomains,
+  resolveFourStageCustomDomains,
+} from '../presets/preset-state-and-matrix.ts'
 import {
   buildPreCommitHookContent,
   buildPreMergeCommitHookContent,
@@ -911,6 +914,7 @@ changelog:
     devBranch,
     hotfixBranch,
     projectType,
+    workflowMode: cfg.workflowMode,
     hasShadcn: Boolean(validShadcn),
     shadcnPresetCode: validShadcn?.presetCode,
     hasNextJs,
@@ -924,14 +928,9 @@ changelog:
   const resolvedConfigDomains = (() => {
     if (cfg.domains === null) return null
     if (cfg.domains?.production) {
-      const parsed = resolveFourStageCustomDomains(cfg.domains.production)
-      if (parsed) {
-        return {
-          production: parsed.production,
-          staging: cfg.domains.staging?.trim() || parsed.staging,
-          hotfix: cfg.domains.hotfix?.trim() || parsed.hotfix,
-          development: cfg.domains.development?.trim() || parsed.development,
-        }
+      const explicitDomains = resolveExplicitFourStageDomains(cfg.domains)
+      if (explicitDomains) {
+        return explicitDomains
       }
     }
     const candidate =
@@ -1024,6 +1023,7 @@ changelog:
       monitoring: validMonitoring,
       stack: validStack,
       projectType,
+      workflowMode: cfg.workflowMode,
       domains: resolvedConfigDomains
     })
   })
