@@ -35,6 +35,7 @@ import {
   buildRulesetPayloads,
   applyRepositoryGovernance,
   formatUnsupportedPrivateRepoRulesetsMessage,
+  UnsupportedPrivateRepoRulesetsError,
   KNOWN_EGGY_GITHUB_APPS,
   EGGY_STAGE_ENVIRONMENTS,
   resolveEggyAppSlugForUrl,
@@ -1455,7 +1456,11 @@ test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app
           mainBranch: 'main',
           devBranch: 'dev'
         }),
-      expectedPlan
+      (err: unknown) => {
+        assert.ok(err instanceof UnsupportedPrivateRepoRulesetsError)
+        assert.match(err.message, expectedPlan)
+        return true
+      }
     )
     assert.deepEqual(patchBodies[patchBodies.length - 1], { delete_branch_on_merge: false })
   }
