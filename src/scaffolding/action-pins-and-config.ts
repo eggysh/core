@@ -56,7 +56,10 @@ import {
 } from '../gitops.ts'
 import { normalizeBrokerUrl } from '../oidc-client.ts'
 import type { DynamicPolicyRule } from '../policy.ts'
-import { resolveFourStageCustomDomains } from '../presets/preset-state-and-matrix.ts'
+import {
+  resolveExplicitFourStageDomains,
+  resolveFourStageCustomDomains,
+} from '../presets/preset-state-and-matrix.ts'
 import {
   createDefaultShadcnConfiguration,
   projectHasBackend,
@@ -888,14 +891,9 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   if (cfg.domains === null) {
     obj.domains = null
   } else if (cfg.domains?.production) {
-    const resolved = resolveFourStageCustomDomains(cfg.domains.production)
-    if (resolved) {
-      obj.domains = {
-        production: resolved.production,
-        staging: cfg.domains.staging?.trim() || resolved.staging,
-        hotfix: cfg.domains.hotfix?.trim() || resolved.hotfix,
-        development: cfg.domains.development?.trim() || resolved.development,
-      }
+    const explicitDomains = resolveExplicitFourStageDomains(cfg.domains)
+    if (explicitDomains) {
+      obj.domains = explicitDomains
     }
   } else if (hasWebOrBackendSurface) {
     const candidateDomain =

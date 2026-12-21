@@ -247,14 +247,16 @@ jobs:
     content: codeqlYml
   })
 
+  const shouldPublishPkg =
+    typeof cfg.publishPackage === 'boolean'
+      ? cfg.publishPackage
+      : projectPublishesNpmPackage(projectType)
+  const configuredNpmRegistry = cfg.npmRegistry ?? 'npmjs'
+  const publishesToNpmJs = shouldPublishPkg && configuredNpmRegistry !== 'github'
+
   if (cfg.workflowMode === 'app') {
-    const shouldPublishPkg =
-      typeof cfg.publishPackage === 'boolean'
-        ? cfg.publishPackage
-        : projectPublishesNpmPackage(cfg.projectType)
-    const configuredNpmRegistry = cfg.npmRegistry ?? 'npmjs'
     const appNpmRegistryJob =
-      shouldPublishPkg && configuredNpmRegistry !== 'github'
+      publishesToNpmJs
         ? `
   publish-npmjs:
     runs-on: ubuntu-latest
@@ -561,7 +563,6 @@ jobs:
 `
     })
 
-    const publishesToNpmJs = projectPublishesNpmPackage(projectType)
     const npmJsPkgJob = publishesToNpmJs
       ? `
   publish-npmjs:
@@ -845,8 +846,7 @@ ${validateStep}
 `
   })
 
-  const publishesToNpmJsSplit = projectPublishesNpmPackage(projectType)
-  const splitNpmJsJob = publishesToNpmJsSplit
+  const splitNpmJsJob = publishesToNpmJs
     ? `
   publish-npmjs:
     needs: [release]
