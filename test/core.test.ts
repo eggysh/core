@@ -1287,6 +1287,8 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
   const pkDomains = PresetsModule.resolveFourStageCustomDomains('example.com.pk')
   assert.equal(pkDomains?.production, 'example.com.pk')
   assert.equal(pkDomains?.staging, 'stg.example.com.pk')
+  assert.equal(PresetsModule.resolveFourStageCustomDomains('example.co.ae')?.staging, 'stg.example.co.ae')
+  assert.equal(PresetsModule.resolveFourStageCustomDomains('api.com.ae')?.staging, 'api-stg.com.ae')
 })
 
 test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & resolveEggyAppSlugForUrl maps all 5 stages', () => {

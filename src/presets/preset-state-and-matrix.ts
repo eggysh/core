@@ -866,7 +866,7 @@ const REGISTRABLE_MULTI_LABEL_TLDS = new Set([
   'org.sa',
   'edu.sa',
   'gov.sa',
-  'com.ae',
+  'co.ae',
   'org.ae',
   'net.ae',
   'ac.ae',
