@@ -112,6 +112,7 @@ import {
   type EggyUserConfiguration,
   type GeneratedConfigFile,
 } from './action-pins-and-config.ts'
+import { resolveFourStageCustomDomains } from '../presets/preset-state-and-matrix.ts'
 import {
   buildPreCommitHookContent,
   buildPreMergeCommitHookContent,
@@ -920,6 +921,43 @@ changelog:
     stack: validStack
   }
 
+  const resolvedConfigDomains = (() => {
+    if (cfg.domains === null) return null
+    if (cfg.domains?.production) {
+      const parsed = resolveFourStageCustomDomains(cfg.domains.production)
+      if (parsed) {
+        return {
+          production: parsed.production,
+          staging: cfg.domains.staging?.trim() || parsed.staging,
+          hotfix: cfg.domains.hotfix?.trim() || parsed.hotfix,
+          development: cfg.domains.development?.trim() || parsed.development,
+        }
+      }
+    }
+    const candidate =
+      cfg.vercel?.appDomain?.trim() ||
+      cfg.vercel?.userDomain?.trim() ||
+      cfg.coolify?.appDomain?.trim() ||
+      cfg.coolify?.userDomain?.trim() ||
+      ''
+    if (
+      candidate &&
+      !isPlaceholderDomainInput(candidate) &&
+      !candidate.toLowerCase().endsWith('.vercel.app')
+    ) {
+      const parsed = resolveFourStageCustomDomains(candidate)
+      if (parsed) {
+        return {
+          production: parsed.production,
+          staging: parsed.staging,
+          hotfix: parsed.hotfix,
+          development: parsed.development,
+        }
+      }
+    }
+    return null
+  })()
+
   out.push({
     path: 'eggy/README.md',
     category: 'governance',
@@ -937,7 +975,9 @@ changelog:
       mainBranch,
       devBranch,
       hotfixBranch,
-      releaseBranch: formatVersionedBranchPattern(cfg.releaseBranch, 'release', 'release-branch')
+      releaseBranch: formatVersionedBranchPattern(cfg.releaseBranch, 'release', 'release-branch'),
+      projectType,
+      domains: resolvedConfigDomains
     })
   })
   out.push({
@@ -957,7 +997,8 @@ changelog:
       mainBranch,
       devBranch,
       dependabotTargetBranch,
-      dependabotCooldownDays
+      dependabotCooldownDays,
+      projectType
     })
   })
   out.push({
@@ -977,7 +1018,9 @@ changelog:
       auth: validAuth,
       email: validEmail,
       monitoring: validMonitoring,
-      stack: validStack
+      stack: validStack,
+      projectType,
+      domains: resolvedConfigDomains
     })
   })
   out.push({

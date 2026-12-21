@@ -56,10 +56,13 @@ import {
 } from '../gitops.ts'
 import { normalizeBrokerUrl } from '../oidc-client.ts'
 import type { DynamicPolicyRule } from '../policy.ts'
+import { resolveFourStageCustomDomains } from '../presets/preset-state-and-matrix.ts'
 import {
   createDefaultShadcnConfiguration,
   projectHasBackend,
   projectHasWebFrontend,
+  projectPublishesGitHubApp,
+  projectPublishesNpmPackage,
   validateProjectType,
   validateShadcnConfiguration,
   type ShadcnUiConfiguration,
@@ -176,12 +179,48 @@ export function buildProductionReadinessMarkdown(options: {
   devBranch: string
   dependabotTargetBranch?: string
   dependabotCooldownDays?: number
+  projectType?: EggyProjectType
 }): string {
   const dependabotTarget = options.dependabotTargetBranch?.trim() || options.devBranch
   const cooldownDays =
     typeof options.dependabotCooldownDays === 'number' && Number.isFinite(options.dependabotCooldownDays)
       ? Math.max(1, Math.min(30, Math.trunc(options.dependabotCooldownDays)))
       : 7
+  const projectType = options.projectType
+  const isPackageOrCli = projectType === 'cli' || projectType === 'npm-library'
+  const isGitHubAction = projectType === 'github-action'
+  const section2 = isPackageOrCli
+    ? `## 2. Production Package & CLI Security & Reliability Invariants
+
+1. **Zero Secret Leakage, Safe Subprocesses, & Remote Transport Hygiene:**
+   - Never commit \`.env*\` (except \`.env.example\` with non-secret placeholders), private keys (\`*.pem\`, \`*.key\`), or credentials, and never accept tokens via CLI flags (\`ps\`-visible) or write credentials into \`.git/config\`.
+   - Execute external subprocesses exclusively via \`execFileSync\` / \`execFile\` with fixed argument arrays (\`shell: false\`) and enforce strict Git remote transport and input validation.
+2. **Hardened Outbound HTTP & Bounded Streams:**
+   - Enforce HTTPS on outbound API endpoints (loopback HTTP allowed only in local tests), set \`redirect: "error"\`, apply explicit \`AbortSignal.timeout(...)\` on every \`fetch\`, and bound response body reads before JSON parsing.
+3. **Deterministic Builds & Provenance Publishing:**
+   - Keep builds reproducible under \`pnpm\`, forbid \`package-lock.json\` / \`yarn.lock\`, validate package contents via \`pnpm pack --dry-run\`, and publish only through governed SemVer release workflows with Sigstore build provenance attestation.`
+    : isGitHubAction
+      ? `## 2. Production GitHub Action Security & Reliability Invariants
+
+1. **Untrusted Event Isolation & Zero Script Injection:**
+   - Treat all Pull Request titles, bodies, branch names, and issue comments as untrusted input; never execute untrusted PR code inside privileged workflows or interpolate event payloads directly into shell scripts.
+2. **Least-Privilege OIDC Token Lifecycle & Secret Scrubbing:**
+   - Mint short-lived, single-repository GitHub App tokens via OIDC (\`https://api.eggy.sh\`) or minimal \`GITHUB_TOKEN\` scopes, mask tokens in logs, and revoke installation tokens in \`runs.post\`.
+3. **Hardened Outbound HTTP & Fail-Closed GitOps Gates:**
+   - Enforce HTTPS with \`redirect: "error"\` and \`AbortSignal.timeout(...)\` on every GitHub/OIDC API request, bound response bodies, and fail closed on malformed \`.github/eggy.json\` or policy mismatches.`
+      : `## 2. Production Security, Reliability, & Observability Invariants
+
+1. **Zero Secret Leakage, Fail-Closed CSRF, & OAuth Account-Linking Safety:**
+   - Never commit \`.env*\` (except \`.env.example\` with non-secret placeholders), private keys (\`*.pem\`, \`*.key\`), or credentials.
+   - Validate environment configuration at startup, enforce strong signing secrets (>= 32 chars in production), pin canonical origins (\`APP_URL\` / \`AUTH_BASE_URL\`) against Host-header poisoning, require a valid matching \`Origin\` or \`Referer\` header on state-changing cookie mutations, clear unverified pre-registered password credentials + sessions on initial verified OAuth linking, require current-password confirmation on email changes, and read bounded request streams before JSON/HMAC verification.
+2. **Trusted-Proxy Rate Limiting & Two-Phase Anti-Replay Idempotency:**
+   - Extract rate-limit client IPs from trusted reverse-proxy hops (\`x-vercel-forwarded-for\` or rightmost \`TRUSTED_PROXY_HOPS\` of \`x-forwarded-for\`), enforce sliding-window rate limits (\`429 Too Many Requests\` + \`Retry-After\`), and deduplicate webhook/token replay IDs (\`X-GitHub-Delivery\`, \`svix-id\`, \`jti\`) while rolling back webhook delivery locks on transient \`>= 500\` errors.
+3. **Defense-in-Depth HTTP Security Headers & Request Correlation:**
+   - Emit \`Strict-Transport-Security\`, \`Content-Security-Policy\`, \`X-Content-Type-Options: nosniff\`, \`X-Frame-Options: DENY\`, \`Cross-Origin-Opener-Policy: same-origin\`, \`Permissions-Policy\`, and \`Cache-Control: no-store\` on dynamic/API responses.
+   - Propagate and echo \`X-Request-Id\` across frontend, backend, and sanitized error responses without leaking internal stack traces.
+4. **Health Probes, Timeouts, & Serverless Resilience:**
+   - Apply explicit \`AbortSignal.timeout(...)\` and \`redirect: "error"\` on outbound \`fetch\` calls, \`await\` audit/sync persistence before returning serverless responses, verify live database/capability readiness on health endpoints, and evict rejected cold-start promises so serverless containers recover automatically.`
+
   return `# GitHub & Production Readiness Specification (Non-Negotiable)
 
 This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, Observability, and Production Readiness specification** for **${options.repoName}**. Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass \`node scripts/verify-production-readiness.mjs\`.
@@ -203,18 +242,7 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
 
 ---
 
-## 2. Production Security, Reliability, & Observability Invariants
-
-1. **Zero Secret Leakage, Fail-Closed CSRF, & OAuth Account-Linking Safety:**
-   - Never commit \`.env*\` (except \`.env.example\` with non-secret placeholders), private keys (\`*.pem\`, \`*.key\`), or credentials.
-   - Validate environment configuration at startup, enforce strong signing secrets (>= 32 chars in production), pin canonical origins (\`APP_URL\` / \`AUTH_BASE_URL\`) against Host-header poisoning, require a valid matching \`Origin\` or \`Referer\` header on state-changing cookie mutations, clear unverified pre-registered password credentials + sessions on initial verified OAuth linking, require current-password confirmation on email changes, and read bounded request streams before JSON/HMAC verification.
-2. **Trusted-Proxy Rate Limiting & Two-Phase Anti-Replay Idempotency:**
-   - Extract rate-limit client IPs from trusted reverse-proxy hops (\`x-vercel-forwarded-for\` or rightmost \`TRUSTED_PROXY_HOPS\` of \`x-forwarded-for\`), enforce sliding-window rate limits (\`429 Too Many Requests\` + \`Retry-After\`), and deduplicate webhook/token replay IDs (\`X-GitHub-Delivery\`, \`svix-id\`, \`jti\`) while rolling back webhook delivery locks on transient \`>= 500\` errors.
-3. **Defense-in-Depth HTTP Security Headers & Request Correlation:**
-   - Emit \`Strict-Transport-Security\`, \`Content-Security-Policy\`, \`X-Content-Type-Options: nosniff\`, \`X-Frame-Options: DENY\`, \`Cross-Origin-Opener-Policy: same-origin\`, \`Permissions-Policy\`, and \`Cache-Control: no-store\` on dynamic/API responses.
-   - Propagate and echo \`X-Request-Id\` across frontend, backend, and sanitized error responses without leaking internal stack traces.
-4. **Health Probes, Timeouts, & Serverless Resilience:**
-   - Apply explicit \`AbortSignal.timeout(...)\` and \`redirect: "error"\` on outbound \`fetch\` calls, \`await\` audit/sync persistence before returning serverless responses, verify live database/capability readiness on health endpoints, and evict rejected cold-start promises so serverless containers recover automatically.
+${section2}
 `
 }
 
@@ -543,6 +571,14 @@ export interface EggyUserConfiguration {
   merger?: MergerFeatureConfiguration
   coolify?: CoolifyHostingConfiguration
   vercel?: VercelHostingConfiguration
+  publishPackage?: boolean
+  npmRegistry?: 'npmjs' | 'github' | 'both'
+  domains?: {
+    production: string
+    staging?: string
+    hotfix?: string
+    development?: string
+  } | null
 
   // Architecture & Workflow Mode
   workflowMode: EggyWorkflowMode
@@ -829,11 +865,62 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   if (projectType !== 'general') {
     obj.projectType = projectType
   }
+  const hasWebOrBackendSurface =
+    projectHasWebFrontend(projectType) ||
+    projectHasBackend(projectType) ||
+    projectPublishesGitHubApp(projectType)
   if (projectHasWebFrontend(projectType)) {
     obj.shadcn = validateShadcnConfiguration(cfg.shadcn ?? {})
   }
   if (projectHasBackend(projectType)) {
     obj.backend = validateBackendConfiguration(cfg.backend ?? {})
+  }
+  const shouldPublishPkg =
+    typeof cfg.publishPackage === 'boolean'
+      ? cfg.publishPackage
+      : projectPublishesNpmPackage(projectType)
+  if (shouldPublishPkg) {
+    obj.publishPackage = true
+    obj.npmRegistry = cfg.npmRegistry ?? 'npmjs'
+  } else if (cfg.publishPackage === false || projectType === 'github-action') {
+    obj.publishPackage = false
+  }
+  if (cfg.domains === null) {
+    obj.domains = null
+  } else if (cfg.domains?.production) {
+    const resolved = resolveFourStageCustomDomains(cfg.domains.production)
+    if (resolved) {
+      obj.domains = {
+        production: resolved.production,
+        staging: cfg.domains.staging?.trim() || resolved.staging,
+        hotfix: cfg.domains.hotfix?.trim() || resolved.hotfix,
+        development: cfg.domains.development?.trim() || resolved.development,
+      }
+    }
+  } else if (hasWebOrBackendSurface) {
+    const candidateDomain =
+      cfg.vercel?.appDomain?.trim() ||
+      cfg.vercel?.userDomain?.trim() ||
+      cfg.coolify?.appDomain?.trim() ||
+      cfg.coolify?.userDomain?.trim() ||
+      ''
+    if (
+      candidateDomain &&
+      !isPlaceholderDomainInput(candidateDomain) &&
+      !candidateDomain.toLowerCase().endsWith('.vercel.app')
+    ) {
+      const resolved = resolveFourStageCustomDomains(candidateDomain)
+      if (resolved) {
+        obj.domains = {
+          production: resolved.production,
+          staging: resolved.staging,
+          hotfix: resolved.hotfix,
+          development: resolved.development,
+        }
+      }
+    }
+  } else if (projectType !== 'general') {
+    obj.domains = null
   }
   const validAuth = validateAuthFeatureConfiguration(cfg.auth, projectType)
   if (validAuth.enabled) {

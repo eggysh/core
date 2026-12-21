@@ -1,6 +1,10 @@
-# Zero-Cost CLI & Repository QA Setup — `eggy-cli`
+# Zero-Cost Library QA & SSoT Sync Setup — `@eggysh/core`
 
 1. **GitHub CLI Authentication (`$0`):**
    - Run `gh auth login` (or export `GH_TOKEN` / `GITHUB_TOKEN` in CI — never pass tokens via CLI arguments).
 2. **Eggy GitHub App (`https://github.com/apps/eggysh`), CodeRabbit (`Free`), & Codecov (`Free`):**
-   - `eggy create` automatically checks installation status via GitHub REST API, enables tokenless OIDC coverage upload in `.github/workflows/ci.yml`, and opens one-click installation links when `--auto-install-apps` is active.
+   - Keep `.github/eggy.json`, `.coderabbit.yaml`, `codecov.yml`, and `.github/workflows/{ci,codeql,release}.yml` active.
+3. **Single Source of Truth Consumer Sync (`@eggysh/cli` & `@eggysh/platform`):**
+   - After modifying any file under `src/*`, run `node scripts/sync-consumers.mjs` and verify `node scripts/sync-consumers.mjs --check` reports 100% SHA-256 parity across `@eggysh/cli` and `@eggysh/platform`.
+4. **Package Distribution (`npm-library` — No Web Deployment Domain):**
+   - `@eggysh/core` is a pure Node 24 TypeScript ESM library published to `npmjs.org` and GitHub Packages (`@eggysh/core`) with Sigstore build provenance via `.github/workflows/release.yml`.

@@ -926,3 +926,99 @@ test('createGitopsGitHubClient.graphql returns structured failure on bounded bod
   const payload2 = PresetsModule.encodeEggyCreatePresetPayload(decoded1)
   assert.equal(payload2, payload1, 'Canonical preset payload must remain stable across round-trip')
 })
+
+test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and project-type eggy/*.md blueprints', () => {
+  // 1. Registrable root domain & 4-stage single-level Cloudflare Universal SSL safe subdomains
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('docs.eggy.sh'), 'eggy.sh')
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('docs.startupku.co.id'), 'startupku.co.id')
+  assert.deepEqual(PresetsModule.resolveFourStageCustomDomains('https://eggy.sh/'), {
+    root: 'eggy.sh',
+    production: 'eggy.sh',
+    staging: 'stg.eggy.sh',
+    hotfix: 'hot.eggy.sh',
+    development: 'dev.eggy.sh',
+  })
+  assert.deepEqual(PresetsModule.resolveFourStageCustomDomains('https://docs.eggy.sh/'), {
+    root: 'eggy.sh',
+    production: 'docs.eggy.sh',
+    staging: 'docs-stg.eggy.sh',
+    hotfix: 'docs-hot.eggy.sh',
+    development: 'docs-dev.eggy.sh',
+  })
+  assert.deepEqual(PresetsModule.resolveFourStageCustomDomains('https://api-stg.eggy.sh'), {
+    root: 'eggy.sh',
+    production: 'api.eggy.sh',
+    staging: 'api-stg.eggy.sh',
+    hotfix: 'api-hot.eggy.sh',
+    development: 'api-dev.eggy.sh',
+  })
+  const docsPreview = PresetsModule.resolveCustomDomainSubdomainsPreview({
+    rootDomain: 'docs.eggy.sh',
+  })
+  assert.ok(docsPreview)
+  assert.equal(docsPreview.root, 'eggy.sh')
+  assert.equal(docsPreview.prodHost, 'docs.eggy.sh')
+  assert.equal(docsPreview.stgHost, 'docs-stg.eggy.sh')
+  assert.equal(docsPreview.hotfixHost, 'docs-hot.eggy.sh')
+  assert.equal(docsPreview.devHost, 'docs-dev.eggy.sh')
+
+  // 2. Non-web npm-library & github-action .github/eggy.json + tailored eggy/*.md
+  const libCfg = {
+    ...createDefaultUserConfiguration('npm-library'),
+    owner: 'eggysh',
+    repoName: 'core',
+  }
+  const libArtifacts = generateAllConfigurationArtifacts(libCfg)
+  const libEggy = JSON.parse(
+    libArtifacts.find((f) => f.path === '.github/eggy.json')?.content ?? '{}'
+  ) as Record<string, unknown>
+  assert.equal(libEggy.projectType, 'npm-library')
+  assert.equal(libEggy.publishPackage, true)
+  assert.equal(libEggy.npmRegistry, 'npmjs')
+  assert.equal(libEggy.domains, null)
+  const libProdMd = libArtifacts.find((f) => f.path === 'eggy/PRODUCTION_READINESS.md')?.content ?? ''
+  assert.match(libProdMd, /Production Package & CLI Security/)
+  assert.ok(!libProdMd.includes('eggy-cli'))
+  const libStackMd = libArtifacts.find((f) => f.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? ''
+  assert.match(libStackMd, /Zero-Cost Governance, CI, & Distribution Stack/)
+
+  const actionCfg = {
+    ...createDefaultUserConfiguration('github-action'),
+    owner: 'eggysh',
+    repoName: 'gitops',
+  }
+  const actionArtifacts = generateAllConfigurationArtifacts(actionCfg)
+  const actionEggy = JSON.parse(
+    actionArtifacts.find((f) => f.path === '.github/eggy.json')?.content ?? '{}'
+  ) as Record<string, unknown>
+  assert.equal(actionEggy.projectType, 'github-action')
+  assert.equal(actionEggy.publishPackage, false)
+  assert.equal(actionEggy.domains, null)
+  const actionProdMd =
+    actionArtifacts.find((f) => f.path === 'eggy/PRODUCTION_READINESS.md')?.content ?? ''
+  assert.match(actionProdMd, /Production GitHub Action Security/)
+
+  // 3. Web frontend with custom service subdomain persists 4-stage domains into .github/eggy.json & GITFLOW_STRICT.md
+  const docsCfg = {
+    ...createDefaultUserConfiguration('frontend'),
+    owner: 'eggysh',
+    repoName: 'docs',
+    domains: {
+      production: 'docs.eggy.sh',
+    },
+  }
+  const docsArtifacts = generateAllConfigurationArtifacts(docsCfg)
+  const docsEggy = JSON.parse(
+    docsArtifacts.find((f) => f.path === '.github/eggy.json')?.content ?? '{}'
+  ) as { projectType?: string; domains?: Record<string, string> }
+  assert.equal(docsEggy.projectType, 'frontend')
+  assert.deepEqual(docsEggy.domains, {
+    production: 'docs.eggy.sh',
+    staging: 'docs-stg.eggy.sh',
+    hotfix: 'docs-hot.eggy.sh',
+    development: 'docs-dev.eggy.sh',
+  })
+  const docsGitflow = docsArtifacts.find((f) => f.path === 'eggy/GITFLOW_STRICT.md')?.content ?? ''
+  assert.ok(docsGitflow.includes('https://docs-stg.eggy.sh'))
+  assert.ok(docsGitflow.includes('https://docs.eggy.sh'))
+})
