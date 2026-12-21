@@ -323,7 +323,10 @@ jobs:
           TARBALL_PATH: \${{ steps.pack-npm.outputs.tarball }}
           IS_PRIVATE_REPO: \${{ github.event.repository.private }}
         run: |
-          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+          HAS_NPM_TOKEN="false"
+          if [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            HAS_NPM_TOKEN="true"
+          else
             unset NODE_AUTH_TOKEN
             if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
               grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
@@ -331,8 +334,23 @@ jobs:
             fi
           fi
           if [ "$IS_PRIVATE_REPO" = "false" ]; then
-            npm publish "$TARBALL_PATH" --provenance --access public
-          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            if [ "$HAS_NPM_TOKEN" = "true" ]; then
+              npm publish "$TARBALL_PATH" --provenance --access public
+            else
+              set +e
+              NPM_PUB_OUT="$(npm publish "$TARBALL_PATH" --provenance --access public 2>&1)"
+              NPM_PUB_STATUS=$?
+              set -e
+              printf '%s\\n' "$NPM_PUB_OUT"
+              if [ "$NPM_PUB_STATUS" -ne 0 ]; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eq 'ENEEDAUTH|E401|E403|E404|Access token expired'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                else
+                  exit "$NPM_PUB_STATUS"
+                fi
+              fi
+            fi
+          elif [ "$HAS_NPM_TOKEN" = "true" ]; then
             echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
             npm publish "$TARBALL_PATH"
           else
@@ -422,7 +440,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           TARBALL_PATH: \${{ steps.pack.outputs.tarball }}
-        run: npm publish "$TARBALL_PATH" --provenance
+        run: npm publish "$TARBALL_PATH" --registry "https://npm.pkg.github.com"
 ${appNpmRegistryJob}`
     })
     return files
@@ -605,7 +623,10 @@ jobs:
           TARBALL: \${{ steps.pack.outputs.tarball }}
           IS_PRIVATE_REPO: \${{ github.event.repository.private }}
         run: |
-          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+          HAS_NPM_TOKEN="false"
+          if [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            HAS_NPM_TOKEN="true"
+          else
             unset NODE_AUTH_TOKEN
             if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
               grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
@@ -613,8 +634,23 @@ jobs:
             fi
           fi
           if [ "$IS_PRIVATE_REPO" = "false" ]; then
-            npm publish "$TARBALL" --provenance --access public
-          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            if [ "$HAS_NPM_TOKEN" = "true" ]; then
+              npm publish "$TARBALL" --provenance --access public
+            else
+              set +e
+              NPM_PUB_OUT="$(npm publish "$TARBALL" --provenance --access public 2>&1)"
+              NPM_PUB_STATUS=$?
+              set -e
+              printf '%s\\n' "$NPM_PUB_OUT"
+              if [ "$NPM_PUB_STATUS" -ne 0 ]; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eq 'ENEEDAUTH|E401|E403|E404|Access token expired'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                else
+                  exit "$NPM_PUB_STATUS"
+                fi
+              fi
+            fi
+          elif [ "$HAS_NPM_TOKEN" = "true" ]; then
             echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
             npm publish "$TARBALL"
           else
@@ -653,7 +689,7 @@ jobs:
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(pnpm pack --silent | tail -n 1)"
+          TARBALL="$(npm pack --silent | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -663,7 +699,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           TARBALL: \${{ steps.pack.outputs.tarball }}
-        run: pnpm publish "$TARBALL" --no-git-checks
+        run: npm publish "$TARBALL" --registry "https://npm.pkg.github.com"
       - id: token
         uses: ${appAction}
         with:
@@ -888,7 +924,10 @@ ${validateStep}
           TARBALL: \${{ steps.pack.outputs.tarball }}
           IS_PRIVATE_REPO: \${{ github.event.repository.private }}
         run: |
-          if [ -z "\${NODE_AUTH_TOKEN:-}" ]; then
+          HAS_NPM_TOKEN="false"
+          if [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            HAS_NPM_TOKEN="true"
+          else
             unset NODE_AUTH_TOKEN
             if [ -n "\${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "$NPM_CONFIG_USERCONFIG" ]; then
               grep -v '_authToken' "$NPM_CONFIG_USERCONFIG" > "\${NPM_CONFIG_USERCONFIG}.tmp" || true
@@ -896,8 +935,23 @@ ${validateStep}
             fi
           fi
           if [ "$IS_PRIVATE_REPO" = "false" ]; then
-            npm publish "$TARBALL" --provenance --access public
-          elif [ -n "\${NODE_AUTH_TOKEN:-}" ]; then
+            if [ "$HAS_NPM_TOKEN" = "true" ]; then
+              npm publish "$TARBALL" --provenance --access public
+            else
+              set +e
+              NPM_PUB_OUT="$(npm publish "$TARBALL" --provenance --access public 2>&1)"
+              NPM_PUB_STATUS=$?
+              set -e
+              printf '%s\\n' "$NPM_PUB_OUT"
+              if [ "$NPM_PUB_STATUS" -ne 0 ]; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eq 'ENEEDAUTH|E401|E403|E404|Access token expired'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                else
+                  exit "$NPM_PUB_STATUS"
+                fi
+              fi
+            fi
+          elif [ "$HAS_NPM_TOKEN" = "true" ]; then
             echo "::warning::Sigstore public provenance badge on npmjs.com requires a public GitHub repository; publishing without --provenance."
             npm publish "$TARBALL"
           else
@@ -936,7 +990,7 @@ ${validateStep}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
           pnpm run build --if-present
-          TARBALL="$(pnpm pack --silent | tail -n 1)"
+          TARBALL="$(npm pack --silent | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
         uses: ${PUBLISHED_ACTION_REFS.attest}
@@ -946,7 +1000,7 @@ ${validateStep}
         env:
           NODE_AUTH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           TARBALL: \${{ steps.pack.outputs.tarball }}
-        run: pnpm publish "$TARBALL" --no-git-checks
+        run: npm publish "$TARBALL" --registry "https://npm.pkg.github.com"
       - id: token
         uses: ${PUBLISHED_ACTION_REFS.tokenSetup}${tokenWith}
       - name: Upload attested package to GitHub Release

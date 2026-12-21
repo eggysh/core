@@ -1215,6 +1215,8 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
     }).find((f) => f.path === '.github/workflows/package.yml')?.content ?? ''
   assert.ok(!ghOnlyLibPkgYml.includes('publish-npmjs:'))
   assert.ok(ghOnlyLibPkgYml.includes('npmRegistry === "npmjs"'))
+  assert.ok(ghOnlyLibPkgYml.includes('npm publish "$TARBALL_PATH" --registry "https://npm.pkg.github.com"'))
+  assert.ok(!ghOnlyLibPkgYml.includes('pnpm pack --silent'))
 
   const disabledLibPkgYml =
     generateAllConfigurationArtifacts({
@@ -1236,6 +1238,10 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
         npmRegistry: 'github',
       }).find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
     assert.ok(!ghOnlyStandaloneRelease.includes('publish-npmjs:'), `expected ${mode} npmRegistry=github to omit publish-npmjs`)
+    assert.ok(ghOnlyStandaloneRelease.includes('TARBALL="$(npm pack --silent | tail -n 1)"'), `expected ${mode} release.yml to pack via npm pack --silent`)
+    assert.ok(ghOnlyStandaloneRelease.includes('npm publish "$TARBALL" --registry "https://npm.pkg.github.com"'), `expected ${mode} release.yml to target GitHub Packages explicitly`)
+    assert.ok(!ghOnlyStandaloneRelease.includes('pnpm pack --silent'), `expected ${mode} release.yml never to emit pnpm pack --silent`)
+    assert.ok(!ghOnlyStandaloneRelease.includes('pnpm publish "$TARBALL"'), `expected ${mode} release.yml never to emit pnpm publish "$TARBALL"`)
 
     const disabledStandaloneRelease =
       generateAllConfigurationArtifacts({
