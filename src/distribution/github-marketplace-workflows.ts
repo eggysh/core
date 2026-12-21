@@ -1829,13 +1829,13 @@ This **${kindLabel}** repository was scaffolded by **Eggy** so every production 
 | **Primary Marketplace Category** | **${primaryLabel}** (\`${cfg.primaryCategory}\`) |
 | **Secondary Marketplace Category** | **${secondaryLabel}** (\`${cfg.secondaryCategory}\`) |
 | **Marketplace Icon / Logo Asset** | \`${iconPath}\` (Committed & XSS/dimension-verified) |
-${params.hasGitHubAction ? `| **Action \`action.yml\` Branding** | \`icon: "${cfg.actionBrandingIcon}"\`, \`color: "${cfg.actionBrandingColor}"\` |\n| **Floating Major/Minor Signed Tags** | \`${cfg.syncFloatingMajorMinorTags ? 'Enabled (v1 & v1.0 Verified annotated tags)' : 'Exact SemVer tags only'}\` |` : ''}${params.hasGitHubApp ? `\n| **5-Stage GitHub App Matrix** | \`github-apps/app-manifest.{prod,hot,stg,dev,local}.json\` (**1 Public \`prod\` + 4 Private \`hot/stg/dev/local\`**) |\n| **1-Click Auto-Provisioner** | \`pnpm github-apps:provision\` (\`${params.appUrl ? `${trimTrailingSlashesMkt(params.appUrl)}/api/github/manifest?format=html` : '/api/github/manifest?format=html'}\`) |\n| **App Permission Preset** | \`${cfg.appPermissionPreset}\` (\`events: ${cfg.appWebhookEvents}\`) |` : ''}
+${params.hasGitHubAction ? `| **Action \`action.yml\` Branding** | \`icon: "${cfg.actionBrandingIcon}"\`, \`color: "${cfg.actionBrandingColor}"\` |\n| **Floating Major/Minor Signed Tags** | \`${cfg.syncFloatingMajorMinorTags ? 'Enabled (v1 & v1.0 GitHub-verified cloud tags)' : 'Exact SemVer tags only'}\` |` : ''}${params.hasGitHubApp ? `\n| **5-Stage GitHub App Matrix** | \`github-apps/app-manifest.{prod,hot,stg,dev,local}.json\` (**1 Public \`prod\` + 4 Private \`hot/stg/dev/local\`**) |\n| **1-Click Auto-Provisioner** | \`pnpm github-apps:provision\` (\`${params.appUrl ? `${trimTrailingSlashesMkt(params.appUrl)}/api/github/manifest?format=html` : '/api/github/manifest?format=html'}\`) |\n| **App Permission Preset** | \`${cfg.appPermissionPreset}\` (\`events: ${cfg.appWebhookEvents}\`) |` : ''}
 
 ## 2. Cryptographically Verified Tag, Release, & Release Package
 
 Every production release created through Eggy + \`.github/workflows/github-marketplace-release.yml\` guarantees:
 
-1. **\`Verified\` Signed Git Tags**: Exact SemVer tags (\`v1.0.0\`) and floating tags (\`v1\`, \`v1.0\`) are minted as **annotated tag objects via GitHub's Git Database REST API** so GitHub signs them with GitHub's official \`web-flow\` GPG key and displays the green **\`Verified\`** badge.
+1. **\`Verified\` Signed Git Tags**: Exact SemVer tags (\`v1.0.0\`) and floating tags (\`v1\`, \`v1.0\`) point directly to the **GitHub \`web-flow\` cloud-signed merge commit on \`main\`** via GitHub's Git Refs API so GitHub displays the green **\`Verified\`** badge on \`/tags\` and \`/releases\` with zero local user GPG keys.
 2. **\`Verified\` Signed GitHub Release**: Published on \`Verified\` merge commits on \`main\` with \`SHA256SUMS.txt\`, release archive \`${safeRepo}-v<version>.tar.gz\`, and Sigstore signature bundles attached.
 3. **SLSA v1.0 Build Provenance & Keyless Sigstore Cosign OIDC**:
    \`\`\`sh
@@ -2229,55 +2229,33 @@ jobs:
               return { status: res.status, ok: res.ok, json };
             }
 
-            async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha, message) {
+            async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha) {
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
               if (existingRef.ok) {
-                if (existingRef.json?.object?.type === "tag") {
-                  await ghApi("repos/" + repoFull + "/git/tags/" + existingRef.json.object.sha);
-                }
                 return existingRef.json?.object?.sha || commitSha;
-              }
-              const createdTag = await ghApi("repos/" + repoFull + "/git/tags", "POST", {
-                tag: tagName,
-                message,
-                object: commitSha,
-                type: "commit",
-              });
-              if (!createdTag.ok || !createdTag.json?.sha) {
-                throw new Error("Failed to mint GitHub-signed annotated tag " + tagName + " (HTTP " + createdTag.status + ")");
               }
               const createdRef = await ghApi("repos/" + repoFull + "/git/refs", "POST", {
                 ref: "refs/tags/" + tagName,
-                sha: createdTag.json.sha,
+                sha: commitSha,
               });
-              if (!createdRef.ok) throw new Error("Failed to create tag ref " + tagName);
-              return createdTag.json.sha;
+              if (!createdRef.ok) throw new Error("Failed to create GitHub-verified tag ref " + tagName + " (HTTP " + createdRef.status + ")");
+              return commitSha;
             }
 
-            async function syncFloatingAnnotatedTagIfNeeded(repoFull, tagName, commitSha, message) {
+            async function syncFloatingAnnotatedTagIfNeeded(repoFull, tagName, commitSha) {
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
-              if (existingRef.ok && existingRef.json?.object?.type === "tag") {
-                const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + existingRef.json.object.sha);
-                if (tagObj.ok && tagObj.json?.object?.sha === commitSha) {
-                  return;
-                }
+              if (existingRef.ok && existingRef.json?.object?.type === "commit" && existingRef.json?.object?.sha === commitSha) {
+                return;
               }
-              const createdTag = await ghApi("repos/" + repoFull + "/git/tags", "POST", {
-                tag: tagName,
-                message,
-                object: commitSha,
-                type: "commit",
-              });
-              if (!createdTag.ok || !createdTag.json?.sha) return;
               if (existingRef.ok) {
                 await ghApi("repos/" + repoFull + "/git/refs/tags/" + encodeURIComponent(tagName), "PATCH", {
-                  sha: createdTag.json.sha,
+                  sha: commitSha,
                   force: true,
                 });
               } else {
                 await ghApi("repos/" + repoFull + "/git/refs", "POST", {
                   ref: "refs/tags/" + tagName,
-                  sha: createdTag.json.sha,
+                  sha: commitSha,
                 });
               }
             }
