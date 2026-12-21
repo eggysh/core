@@ -1069,4 +1069,54 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
   assert.ok(blueprintCode.includes('isHyphenatedStageSubdomain'))
   assert.ok(blueprintCode.includes('const hasSubdomain = hostParts.length > rootLabelCount'))
   assert.ok(!blueprintCode.includes('/^[a-z0-9-]+-(?:dev|stg|staging|hot|hotfix|preview)'))
+
+  // 7. ccTLD 2nd-level suffix boundaries (`example.com.cn`), Coolify placeholder skip, and npmRegistry/publishPackage workflow gating
+  assert.equal(PresetsModule.deriveRegistrableRootDomain('example.com.cn'), 'example.com.cn')
+  const cnResolved = PresetsModule.resolveFourStageCustomDomains('example.com.cn')
+  assert.deepEqual(cnResolved, {
+    root: 'example.com.cn',
+    production: 'example.com.cn',
+    staging: 'stg.example.com.cn',
+    hotfix: 'hot.example.com.cn',
+    development: 'dev.example.com.cn',
+  })
+
+  const coolifyBase = createDefaultUserConfiguration('backend')
+  const coolifyPlaceholderCfg = {
+    ...coolifyBase,
+    owner: 'acme',
+    repoName: 'api-coolify',
+    coolify: {
+      ...coolifyBase.coolify!,
+      appDomain: 'api.example.com',
+      userDomain: 'acme.com',
+    },
+  }
+  const coolifyArtifacts = generateAllConfigurationArtifacts(coolifyPlaceholderCfg)
+  const coolifyEggy = JSON.parse(
+    coolifyArtifacts.find((f) => f.path === '.github/eggy.json')?.content ?? '{}'
+  ) as { domains?: Record<string, string> }
+  assert.equal(coolifyEggy.domains?.production, 'acme.com')
+  assert.equal(coolifyEggy.domains?.staging, 'stg.acme.com')
+
+  const ghOnlyLibPkgYml =
+    generateAllConfigurationArtifacts({
+      ...createDefaultUserConfiguration('npm-library'),
+      owner: 'acme',
+      repoName: 'gh-lib',
+      workflowMode: 'app',
+      npmRegistry: 'github',
+    }).find((f) => f.path === '.github/workflows/package.yml')?.content ?? ''
+  assert.ok(!ghOnlyLibPkgYml.includes('publish-npmjs:'))
+  assert.ok(ghOnlyLibPkgYml.includes('npmRegistry === "npmjs"'))
+
+  const disabledLibPkgYml =
+    generateAllConfigurationArtifacts({
+      ...createDefaultUserConfiguration('npm-library'),
+      owner: 'acme',
+      repoName: 'disabled-lib',
+      workflowMode: 'app',
+      publishPackage: false,
+    }).find((f) => f.path === '.github/workflows/package.yml')?.content ?? ''
+  assert.ok(!disabledLibPkgYml.includes('publish-npmjs:'))
 })

@@ -899,16 +899,20 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
     }
   } else if (hasWebOrBackendSurface) {
     const candidateDomain =
-      cfg.vercel?.appDomain?.trim() ||
-      cfg.vercel?.userDomain?.trim() ||
-      cfg.coolify?.appDomain?.trim() ||
-      cfg.coolify?.userDomain?.trim() ||
-      ''
-    if (
-      candidateDomain &&
-      !isPlaceholderDomainInput(candidateDomain) &&
-      !candidateDomain.toLowerCase().endsWith('.vercel.app')
-    ) {
+      [
+        cfg.vercel?.appDomain,
+        cfg.vercel?.userDomain,
+        cfg.coolify?.appDomain,
+        cfg.coolify?.userDomain,
+      ]
+        .map((v) => String(v ?? '').trim())
+        .find(
+          (v) =>
+            Boolean(v) &&
+            !isPlaceholderDomainInput(v) &&
+            !v.toLowerCase().endsWith('.vercel.app')
+        ) ?? ''
+    if (candidateDomain) {
       const resolved = resolveFourStageCustomDomains(candidateDomain)
       if (resolved) {
         obj.domains = {

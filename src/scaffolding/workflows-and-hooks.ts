@@ -248,8 +248,14 @@ jobs:
   })
 
   if (cfg.workflowMode === 'app') {
-    const appNpmRegistryJob = projectPublishesNpmPackage(cfg.projectType)
-      ? `
+    const shouldPublishPkg =
+      typeof cfg.publishPackage === 'boolean'
+        ? cfg.publishPackage
+        : projectPublishesNpmPackage(cfg.projectType)
+    const configuredNpmRegistry = cfg.npmRegistry ?? 'npmjs'
+    const appNpmRegistryJob =
+      shouldPublishPkg && configuredNpmRegistry !== 'github'
+        ? `
   publish-npmjs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -261,13 +267,38 @@ jobs:
       - uses: ${PUBLISHED_ACTION_REFS.checkout}
         with:
           persist-credentials: false
+      - id: detect-npm
+        name: Check if repository publishes to npmjs.com
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            let publishOverride = null;
+            let npmRegistry = ${JSON.stringify(configuredNpmRegistry)};
+            if (fs.existsSync(".github/eggy.json")) {
+              try {
+                const cfg = JSON.parse(fs.readFileSync(".github/eggy.json", "utf8"));
+                if (typeof cfg.publishPackage === "boolean") publishOverride = cfg.publishPackage;
+                if (typeof cfg.npmRegistry === "string" && cfg.npmRegistry.trim()) npmRegistry = cfg.npmRegistry.trim().toLowerCase();
+              } catch {}
+            }
+            if (publishOverride === false || npmRegistry === "github" || !fs.existsSync("package.json")) {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\\n");
+              process.exit(0);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const should = pkg.private !== true && (publishOverride === true || Boolean(pkg.name));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, \`should_publish=\${should ? "true" : "false"}\\n\`);
+          '
       - uses: ${PUBLISHED_ACTION_REFS.pnpmSetup}
+        if: steps.detect-npm.outputs.should_publish == 'true'
       - uses: ${PUBLISHED_ACTION_REFS.setupNode}
+        if: steps.detect-npm.outputs.should_publish == 'true'
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
       - id: pack-npm
         name: Stamp release SemVer, build, and pack npmjs.com tarball
+        if: steps.detect-npm.outputs.should_publish == 'true'
         env:
           RELEASE_TAG: \${{ github.event.release.tag_name }}
         run: |
@@ -278,10 +309,12 @@ jobs:
           TARBALL=\$(npm pack --silent | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA Sigstore provenance
+        if: steps.detect-npm.outputs.should_publish == 'true'
         uses: ${PUBLISHED_ACTION_REFS.attest}
         with:
           subject-path: \${{ steps.pack-npm.outputs.tarball }}
       - name: Publish signed & attested package to npmjs.com (Signed Provenance Badge)
+        if: steps.detect-npm.outputs.should_publish == 'true'
         env:
           NODE_AUTH_TOKEN: \${{ secrets.NPM_TOKEN }}
           TARBALL_PATH: \${{ steps.pack-npm.outputs.tarball }}
@@ -303,7 +336,7 @@ jobs:
             echo "::notice::Configure NPM_TOKEN (or npmjs OIDC Trusted Publishing on a public repository) to publish to npmjs.com."
           fi
 `
-      : ''
+        : ''
     files.push({
       path: '.github/workflows/package.yml',
       category: 'workflow',
@@ -340,13 +373,15 @@ jobs:
           node -e '
             const fs = require("node:fs");
             let publishOverride = null;
+            let npmRegistry = "both";
             if (fs.existsSync(".github/eggy.json")) {
               try {
                 const cfg = JSON.parse(fs.readFileSync(".github/eggy.json", "utf8"));
                 if (typeof cfg.publishPackage === "boolean") publishOverride = cfg.publishPackage;
+                if (typeof cfg.npmRegistry === "string" && cfg.npmRegistry.trim()) npmRegistry = cfg.npmRegistry.trim().toLowerCase();
               } catch {}
             }
-            if (publishOverride === false || !fs.existsSync("package.json")) {
+            if (publishOverride === false || npmRegistry === "npmjs" || !fs.existsSync("package.json")) {
               fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\\n");
               process.exit(0);
             }
