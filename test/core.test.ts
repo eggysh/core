@@ -1238,7 +1238,7 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
         npmRegistry: 'github',
       }).find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
     assert.ok(!ghOnlyStandaloneRelease.includes('publish-npmjs:'), `expected ${mode} npmRegistry=github to omit publish-npmjs`)
-    assert.ok(ghOnlyStandaloneRelease.includes('TARBALL="$(npm pack --silent | tail -n 1)"'), `expected ${mode} release.yml to pack via npm pack --silent`)
+    assert.ok(ghOnlyStandaloneRelease.includes('TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"'), `expected ${mode} release.yml to pack via pnpm pack --out`)
     assert.ok(ghOnlyStandaloneRelease.includes('npm publish "$TARBALL" --registry "https://npm.pkg.github.com"'), `expected ${mode} release.yml to target GitHub Packages explicitly`)
     assert.ok(!ghOnlyStandaloneRelease.includes('pnpm pack --silent'), `expected ${mode} release.yml never to emit pnpm pack --silent`)
     assert.ok(!ghOnlyStandaloneRelease.includes('pnpm publish "$TARBALL"'), `expected ${mode} release.yml never to emit pnpm publish "$TARBALL"`)
@@ -1317,12 +1317,25 @@ test('Single-level TLS custom domain derivation, .github/eggy.json metadata, and
     production: 'shop-dev.example.com',
   })
   assert.equal(explicitDevProd?.production, 'shop-dev.example.com')
-  assert.equal(explicitDevProd?.staging, 'shop-stg.example.com')
-  assert.equal(explicitDevProd?.development, 'shop-dev.example.com')
+  assert.equal(explicitDevProd?.staging, 'shop-dev-stg.example.com')
+  assert.equal(explicitDevProd?.hotfix, 'shop-dev-hot.example.com')
+  assert.equal(explicitDevProd?.development, 'shop-dev-dev.example.com')
   const explicitSubProd = PresetsModule.resolveExplicitFourStageDomains({
     production: 'dev.example.com',
   })
   assert.equal(explicitSubProd?.production, 'dev.example.com')
+  assert.equal(explicitSubProd?.staging, 'dev-stg.example.com')
+  assert.equal(explicitSubProd?.hotfix, 'dev-hot.example.com')
+  assert.equal(explicitSubProd?.development, 'dev-dev.example.com')
+  const explicitOverrideProd = PresetsModule.resolveExplicitFourStageDomains({
+    production: 'dev.example.com',
+    staging: 'preview.example.com',
+    development: 'sandbox.example.com',
+  })
+  assert.equal(explicitOverrideProd?.production, 'dev.example.com')
+  assert.equal(explicitOverrideProd?.staging, 'preview.example.com')
+  assert.equal(explicitOverrideProd?.hotfix, 'dev-hot.example.com')
+  assert.equal(explicitOverrideProd?.development, 'sandbox.example.com')
 })
 
 test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & resolveEggyAppSlugForUrl maps all 5 stages', () => {
