@@ -406,76 +406,61 @@ export function createGitopsGitHubClient(options: {
     return createRes.ok ? createRes.data : null
   }
 
-  async function createSignedTagObject(
-    tagName: string,
-    commitSha: string,
-    message: string
-  ): Promise<{ tagSha: string; verified: boolean }> {
-    const res = await rest<{ sha?: unknown; verification?: { verified?: unknown } }>(
-      `/repos/${options.repository}/git/tags`,
-      {
-        method: 'POST',
-        body: {
-          tag: tagName,
-          message,
-          object: commitSha,
-          type: 'commit'
-        }
-      }
-    )
-    if (res.status !== 201 || typeof res.data?.sha !== 'string') {
-      throw new GitopsRuntimeError(
-        `Failed to create signed annotated tag object '${tagName}' (HTTP ${res.status}).`
-      )
-    }
-    return {
-      tagSha: res.data.sha,
-      verified: Boolean(res.data?.verification?.verified)
-    }
-  }
-
   async function createSignedReleaseTag(
     tagName: string,
     commitSha: string,
-    message = `Release ${tagName}`
+    _message = `Release ${tagName}`
   ): Promise<{ tagSha: string; verified: boolean }> {
-    const { tagSha, verified } = await createSignedTagObject(tagName, commitSha, message)
+    const commitRes = await rest<{ commit?: { verification?: { verified?: unknown } } }>(
+      `/repos/${options.repository}/commits/${encodeURIComponent(commitSha)}`
+    )
+    const verified = Boolean(commitRes.ok && commitRes.data?.commit?.verification?.verified)
     const refRes = await rest(`/repos/${options.repository}/git/refs`, {
       method: 'POST',
-      body: { ref: `refs/tags/${tagName}`, sha: tagSha }
+      body: { ref: `refs/tags/${tagName}`, sha: commitSha }
     })
     if (refRes.status !== 201) {
       throw new GitopsRuntimeError(
         `Failed to create tag reference 'refs/tags/${tagName}' (HTTP ${refRes.status}).`
       )
     }
-    return { tagSha, verified }
+    return { tagSha: commitSha, verified }
   }
 
   async function syncFloatingTag(
     floatingTag: string,
     commitSha: string,
-    releaseTag = floatingTag
+    _releaseTag = floatingTag
   ): Promise<'created' | 'updated'> {
-    const { tagSha } = await createSignedTagObject(
-      floatingTag,
-      commitSha,
-      `Release ${floatingTag} (${releaseTag})`
+    const existingRes = await rest<{ object?: { type?: unknown; sha?: unknown } }>(
+      `/repos/${options.repository}/git/ref/tags/${encodeURIComponent(floatingTag)}`
     )
-    const createRes = await rest(`/repos/${options.repository}/git/refs`, {
-      method: 'POST',
-      body: { ref: `refs/tags/${floatingTag}`, sha: tagSha }
-    })
-    if (createRes.status === 201) return 'created'
-    if (createRes.status !== 422) {
-      throw new GitopsRuntimeError(
-        `Failed to create floating tag '${floatingTag}': HTTP ${createRes.status}.`
-      )
+    if (
+      existingRes.status === 200 &&
+      existingRes.data?.object?.type === 'commit' &&
+      existingRes.data?.object?.sha === commitSha
+    ) {
+      return 'updated'
     }
-    const updateRes = await rest(`/repos/${options.repository}/git/refs/tags/${floatingTag}`, {
-      method: 'PATCH',
-      body: { sha: tagSha, force: true }
-    })
+    if (existingRes.status === 404) {
+      const createRes = await rest(`/repos/${options.repository}/git/refs`, {
+        method: 'POST',
+        body: { ref: `refs/tags/${floatingTag}`, sha: commitSha }
+      })
+      if (createRes.status === 201) return 'created'
+      if (createRes.status !== 422) {
+        throw new GitopsRuntimeError(
+          `Failed to create floating tag '${floatingTag}': HTTP ${createRes.status}.`
+        )
+      }
+    }
+    const updateRes = await rest(
+      `/repos/${options.repository}/git/refs/tags/${encodeURIComponent(floatingTag)}`,
+      {
+        method: 'PATCH',
+        body: { sha: commitSha, force: true }
+      }
+    )
     if (!updateRes.ok) {
       throw new GitopsRuntimeError(
         `Failed to update floating tag '${floatingTag}': HTTP ${updateRes.status}.`
