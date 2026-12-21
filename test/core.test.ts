@@ -34,6 +34,7 @@ import {
   SOCIAL_IDENTITY_PROVIDERS,
   buildRulesetPayloads,
   applyRepositoryGovernance,
+  formatUnsupportedPrivateRepoRulesetsMessage,
   KNOWN_EGGY_GITHUB_APPS,
   EGGY_STAGE_ENVIRONMENTS,
   resolveEggyAppSlugForUrl,
@@ -1330,4 +1331,142 @@ test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & res
   assert.equal(resolveEggyAppSlugForUrl('https://hot.eggy.sh'), 'eggysh-hot')
   assert.equal(resolveEggyAppSlugForUrl('https://api.eggy.sh'), 'eggysh')
   assert.equal(resolveEggyAppSlugForUrl('https://eggy.sh'), 'eggysh')
+})
+
+test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app bypass_actors, and protects pool update rule', async () => {
+  // 1. Dependabot pool ruleset includes `update` restriction when Eggy App bypass actors exist
+  const poolWithBypass = buildRulesetPayloads({
+    mode: 'personal',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    dependabotPoolBranch: 'chore/dependabot',
+    eggyAppIds: [6149935, 6300614]
+  }).find((r) => r.name === 'Eggy dependabot Pool Protection')
+  assert.ok(poolWithBypass)
+  assert.equal(
+    poolWithBypass.rules.some((r) => r.type === 'update'),
+    true
+  )
+
+  const poolWithoutBypass = buildRulesetPayloads({
+    mode: 'personal',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    dependabotPoolBranch: 'chore/dependabot'
+  }).find((r) => r.name === 'Eggy dependabot Pool Protection')
+  assert.ok(poolWithoutBypass)
+  assert.equal(
+    poolWithoutBypass.rules.some((r) => r.type === 'update'),
+    false
+  )
+
+  // 2. Multi-app 422 filtering preserves ALL installed Eggy App IDs when 1 candidate is uninstalled
+  const installedIds = new Set([6149935, 6300614])
+  const finalActorsByPath = new Map<string, number[]>()
+  const multiGh = {
+    repository: 'eggysh/demo',
+    async rest<T = unknown>(
+      path: string,
+      opts?: { method?: string; body?: unknown }
+    ): Promise<{ ok: boolean; status: number; data: T }> {
+      if (path === '/repos/eggysh/demo') {
+        return { ok: true, status: 200, data: { default_branch: 'main', private: false } as T }
+      }
+      if (path === '/repos/eggysh/demo/git/ref/heads/dev') {
+        return { ok: true, status: 200, data: { object: { sha: 'abc1234' } } as T }
+      }
+      if (path.startsWith('/repos/eggysh/demo/rulesets?')) {
+        return {
+          ok: true,
+          status: 200,
+          data: [
+            { id: 1, name: 'Eggy main Protection' },
+            { id: 2, name: 'Eggy dev Protection' },
+            { id: 3, name: 'Eggy release Protection' },
+            { id: 4, name: 'Eggy SemVer Tag Protection' },
+            { id: 5, name: 'Eggy Floating Tag Protection' },
+            { id: 6, name: 'Eggy dependabot Pool Protection' }
+          ] as T
+        }
+      }
+      if (opts?.method === 'PUT' && path.startsWith('/repos/eggysh/demo/rulesets/')) {
+        const body = opts.body as { bypass_actors?: Array<{ actor_id: number }> }
+        const actors = Array.isArray(body?.bypass_actors) ? body.bypass_actors : []
+        if (actors.some((a) => !installedIds.has(a.actor_id))) {
+          return { ok: false, status: 422, data: { message: 'Integration not installed' } as T }
+        }
+        finalActorsByPath.set(
+          path,
+          actors.map((a) => a.actor_id)
+        )
+        return { ok: true, status: 200, data: {} as T }
+      }
+      return { ok: true, status: 200, data: {} as T }
+    }
+  }
+  const multiRes = await applyRepositoryGovernance(multiGh, {
+    mode: 'personal',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    dependabotPoolBranch: 'chore/dependabot',
+    eggyAppIds: [6149935, 9999999, 6300614]
+  })
+  assert.equal(multiRes.rulesetsApplied, true)
+  assert.deepEqual(finalActorsByPath.get('/repos/eggysh/demo/rulesets/2'), [6149935, 6300614])
+  assert.deepEqual(finalActorsByPath.get('/repos/eggysh/demo/rulesets/3'), [6149935, 6300614])
+  assert.deepEqual(finalActorsByPath.get('/repos/eggysh/demo/rulesets/6'), [6149935, 6300614])
+
+  // 3. Free-plan private repo HTTP 403 triggers safety rollback (`delete_branch_on_merge: false`) AND fails closed
+  for (const [mode, expectedPlan] of [
+    ['personal', /GitHub Pro/],
+    ['organization', /GitHub Team\/Enterprise/]
+  ] as const) {
+    const patchBodies: unknown[] = []
+    const blockedGh = {
+      repository: 'eggysh/private-demo',
+      async rest<T = unknown>(
+        path: string,
+        opts?: { method?: string; body?: unknown }
+      ): Promise<{ ok: boolean; status: number; data: T }> {
+        if (path === '/repos/eggysh/private-demo' && opts?.method === 'PATCH') {
+          patchBodies.push(opts.body)
+          return { ok: true, status: 200, data: {} as T }
+        }
+        if (path === '/repos/eggysh/private-demo') {
+          return { ok: true, status: 200, data: { default_branch: 'main', private: true } as T }
+        }
+        if (path === '/repos/eggysh/private-demo/git/ref/heads/dev') {
+          return { ok: true, status: 200, data: { object: { sha: 'abc1234' } } as T }
+        }
+        if (path.startsWith('/repos/eggysh/private-demo/rulesets')) {
+          return {
+            ok: false,
+            status: 403,
+            data: { message: 'Upgrade to GitHub Pro or make this repository public to enable this feature.' } as T
+          }
+        }
+        return { ok: true, status: 200, data: {} as T }
+      }
+    }
+    await assert.rejects(
+      () =>
+        applyRepositoryGovernance(blockedGh, {
+          mode,
+          mainBranch: 'main',
+          devBranch: 'dev'
+        }),
+      expectedPlan
+    )
+    assert.deepEqual(patchBodies[patchBodies.length - 1], { delete_branch_on_merge: false })
+  }
+
+  assert.match(
+    formatUnsupportedPrivateRepoRulesetsMessage({
+      repository: 'eggysh/platform',
+      mode: 'organization',
+      mainBranch: 'main',
+      devBranch: 'dev'
+    }),
+    /GitHub Team\/Enterprise/
+  )
 })

@@ -130,6 +130,19 @@ export function resolveEnvironmentBypassAppIds(
   return ids
 }
 
+export function formatUnsupportedPrivateRepoRulesetsMessage(params: {
+  repository: string
+  mode: GovernanceAccountMode
+  mainBranch: string
+  devBranch: string
+}): string {
+  const owner = params.repository.split('/')[0] || params.repository
+  if (params.mode === 'organization') {
+    return `Repository '${params.repository}' cannot enforce GitHub Branch & Tag Rulesets on '${params.mainBranch}' and '${params.devBranch}' because GitHub Free blocks Rulesets on private organization repositories. Upgrade organization '${owner}' to GitHub Team/Enterprise, or make '${params.repository}' public.`
+  }
+  return `Repository '${params.repository}' cannot enforce GitHub Branch & Tag Rulesets on '${params.mainBranch}' and '${params.devBranch}' because GitHub Free blocks Rulesets on private personal repositories. Upgrade '${owner}' to GitHub Pro, or make '${params.repository}' public.`
+}
+
 export type { AllowedMergeMethod, GovernanceAccountMode }
 
 export interface BranchRulesetOptions {
@@ -406,6 +419,9 @@ export function buildRulesetPayloads(options: BranchRulesetOptions): RulesetPayl
       rules: [
         { type: 'deletion' },
         { type: 'non_fast_forward' },
+        ...(devBypassActors.length > 0
+          ? [{ type: 'update', parameters: { update_allows_fetch_and_merge: false } }]
+          : []),
         { type: 'required_signatures' },
         {
           type: 'pull_request',
@@ -577,9 +593,30 @@ export async function applyRepositoryGovernance(
   await gh.rest(`/repos/${gh.repository}/automated-security-fixes`, { method: 'PUT' })
 
   // 3. Idempotently apply Rulesets (and upgrade existing `Eggy <dev> Protection` when `eggyAppId` is provided)
-  const existingRes = await gh.rest<Array<{ id?: unknown; name?: unknown }>>(
+  const existingRes = await gh.rest<Array<{ id?: unknown; name?: unknown }> | { message?: unknown }>(
     `/repos/${gh.repository}/rulesets?per_page=100`
   )
+  const existingErrMsg =
+    existingRes.data && !Array.isArray(existingRes.data) && typeof existingRes.data.message === 'string'
+      ? existingRes.data.message
+      : ''
+  if (
+    existingRes.status === 403 &&
+    /upgrade to github pro|make this repository public/i.test(existingErrMsg)
+  ) {
+    await gh.rest(`/repos/${gh.repository}`, {
+      method: 'PATCH',
+      body: { delete_branch_on_merge: false }
+    })
+    throw new Error(
+      formatUnsupportedPrivateRepoRulesetsMessage({
+        repository: gh.repository,
+        mode: options.mode,
+        mainBranch: options.mainBranch,
+        devBranch: options.devBranch
+      })
+    )
+  }
   const existingByName = new Map<string, number | null>()
   if (Array.isArray(existingRes.data)) {
     for (const r of existingRes.data) {
@@ -596,23 +633,98 @@ export async function applyRepositoryGovernance(
     'Eggy release Protection',
     'Eggy dependabot Pool Protection'
   ])
+  const rejectedBypassActorIds = new Set<number>()
+  let acceptedBypassActorIds: number[] | null = null
+  const getBypassActorId = (actor: unknown): number | null => {
+    if (!actor || typeof actor !== 'object') return null
+    const id = (actor as { actor_id?: unknown }).actor_id
+    return typeof id === 'number' && Number.isSafeInteger(id) && id >= 1 ? id : null
+  }
+  const stripPoolUpdateRuleIfEmptyBypass = (
+    ruleset: RulesetPayload,
+    actors: unknown[]
+  ): RulesetPayload => {
+    if (ruleset.name !== 'Eggy dependabot Pool Protection' || actors.length > 0) {
+      return { ...ruleset, bypass_actors: actors }
+    }
+    return {
+      ...ruleset,
+      bypass_actors: [],
+      rules: ruleset.rules.filter((r) => r.type !== 'update')
+    }
+  }
   const sendRulesetWithBypassFallback = async (
     path: string,
     method: 'POST' | 'PUT',
     ruleset: RulesetPayload
   ) => {
-    let res = await gh.rest<{ message?: unknown }>(path, { method, body: ruleset })
-    if (res.status === 422 && Array.isArray(ruleset.bypass_actors) && ruleset.bypass_actors.length > 1) {
-      res = await gh.rest<{ message?: unknown }>(path, {
-        method,
-        body: { ...ruleset, bypass_actors: [ruleset.bypass_actors[0]] }
+    const initialActors = Array.isArray(ruleset.bypass_actors)
+      ? ruleset.bypass_actors.filter((a) => {
+          const actorId = getBypassActorId(a)
+          if (actorId === null) return true
+          if (acceptedBypassActorIds !== null) {
+            return acceptedBypassActorIds.includes(actorId)
+          }
+          return !rejectedBypassActorIds.has(actorId)
+        })
+      : []
+    const targetPayload = stripPoolUpdateRuleIfEmptyBypass(ruleset, initialActors)
+    let res = await gh.rest<{ id?: unknown; message?: unknown }>(path, {
+      method,
+      body: targetPayload
+    })
+    if (res.status === 422 && initialActors.length > 1) {
+      let currentPath = path
+      let currentMethod = method
+      const accepted: unknown[] = []
+      for (const actor of initialActors) {
+        const probeRes = await gh.rest<{ id?: unknown; message?: unknown }>(currentPath, {
+          method: currentMethod,
+          body: stripPoolUpdateRuleIfEmptyBypass(ruleset, [actor])
+        })
+        if (probeRes.ok) {
+          accepted.push(actor)
+          if (
+            currentMethod === 'POST' &&
+            typeof probeRes.data?.id === 'number' &&
+            Number.isSafeInteger(probeRes.data.id) &&
+            probeRes.data.id >= 1
+          ) {
+            currentMethod = 'PUT'
+            currentPath = `/repos/${gh.repository}/rulesets/${probeRes.data.id}`
+          }
+        } else if (probeRes.status === 422) {
+          const actorId = getBypassActorId(actor)
+          if (actorId !== null) rejectedBypassActorIds.add(actorId)
+        }
+      }
+      acceptedBypassActorIds = accepted
+        .map(getBypassActorId)
+        .filter((id): id is number => id !== null)
+      res = await gh.rest<{ id?: unknown; message?: unknown }>(currentPath, {
+        method: currentMethod,
+        body: stripPoolUpdateRuleIfEmptyBypass(ruleset, accepted)
       })
-    }
-    if (res.status === 422 && Array.isArray(ruleset.bypass_actors) && ruleset.bypass_actors.length > 0) {
-      res = await gh.rest<{ message?: unknown }>(path, {
+      if (res.status === 422 && accepted.length > 1) {
+        const firstId = getBypassActorId(accepted[0])
+        acceptedBypassActorIds = firstId !== null ? [firstId] : []
+        res = await gh.rest<{ id?: unknown; message?: unknown }>(currentPath, {
+          method: currentMethod,
+          body: stripPoolUpdateRuleIfEmptyBypass(ruleset, [accepted[0]])
+        })
+      }
+    } else if (res.status === 422 && initialActors.length === 1) {
+      const onlyId = getBypassActorId(initialActors[0])
+      if (onlyId !== null) rejectedBypassActorIds.add(onlyId)
+      acceptedBypassActorIds = []
+      res = await gh.rest<{ id?: unknown; message?: unknown }>(path, {
         method,
-        body: { ...ruleset, bypass_actors: [] }
+        body: stripPoolUpdateRuleIfEmptyBypass(ruleset, [])
       })
+    } else if (res.ok && initialActors.length > 0 && acceptedBypassActorIds === null) {
+      acceptedBypassActorIds = initialActors
+        .map(getBypassActorId)
+        .filter((id): id is number => id !== null)
     }
     return res
   }
@@ -631,6 +743,24 @@ export async function applyRepositoryGovernance(
           'PUT',
           ruleset
         )
+        const updateErrMsg = typeof updateRes.data?.message === 'string' ? updateRes.data.message : ''
+        if (
+          updateRes.status === 403 &&
+          /upgrade to github pro|make this repository public/i.test(updateErrMsg)
+        ) {
+          await gh.rest(`/repos/${gh.repository}`, {
+            method: 'PATCH',
+            body: { delete_branch_on_merge: false }
+          })
+          throw new Error(
+            formatUnsupportedPrivateRepoRulesetsMessage({
+              repository: gh.repository,
+              mode: options.mode,
+              mainBranch: options.mainBranch,
+              devBranch: options.devBranch
+            })
+          )
+        }
         if (!updateRes.ok) {
           warnings.push(
             `Failed to update ruleset '${ruleset.name}' with Eggy App bypass (HTTP ${updateRes.status}).`
@@ -653,17 +783,14 @@ export async function applyRepositoryGovernance(
         method: 'PATCH',
         body: { delete_branch_on_merge: false }
       })
-      warnings.push(
-        `Skipped private-repo ruleset '${ruleset.name}' (requires GitHub Pro/Team or public repo); disabled delete_branch_on_merge to protect '${options.devBranch}'.`
+      throw new Error(
+        formatUnsupportedPrivateRepoRulesetsMessage({
+          repository: gh.repository,
+          mode: options.mode,
+          mainBranch: options.mainBranch,
+          devBranch: options.devBranch
+        })
       )
-      return {
-        devBranchReady,
-        settingsHardened,
-        rulesetsApplied: false,
-        createdRulesets,
-        skippedExistingRulesets,
-        warnings
-      }
     }
 
     if (createRes.ok) {
