@@ -163,6 +163,14 @@ if (existsSync(CLI_SRC)) {
     bpBarrel,
     'cli/src/eggy-blueprint.ts'
   )
+  const pslModule = rewriteRelativeTsToJs(
+    readFileSync(join(CORE_SRC, 'presets', 'public-suffix-list.ts'), 'utf8')
+  )
+  syncOrVerifyFile(
+    join(CLI_SRC, 'presets', 'public-suffix-list.ts'),
+    pslModule,
+    'cli/src/presets/public-suffix-list.ts'
+  )
 }
 
 if (driftErrors.length > 0) {
