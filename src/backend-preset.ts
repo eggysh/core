@@ -1141,12 +1141,17 @@ jobs:
                 }
                 throw new Error(label + " failed (" + lastErr + ")");
               };
-              const res = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
-                headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
-              }, "PR preview comment lookup");
-              const list = await res.json();
               const marker = \`<!-- eggy-vercel-preview:pr-\${pr} -->\`;
-              const found = Array.isArray(list) ? list.find((c) => typeof c?.body === "string" && c.body.includes(marker)) : null;
+              let found = null;
+              for (let page = 1; page <= 20; page += 1) {
+                const res = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100&page=\${page}\`, {
+                  headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
+                }, "PR preview comment lookup");
+                const list = await res.json();
+                if (!Array.isArray(list) || list.length === 0) break;
+                found = list.find((c) => typeof c?.body === "string" && c.body.includes(marker)) || null;
+                if (found || list.length < 100) break;
+              }
               const m = found?.body?.match(/<!-- eggy-vercel-preview-url:(https:\\/\\/[a-z0-9-]+\\.vercel\\.app) -->/);
               if (m?.[1]) process.stdout.write(m[1]);
             })().catch((err) => {
@@ -1345,12 +1350,17 @@ jobs:
                   }
                   throw new Error(label + " failed (" + lastErr + ")");
                 };
-                const res = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
-                  headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
-                }, "PR preview comment lookup");
-                const list = await res.json();
                 const marker = \`<!-- eggy-vercel-preview:pr-\${pr} -->\`;
-                const found = Array.isArray(list) ? list.find((c) => typeof c?.id === "number" && typeof c?.body === "string" && c.body.includes(marker)) : null;
+                let found = null;
+                for (let page = 1; page <= 20; page += 1) {
+                  const res = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100&page=\${page}\`, {
+                    headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
+                  }, "PR preview comment lookup");
+                  const list = await res.json();
+                  if (!Array.isArray(list) || list.length === 0) break;
+                  found = list.find((c) => typeof c?.id === "number" && typeof c?.body === "string" && c.body.includes(marker)) || null;
+                  if (found || list.length < 100) break;
+                }
                 if (!found) return;
                 const body = [
                   marker,
@@ -1410,11 +1420,17 @@ jobs:
               };
               const writeHeaders = { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "eggy-vercel-preview" };
               const findExisting = async () => {
-                const listRes = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100\`, {
-                  headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
-                }, "PR preview comment lookup");
-                const list = await listRes.json();
-                return Array.isArray(list) ? list.find((c) => typeof c?.id === "number" && typeof c?.body === "string" && c.body.includes(marker)) : null;
+                for (let page = 1; page <= 20; page += 1) {
+                  const listRes = await ghFetch(\`\${api}/repos/\${repo}/issues/\${pr}/comments?per_page=100&page=\${page}\`, {
+                    headers: { Authorization: \`Bearer \${tok}\`, Accept: "application/vnd.github+json", "User-Agent": "eggy-vercel-preview" }
+                  }, "PR preview comment lookup");
+                  const list = await listRes.json();
+                  if (!Array.isArray(list) || list.length === 0) return null;
+                  const match = list.find((c) => typeof c?.id === "number" && typeof c?.body === "string" && c.body.includes(marker));
+                  if (match) return match;
+                  if (list.length < 100) return null;
+                }
+                return null;
               };
               // POST is not idempotent: a lost response may still have created the comment, so it is never
               // blindly repeated. Every creation attempt re-runs the marker lookup first and PATCHes a match.

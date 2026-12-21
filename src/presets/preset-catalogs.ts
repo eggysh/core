@@ -972,7 +972,7 @@ export function resolveEffectiveNpmPackageName(params: {
   // Computed lazily so a valid explicit package name never pays for slug normalization.
   const resolveDefaultBareSlug = (): string => {
     const rawRepoSlug = String(params.repoName ?? '').trim().toLowerCase()
-    const normalizedRepoSlug = isValidNpmPackageName(rawRepoSlug)
+    const normalizedRepoSlug = /^[a-z0-9-~][a-z0-9-._~]*$/.test(rawRepoSlug)
       ? rawRepoSlug
       : normalizeNpmRepoSlug(rawRepoSlug)
     return normalizedRepoSlug && /[a-z0-9]/.test(normalizedRepoSlug) && isValidNpmPackageName(normalizedRepoSlug)
