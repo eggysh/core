@@ -6,15 +6,19 @@ import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
 import {
   buildDependabotRollingPrBody,
+  buildDesignSystemMarkdown,
+  buildEggyDocsUrl,
   buildPreCommitHookContent,
   buildDependabotPoolIssueBody,
   buildStandardVercelGitDeploymentEnabled,
   buildWorkflowFiles,
+  createDefaultShadcnConfiguration,
   createGitopsGitHubClient,
   DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
   DEFAULT_DEPENDABOT_POOL_LABEL_SPECS,
   DEFAULT_DEPENDABOT_POOL_PRIORITY,
   DEPENDABOT_ROLLING_PR_MARKER,
+  EGGY_DOCS_DOMAINS,
   evaluateDependabotPromoteSafetyGuard,
   isDependabotPrSafeMinorOrPatch,
   isDependabotPromoteScheduleDue,
@@ -24,6 +28,8 @@ import {
   normalizeBrokerUrl,
   resolveDependabotPromoteConfig,
   resolveDependabotTargetBranch,
+  resolveEggyDocsOrigin,
+  resolveEggyDocsStage,
   resolveRepoEggyConfig,
   validateDependabotPoolBranch,
   CREATE_PAYMENT_GATEWAYS,
@@ -1736,4 +1742,36 @@ test('@eggysh/core cloud-signed direct tag refs, clean OIDC npmjs workflow, & Gi
     }),
     '0.3.0'
   )
+})
+
+test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI design system rule', () => {
+  assert.deepEqual(EGGY_DOCS_DOMAINS, {
+    production: 'docs.eggy.sh',
+    staging: 'docs-stg.eggy.sh',
+    hotfix: 'docs-hot.eggy.sh',
+    development: 'docs-dev.eggy.sh',
+  })
+  assert.equal(resolveEggyDocsStage('PROD'), 'PROD')
+  assert.equal(resolveEggyDocsStage('https://eggy.sh'), 'PROD')
+  assert.equal(resolveEggyDocsStage('https://api-stg.eggy.sh'), 'STG')
+  assert.equal(resolveEggyDocsStage('release/v0.2.0'), 'STG')
+  assert.equal(resolveEggyDocsStage('hotfix/v0.1.2'), 'HOT')
+  assert.equal(resolveEggyDocsStage('https://docs-hot.eggy.sh/guides/gitflow'), 'HOT')
+  assert.equal(resolveEggyDocsStage('dev.eggy.sh'), 'DEV')
+  assert.equal(resolveEggyDocsStage('http://localhost:3000'), 'LOCAL')
+
+  assert.equal(resolveEggyDocsOrigin('PROD'), 'https://docs.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('https://api-stg.eggy.sh'), 'https://docs-stg.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('hotfix/v0.1.2'), 'https://docs-hot.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('dev.eggy.sh'), 'https://docs-dev.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('localhost', 'http://localhost:3001'), 'http://localhost:3001')
+
+  assert.equal(buildEggyDocsUrl('/', 'PROD'), 'https://docs.eggy.sh')
+  assert.equal(buildEggyDocsUrl('/cli/deps#promote', 'STG'), 'https://docs-stg.eggy.sh/cli/deps#promote')
+  assert.equal(buildEggyDocsUrl('guides/gitflow', 'DEV'), 'https://docs-dev.eggy.sh/guides/gitflow')
+
+  const designMd = buildDesignSystemMarkdown(createDefaultShadcnConfiguration())
+  assert.match(designMd, /3-Pane Documentation Surface Architecture/)
+  assert.match(designMd, /Left Nav \(Main Documentation Navigation\)/)
+  assert.match(designMd, /Right Nav \(Sub-Navigation & Smooth Scroll Up \/ Down\)/)
 })
