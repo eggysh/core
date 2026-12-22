@@ -1410,12 +1410,12 @@ export function buildFeaturesGuideMarkdown(params: {
       '   - Run `gh auth login` (or export `GH_TOKEN` / `GITHUB_TOKEN` in CI — never pass tokens via CLI arguments).',
       '2. **Eggy GitHub App (`https://github.com/apps/eggysh`), CodeRabbit (`Free`), & Codecov (`Free`):**',
       `   - Keep \`.github/eggy.json\`, \`.coderabbit.yaml\`, \`codecov.yml\`, and \`${activeWorkflowsGlob}\` active.`,
-      `3. **Release Distribution (\`${projectType}\`):**`,
+      `3. **Release Distribution (\`${projectType}\` — Zero Local GPG & No Web Domain Required):**`,
       projectType === 'github-action'
         ? isStandaloneWorkflow
-          ? `   - Releases publish annotated SemVer tags (\`vX.Y.Z\` + floating \`vX.Y\` / \`vX\`) and GitHub Releases via \`${releaseWorkflowPath}\` (no web domain required).`
-          : '   - Releases publish annotated SemVer tags (`vX.Y.Z` + floating `vX.Y` / `vX`) and GitHub Releases via the Eggy GitHub App (`.github/eggy.json`, no web domain required).'
-        : `   - Releases publish attested packages via \`${releaseWorkflowPath}\` (\`actions/attest\` + \`npm publish\`, no web domain required).`,
+          ? `   - Releases publish cloud SSH-signed annotated SemVer tags (\`vX.Y.Z\` + floating \`vX.Y\` / \`vX\`, green \`Verified\` on \`/releases\` and \`/tags\` via \`api.eggy.sh\`, zero local user GPG), SLSA-attested archives, and GitHub Releases via \`${releaseWorkflowPath}\`. Keep \`action.yml\` free of punctuation stripped by GitHub Marketplace (such as \`&\`).`
+          : '   - Releases publish cloud SSH-signed annotated SemVer tags (`vX.Y.Z` + floating `vX.Y` / `vX`, green `Verified` on `/releases` and `/tags` via `api.eggy.sh`, zero local user GPG) and GitHub Releases via the Eggy GitHub App (`.github/eggy.json`). Keep `action.yml` free of punctuation stripped by GitHub Marketplace (such as `&`).'
+        : `   - **Cloud-Signed Annotated Tags (Zero Local GPG):** Releases mint cloud SSH-signed annotated SemVer & floating tags via \`api.eggy.sh\` so \`/releases\` and \`/tags\` display green \`Verified\` automatically.\n   - **Tokenless \`npmjs.com\` OIDC Direct Publishing (1-Time CLI Setup, Forever Automated):** Releases publish attested packages via \`${releaseWorkflowPath}\` (\`actions/attest\` + \`npm publish\`, no web domain required). Run \`eggy npm trust\` once on Day 0 (automatically handles \`npm login\`, initial \`0.0.1\` bootstrap if \`404\`, and \`npm trust github ... --allow-publish --allow-stage-publish -y\` — zero manual \`npmjs.com/.../access\` browser clicks and zero static \`NPM_TOKEN\`). Direct \`--allow-publish\` is safeguarded by Eggy's 0-bypass signed \`main\` Ruleset and 40-char SHA-pinned workflows; teams preferring manual per-release 2FA can opt into \`eggy npm trust --staged-only\` + \`eggy npm approve\`.`,
       '',
     ].join('\n')
   }

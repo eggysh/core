@@ -340,14 +340,18 @@ jobs:
             if [ "$HAS_NPM_TOKEN" = "true" ]; then
               npm publish "$TARBALL_PATH" --provenance --access public
             else
+              node -e 'const [maj,min]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&min>=15)?0:1)' "$(npm --version)" || npm install -g npm@latest
               set +e
               NPM_PUB_OUT="$(npm publish "$TARBALL_PATH" --provenance --access public 2>&1)"
               NPM_PUB_STATUS=$?
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
-                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
+                  echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging release via 'npm stage publish'. Approve with 'eggy npm approve' (or run 'eggy npm trust' once to enable hands-free direct OIDC publishing forever)."
+                  npm stage publish "$TARBALL_PATH" --access public
+                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Run 'eggy npm trust' once locally (zero browser /access setup) or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
                 fi
@@ -643,15 +647,18 @@ jobs:
             if [ "$HAS_NPM_TOKEN" = "true" ]; then
               npm publish "$TARBALL" --provenance --access public
             else
-              node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$(npm --version)" || npm install -g npm@latest
+              node -e 'const [maj,min]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&min>=15)?0:1)' "$(npm --version)" || npm install -g npm@latest
               set +e
               NPM_PUB_OUT="$(npm publish "$TARBALL" --provenance --access public 2>&1)"
               NPM_PUB_STATUS=$?
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
-                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
+                  echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging release via 'npm stage publish'. Approve with 'eggy npm approve' (or run 'eggy npm trust' once to enable hands-free direct OIDC publishing forever)."
+                  npm stage publish "$TARBALL" --access public
+                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Run 'eggy npm trust' once locally (zero browser /access setup) or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
                 fi
@@ -948,15 +955,18 @@ ${validateStep}
             if [ "$HAS_NPM_TOKEN" = "true" ]; then
               npm publish "$TARBALL" --provenance --access public
             else
-              node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$(npm --version)" || npm install -g npm@latest
+              node -e 'const [maj,min]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&min>=15)?0:1)' "$(npm --version)" || npm install -g npm@latest
               set +e
               NPM_PUB_OUT="$(npm publish "$TARBALL" --provenance --access public 2>&1)"
               NPM_PUB_STATUS=$?
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
-                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
+                  echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging release via 'npm stage publish'. Approve with 'eggy npm approve' (or run 'eggy npm trust' once to enable hands-free direct OIDC publishing forever)."
+                  npm stage publish "$TARBALL" --access public
+                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Run 'eggy npm trust' once locally (zero browser /access setup) or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
                 fi

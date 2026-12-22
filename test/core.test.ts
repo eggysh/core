@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import * as BlueprintsModule from '../src/blueprints/index.ts'
+import {
+  buildSshSignedAnnotatedTagObject,
+  deriveOpensshEd25519PublicKey,
+  parseEd25519SigningPrivateKey,
+  resolveCloudTagSignerConfig,
+} from '../src/cloud-tag-signer.ts'
 import { buildFeaturesGuideMarkdown } from '../src/features-preset.ts'
 import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
@@ -1720,6 +1731,9 @@ test('@eggysh/core cloud-signed direct tag refs, clean OIDC npmjs workflow, & Gi
   assert.ok(npmReleaseYml.includes('publish-npmjs:'))
   assert.ok(!npmReleaseYml.includes('registry-url: "https://registry.npmjs.org"'))
   assert.ok(npmReleaseYml.includes(PUBLISHED_ACTION_REFS.eggyshGitops))
+  assert.ok(npmReleaseYml.includes('min>=15'))
+  assert.ok(npmReleaseYml.includes('OIDC permission denied for this action'))
+  assert.ok(npmReleaseYml.includes('npm stage publish "$TARBALL" --access public'))
 
   // 3. Zero-env Git/Vercel SemVer resolution ignores baseline '0.0.1' placeholder
   assert.equal(
@@ -1735,5 +1749,128 @@ test('@eggysh/core cloud-signed direct tag refs, clean OIDC npmjs workflow, & Gi
       VERCEL_GIT_COMMIT_REF: 'release/v0.3.0'
     }),
     '0.3.0'
+  )
+})
+
+test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP push', async () => {
+  const { privateKey } = generateKeyPairSync('ed25519')
+  const pkcs8Pem = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
+  const pkcs8B64 = Buffer.from(pkcs8Pem, 'utf8').toString('base64')
+
+  const parsedPem = parseEd25519SigningPrivateKey(pkcs8Pem, 'eggyshbot@eggy.sh')
+  const parsedB64 = parseEd25519SigningPrivateKey(pkcs8B64, 'eggyshbot@eggy.sh')
+  assert.equal(parsedPem.opensshPublicKey, parsedB64.opensshPublicKey)
+  assert.equal(deriveOpensshEd25519PublicKey(pkcs8Pem, 'eggyshbot@eggy.sh'), parsedPem.opensshPublicKey)
+
+  const signer = resolveCloudTagSignerConfig({
+    EGGY_TAG_SIGNING_PRIVATE_KEY: pkcs8B64,
+    EGGY_TAG_SIGNER_NAME: 'Eggysh Bot',
+    EGGY_TAG_SIGNER_EMAIL: '12345+eggyshbot@users.noreply.github.com',
+  })
+  assert.ok(signer)
+  assert.equal(signer.signerName, 'Eggysh Bot')
+  assert.equal(signer.signerEmail, '12345+eggyshbot@users.noreply.github.com')
+  assert.equal(resolveCloudTagSignerConfig({}), null)
+
+  // Verify real Git stateless-rpc receive-pack + `git verify-tag` + OpenSSH key parser end-to-end
+  const scratch = mkdtempSync(join(tmpdir(), 'eggy-cloud-signer-'))
+  try {
+    const bareDir = join(scratch, 'bare.git')
+    const workDir = join(scratch, 'work')
+    const sshKeyPath = join(scratch, 'id_ed25519')
+    mkdirSync(workDir)
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'eggyshbot@eggy.sh', '-f', sshKeyPath])
+    const opensshPriv = readFileSync(sshKeyPath, 'utf8')
+    const opensshPubExpected = readFileSync(`${sshKeyPath}.pub`, 'utf8').trim()
+    const parsedOpenSsh = parseEd25519SigningPrivateKey(opensshPriv, 'eggyshbot@eggy.sh')
+    assert.equal(parsedOpenSsh.opensshPublicKey, opensshPubExpected)
+
+    const allowedSigners = join(scratch, 'allowed_signers')
+    writeFileSync(allowedSigners, `${signer.signerEmail} ${signer.opensshPublicKey}\n`)
+
+    execFileSync('git', ['init', '--bare', '-q', bareDir])
+    execFileSync('git', ['init', '-q', workDir])
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: workDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: workDir })
+    execFileSync('git', ['commit', '--allow-empty', '-q', '-m', 'init'], { cwd: workDir })
+    execFileSync('git', ['remote', 'add', 'origin', bareDir], { cwd: workDir })
+    execFileSync('git', ['push', '-q', 'origin', 'HEAD:refs/heads/main'], { cwd: workDir })
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: workDir, encoding: 'utf8' }).trim()
+
+    const built = buildSshSignedAnnotatedTagObject({
+      commitSha: headSha,
+      tagName: 'v0.1.3',
+      message: 'Release v0.1.3',
+      signer,
+      timestampSec: 1797900000,
+    })
+    assert.match(built.tagObjectSha, /^[0-9a-f]{40}$/)
+    assert.ok(built.armoredSignature.includes('-----BEGIN SSH SIGNATURE-----'))
+
+    const cmd = `${'0'.repeat(40)} ${built.tagObjectSha} refs/tags/v0.1.3\0 report-status agent=eggy/1.0\n`
+    const pktLen = (cmd.length + 4).toString(16).padStart(4, '0')
+    const reqBuf = Buffer.concat([Buffer.from(`${pktLen}${cmd}0000`, 'ascii'), built.packBuffer])
+    const rpOut = execFileSync('git', ['receive-pack', '--stateless-rpc', bareDir], { input: reqBuf }).toString('utf8')
+    assert.ok(rpOut.includes('unpack ok'))
+    assert.ok(rpOut.includes('ok refs/tags/v0.1.3'))
+
+    execFileSync('git', ['config', 'gpg.format', 'ssh'], { cwd: bareDir })
+    execFileSync('git', ['config', 'gpg.ssh.allowedSignersFile', allowedSigners], { cwd: bareDir })
+    const tagType = execFileSync('git', ['cat-file', '-t', 'refs/tags/v0.1.3'], { cwd: bareDir, encoding: 'utf8' }).trim()
+    assert.equal(tagType, 'tag')
+    const verifiedOut = execFileSync('git', ['verify-tag', '-v', 'v0.1.3'], { cwd: bareDir, encoding: 'utf8' })
+    assert.ok(verifiedOut.includes('Release v0.1.3'))
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+
+  // Verify createGitopsGitHubClient with tagSigner pushes signed annotated tags over Smart-HTTP
+  const commitSha = 'b'.repeat(40)
+  const smartHttpCalls: Array<{ method: string; url: string }> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const method = (init?.method || 'GET').toUpperCase()
+    smartHttpCalls.push({ method, url })
+    if (url.includes('/git/ref/tags/')) {
+      return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 })
+    }
+    if (url.includes('/info/refs?service=git-receive-pack')) {
+      return new Response('001f# service=git-receive-pack\n0000', { status: 200 })
+    }
+    if (url.endsWith('/git-receive-pack')) {
+      const bodyBuf = Buffer.from(init?.body as Uint8Array)
+      const textHead = bodyBuf.subarray(0, 180).toString('utf8')
+      const refMatch = /refs\/tags\/([^\0\s]+)/.exec(textHead)
+      const targetRef = refMatch ? `refs/tags/${refMatch[1]}` : 'refs/tags/v0.1.3'
+      const okLine = `ok ${targetRef}\n`
+      const okPkt = `${(okLine.length + 4).toString(16).padStart(4, '0')}${okLine}`
+      return new Response(`000eunpack ok\n${okPkt}0000`, { status: 200 })
+    }
+    if (url.includes('/git/tags/')) {
+      return new Response(JSON.stringify({ verification: { verified: true, reason: 'valid' } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  }) as typeof fetch
+  try {
+    const gh = createGitopsGitHubClient({
+      token: 'ghs_test_token_1234567890abcdef',
+      repository: 'eggysh/demo',
+      apiUrl: 'https://api.github.com',
+      serverUrl: 'https://github.com',
+      tagSigner: signer,
+    })
+    const created = await gh.createSignedReleaseTag('v0.1.3', commitSha, 'Release v0.1.3')
+    assert.match(created.tagSha, /^[0-9a-f]{40}$/)
+    assert.notEqual(created.tagSha, commitSha)
+    assert.equal(created.verified, true)
+    const floatStatus = await gh.syncFloatingTag('v0', commitSha, 'v0.1.3')
+    assert.equal(floatStatus, 'created')
+  } finally {
+    globalThis.fetch = origFetch
+  }
+  assert.equal(
+    smartHttpCalls.filter((c) => c.method === 'POST' && c.url.endsWith('/git-receive-pack')).length,
+    2
   )
 })

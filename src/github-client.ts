@@ -1,3 +1,7 @@
+import {
+  pushSignedAnnotatedTagViaSmartHttp,
+  type CloudTagSignerConfig
+} from './cloud-tag-signer.ts'
 import { AppHttpError } from './errors.ts'
 
 export const GITOPS_USER_AGENT = 'eggy-app-gitops/1'
@@ -223,6 +227,7 @@ export function createGitopsGitHubClient(options: {
   graphqlUrl?: string
   serverUrl?: string
   timeoutMs?: number
+  tagSigner?: CloudTagSignerConfig | null
 }): GitopsGitHubClient {
   if (!options.token) {
     throw new AppHttpError(500, 'Missing GitHub App installation token.')
@@ -409,8 +414,52 @@ export function createGitopsGitHubClient(options: {
   async function createSignedReleaseTag(
     tagName: string,
     commitSha: string,
-    _message = `Release ${tagName}`
+    message = `Release ${tagName}`
   ): Promise<{ tagSha: string; verified: boolean }> {
+    if (options.tagSigner) {
+      const existingRes = await rest<{ object?: { type?: unknown; sha?: unknown } }>(
+        `/repos/${options.repository}/git/ref/tags/${encodeURIComponent(tagName)}`
+      )
+      if (
+        existingRes.status === 200 &&
+        existingRes.data?.object?.type === 'tag' &&
+        typeof existingRes.data.object.sha === 'string'
+      ) {
+        const existingTagSha = existingRes.data.object.sha
+        const tagObjRes = await rest<{
+          object?: { sha?: unknown }
+          verification?: { verified?: unknown }
+        }>(`/repos/${options.repository}/git/tags/${encodeURIComponent(existingTagSha)}`)
+        if (
+          tagObjRes.ok &&
+          tagObjRes.data?.object?.sha === commitSha &&
+          tagObjRes.data?.verification?.verified === true
+        ) {
+          return { tagSha: existingTagSha, verified: true }
+        }
+      }
+
+      const pushed = await pushSignedAnnotatedTagViaSmartHttp({
+        serverUrl: baseServer,
+        repository: options.repository,
+        token: options.token,
+        tagName,
+        commitSha,
+        message,
+        signer: options.tagSigner,
+        force: false,
+        timeoutMs
+      })
+      let verified = true
+      const verifyRes = await rest<{ verification?: { verified?: unknown } }>(
+        `/repos/${options.repository}/git/tags/${encodeURIComponent(pushed.tagSha)}`
+      )
+      if (verifyRes.ok && verifyRes.data?.verification && typeof verifyRes.data.verification.verified === 'boolean') {
+        verified = verifyRes.data.verification.verified
+      }
+      return { tagSha: pushed.tagSha, verified }
+    }
+
     const commitRes = await rest<{ commit?: { verification?: { verified?: unknown } } }>(
       `/repos/${options.repository}/commits/${encodeURIComponent(commitSha)}`
     )
@@ -430,8 +479,43 @@ export function createGitopsGitHubClient(options: {
   async function syncFloatingTag(
     floatingTag: string,
     commitSha: string,
-    _releaseTag = floatingTag
+    releaseTag = floatingTag
   ): Promise<'created' | 'updated'> {
+    if (options.tagSigner) {
+      const existingRes = await rest<{ object?: { type?: unknown; sha?: unknown } }>(
+        `/repos/${options.repository}/git/ref/tags/${encodeURIComponent(floatingTag)}`
+      )
+      if (
+        existingRes.status === 200 &&
+        existingRes.data?.object?.type === 'tag' &&
+        typeof existingRes.data.object.sha === 'string'
+      ) {
+        const tagObjRes = await rest<{
+          object?: { sha?: unknown }
+          verification?: { verified?: unknown }
+        }>(`/repos/${options.repository}/git/tags/${encodeURIComponent(existingRes.data.object.sha)}`)
+        if (
+          tagObjRes.ok &&
+          tagObjRes.data?.object?.sha === commitSha &&
+          tagObjRes.data?.verification?.verified === true
+        ) {
+          return 'updated'
+        }
+      }
+      const pushed = await pushSignedAnnotatedTagViaSmartHttp({
+        serverUrl: baseServer,
+        repository: options.repository,
+        token: options.token,
+        tagName: floatingTag,
+        commitSha,
+        message: `Release ${releaseTag}`,
+        signer: options.tagSigner,
+        force: true,
+        timeoutMs
+      })
+      return pushed.created ? 'created' : 'updated'
+    }
+
     const existingRes = await rest<{ object?: { type?: unknown; sha?: unknown } }>(
       `/repos/${options.repository}/git/ref/tags/${encodeURIComponent(floatingTag)}`
     )
