@@ -628,6 +628,10 @@ export interface ReleasePipelineSnapshot {
     prUrl: string
     checksStatus: 'success' | 'pending' | 'failure'
   } | null
+  devBehindMainCount?: number
+  devAheadOfStagedCount?: number
+  devDeltaHasNonFixCommits?: boolean
+  releaseFreezeReason?: string | null
   recentReleases: PublishedReleaseSummary[]
   cliCommands: {
     stageRelease: string
@@ -651,6 +655,7 @@ export interface ReleaseLifecycleRequest {
   rollbackTag?: string
   syncDev?: boolean
   syncMain?: boolean
+  resume?: boolean
   draftOnly?: boolean
   stageOnly?: boolean
   oneStepMerge?: boolean

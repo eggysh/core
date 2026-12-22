@@ -665,7 +665,7 @@ export function createDefaultUserConfiguration(
 ): EggyUserConfiguration {
   const validProjectType = validateProjectType(projectType)
   return {
-    owner: 'mnrendra',
+    owner: 'eggysh',
     repoName: 'my-awesome-repo',
     description: 'Created by Eggy.',
     visibility: 'public',
@@ -695,10 +695,10 @@ export function createDefaultUserConfiguration(
     devBranch: 'dev',
     releaseBranch: DEFAULT_RELEASE_BRANCH_PATTERN,
     hotfixBranch: DEFAULT_HOTFIX_BRANCH_PATTERN,
-    mainAllowedSources: ['dev', 'development', 'hotfix', 'release'],
+    mainAllowedSources: [],
     devAllowedSources: ['main'],
     allowedTypes: [...DEFAULT_COMMIT_TYPES],
-    devAllowedPrefixes: DEFAULT_COMMIT_TYPES.map((t) => `${t}/`),
+    devAllowedPrefixes: DEFAULT_COMMIT_TYPES.flatMap((t) => [`${t}/`, `${t}-breaking/`]),
     hotfixAllowedPrefixes: ['fix/'],
     devAllowedBots: [...DEFAULT_DEV_ALLOWED_BOTS],
     syncFloatingTags: true,
@@ -850,7 +850,7 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   if (currentTypesCsv !== defaultTypesCsv) {
     obj.allowedTypes = cfg.allowedTypes
   }
-  if (cfg.mainAllowedSources.join(',') !== 'dev,development,hotfix,release') {
+  if (cfg.mainAllowedSources.length > 0 && cfg.mainAllowedSources.join(',') !== 'hotfix') {
     obj.mainAllowedSources = cfg.mainAllowedSources
   }
   if (cfg.devAllowedSources.join(',') !== cfg.mainBranch) {
