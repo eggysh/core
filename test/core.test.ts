@@ -1915,3 +1915,37 @@ test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP pus
     2
   )
 })
+
+test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Zero-Garbage-Branch & Worktree Hygiene', () => {
+  const defaultStrict = BlueprintsModule.buildEggyGitflowStrictMarkdown({
+    repoName: 'demo',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    hotfixBranch: 'hotfix',
+  })
+  assert.match(defaultStrict, /Zero-Garbage-Branch & Worktree Hygiene/)
+  assert.match(defaultStrict, /only `main` and `dev`/)
+  assert.match(defaultStrict, /eggy sync --clean/)
+  assert.match(defaultStrict, /git worktree prune/)
+
+  const noHotfixStrict = BlueprintsModule.buildEggyGitflowStrictMarkdown({
+    repoName: 'demo',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    hotfixBranch: null,
+    releaseBranch: 'chore/releases/v*',
+  })
+  assert.match(noHotfixStrict, /Zero-Garbage-Branch & Worktree Hygiene/)
+  assert.match(noHotfixStrict, /`chore\/releases\/\*`, `chore\/dependabot`/)
+  assert.doesNotMatch(noHotfixStrict, /hotfix\/v\*/)
+  assert.doesNotMatch(noHotfixStrict, /release\/v\*/)
+
+  const autopilot = BlueprintsModule.buildEggyAiAutopilotMarkdown({
+    repoName: 'demo',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    hotfixBranch: 'hotfix',
+  } as Parameters<typeof BlueprintsModule.buildEggyAiAutopilotMarkdown>[0])
+  assert.match(autopilot, /Zero-Garbage-Branch & Worktree Hygiene/)
+  assert.match(autopilot, /eggy sync --clean/)
+})
