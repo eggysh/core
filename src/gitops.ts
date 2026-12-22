@@ -776,6 +776,10 @@ export function buildBranchMatrix(options: {
     DEFAULT_HOTFIX_ALLOWED_PREFIXES,
     'hotfix-allowed-prefixes'
   )
+  // Strict Eggy SOP invariant: `hotfix/*` and `release/*` branches accept ONLY non-breaking `fix/` task branches.
+  const clampedHotfixPrefixes = resolvedHotfixPrefixes.filter((p) => p === 'fix/')
+  const enforcedHotfixPrefixes =
+    clampedHotfixPrefixes.length > 0 ? clampedHotfixPrefixes : [...DEFAULT_HOTFIX_ALLOWED_PREFIXES]
   const resolvedDevBots = parseBotRules(devAllowedBots, DEFAULT_DEV_ALLOWED_BOTS)
 
   const targets = new Map<string, TargetBranchRule>()
@@ -794,7 +798,7 @@ export function buildBranchMatrix(options: {
     targets.set(validHotfix, {
       kind: 'hotfix',
       allowedSources: [],
-      allowedPrefixes: [...resolvedHotfixPrefixes],
+      allowedPrefixes: [...enforcedHotfixPrefixes],
       allowedBots: [],
       sameRepoForSources: true
     })
@@ -868,25 +872,43 @@ export function buildBranchMatrix(options: {
           `Invalid kind '${kind}' for '${targetName}' in 'branch-matrix' (expected 'release', 'hotfix', or 'integration').`
         )
       }
-      targets.set(targetName, {
-        kind,
-        allowedSources:
-          ruleObj.allowedSources !== undefined
-            ? parseBranchList(ruleObj.allowedSources, [], `${targetName}.allowedSources`)
-            : existing.allowedSources,
-        allowedPrefixes:
-          ruleObj.allowedPrefixes !== undefined
-            ? parsePrefixList(ruleObj.allowedPrefixes, [], `${targetName}.allowedPrefixes`)
-            : existing.allowedPrefixes,
-        allowedBots:
-          ruleObj.allowedBots !== undefined
-            ? parseBotRules(ruleObj.allowedBots, [])
-            : existing.allowedBots,
-        sameRepoForSources:
-          ruleObj.sameRepoForSources !== undefined
-            ? Boolean(ruleObj.sameRepoForSources)
-            : existing.sameRepoForSources
-      })
+      const isImmutableFixOnlyTarget =
+        kind === 'hotfix' ||
+        isReleaseStagingBranch(targetName, validReleaseStem) ||
+        targetName.startsWith(`${validReleaseStem}/`) ||
+        (validHotfix !== null &&
+          (targetName === validHotfix ||
+            isHotfixStagingBranch(targetName, validHotfix) ||
+            targetName.startsWith(`${validHotfix}/`)))
+      if (isImmutableFixOnlyTarget) {
+        targets.set(targetName, {
+          kind: 'hotfix',
+          allowedSources: [],
+          allowedPrefixes: [...DEFAULT_HOTFIX_ALLOWED_PREFIXES],
+          allowedBots: [],
+          sameRepoForSources: true
+        })
+      } else {
+        targets.set(targetName, {
+          kind,
+          allowedSources:
+            ruleObj.allowedSources !== undefined
+              ? parseBranchList(ruleObj.allowedSources, [], `${targetName}.allowedSources`)
+              : existing.allowedSources,
+          allowedPrefixes:
+            ruleObj.allowedPrefixes !== undefined
+              ? parsePrefixList(ruleObj.allowedPrefixes, [], `${targetName}.allowedPrefixes`)
+              : existing.allowedPrefixes,
+          allowedBots:
+            ruleObj.allowedBots !== undefined
+              ? parseBotRules(ruleObj.allowedBots, [])
+              : existing.allowedBots,
+          sameRepoForSources:
+            ruleObj.sameRepoForSources !== undefined
+              ? Boolean(ruleObj.sameRepoForSources)
+              : existing.sameRepoForSources
+        })
+      }
     }
   }
 
@@ -1976,10 +1998,14 @@ export function resolveTargetBranchRule(
   matrix: BranchMatrix,
   baseRef: string
 ): TargetBranchRule | undefined {
-  const direct = matrix.targets.get(baseRef)
-  if (direct) return direct
   const releaseStem = matrix.releaseBranch || 'release'
-  if (isReleaseStagingBranch(baseRef, releaseStem)) {
+  // Strict Eggy SOP invariant: evaluate `release/*` and `hotfix/*` BEFORE any custom matrix overrides
+  // so `branchMatrixJson` can never widen staging or hotfix branches beyond non-breaking `fix/` only,
+  // and reject malformed `<stem>/<non-semver>` targets (e.g. `release/foo`, `release/0.2.0`, `hotfix/foo`).
+  if (baseRef.startsWith(`${releaseStem}/`)) {
+    if (!isReleaseStagingBranch(baseRef, releaseStem)) {
+      return undefined
+    }
     return {
       kind: 'hotfix',
       allowedSources: [],
@@ -1988,17 +2014,30 @@ export function resolveTargetBranchRule(
       sameRepoForSources: true
     }
   }
-  if (matrix.hotfixBranch && isHotfixStagingBranch(baseRef, matrix.hotfixBranch)) {
+  if (matrix.hotfixBranch && baseRef.startsWith(`${matrix.hotfixBranch}/`)) {
+    if (!isHotfixStagingBranch(baseRef, matrix.hotfixBranch)) {
+      return undefined
+    }
     return {
       kind: 'hotfix',
       allowedSources: [],
-      allowedPrefixes: [
-        ...(matrix.targets.get(matrix.hotfixBranch)?.allowedPrefixes ??
-          DEFAULT_HOTFIX_ALLOWED_PREFIXES)
-      ],
+      allowedPrefixes: [...DEFAULT_HOTFIX_ALLOWED_PREFIXES],
       allowedBots: [],
       sameRepoForSources: true
     }
+  }
+  const direct = matrix.targets.get(baseRef)
+  if (direct) {
+    if (direct.kind === 'hotfix') {
+      return {
+        kind: 'hotfix',
+        allowedSources: [],
+        allowedPrefixes: [...DEFAULT_HOTFIX_ALLOWED_PREFIXES],
+        allowedBots: [],
+        sameRepoForSources: true
+      }
+    }
+    return direct
   }
   return undefined
 }
@@ -2136,7 +2175,17 @@ export function validatePullRequest(options: {
   const isValidDependabotPoolPromotion =
     isPoolPromotionTarget && isSameRepo && title === DEFAULT_DEPENDABOT_POOL_ISSUE_TITLE
 
-  if (String(authorType).trim() === 'Bot' && !matchedBot) {
+  const isTrustedSystemSyncBot =
+    isSystemMainToDevSyncPr({
+      headRef,
+      baseRef,
+      isSameRepo: Boolean(isSameRepo),
+      mainBranch: matrix.mainBranch,
+      devCandidates: matrix.devCandidates
+    }) &&
+    SYSTEM_SYNC_TRUSTED_BOT_LOGINS.has(String(authorLogin ?? '').trim().toLowerCase())
+
+  if (String(authorType).trim() === 'Bot' && !matchedBot && !isTrustedSystemSyncBot) {
     errors.push(`Bot '${authorLogin}' from branch '${headRef}' is not permitted to target '${baseRef}'.`)
     return { ok: false, errors, parsedTitle: null }
   }
@@ -2179,7 +2228,9 @@ export function validatePullRequest(options: {
     (!targetRule.sameRepoForSources || isSameRepo)
   const prefixMatched =
     matchesAnyPrefix(headRef, targetRule.allowedPrefixes) &&
-    (!targetRule.sameRepoForSources || targetRule.kind !== 'release' || isSameRepo)
+    (!targetRule.sameRepoForSources ||
+      (targetRule.kind !== 'release' && targetRule.kind !== 'hotfix') ||
+      isSameRepo)
 
   if (!sourceMatched && !prefixMatched) {
     const allowedDesc = [
@@ -2431,4 +2482,264 @@ export function generateChangelogMarkdown(options: {
   }
 
   return out.join('\n')
+}
+
+export const SYSTEM_SYNC_TRUSTED_BOT_LOGINS = new Set<string>([
+  'eggysh[bot]',
+  'eggysh-hot[bot]',
+  'eggysh-stg[bot]',
+  'eggysh-dev[bot]',
+  'eggysh-local[bot]',
+  'github-actions[bot]'
+])
+
+export function isSystemMainToDevSyncPr(options: {
+  headRef: string
+  baseRef: string
+  isSameRepo: boolean
+  mainBranch: string
+  devCandidates: ReadonlyArray<string>
+}): boolean {
+  const head = String(options.headRef ?? '').trim()
+  const base = String(options.baseRef ?? '').trim()
+  const main = String(options.mainBranch ?? 'main').trim() || 'main'
+  const prefix = `chore/sync-${main}-`
+  return (
+    Boolean(options.isSameRepo) &&
+    options.devCandidates.includes(base) &&
+    head.startsWith(prefix) &&
+    head.length > prefix.length
+  )
+}
+
+export interface Tier3SyncMeta {
+  mainSha: string
+  prefixTipSha?: string
+  baseDevSha?: string
+  conflictCommitSha?: string
+  tag?: string
+  remainingCommits?: string[]
+}
+
+const VALID_HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
+
+export function encodeTier3SyncMetaComment(meta: Tier3SyncMeta): string {
+  const mainSha = String(meta.mainSha ?? '').trim()
+  if (!VALID_HEX_SHA_RE.test(mainSha)) {
+    return ''
+  }
+  const clean: Tier3SyncMeta = { mainSha }
+  if (meta.prefixTipSha && VALID_HEX_SHA_RE.test(meta.prefixTipSha.trim())) {
+    clean.prefixTipSha = meta.prefixTipSha.trim()
+  }
+  if (meta.baseDevSha && VALID_HEX_SHA_RE.test(meta.baseDevSha.trim())) {
+    clean.baseDevSha = meta.baseDevSha.trim()
+  }
+  if (meta.conflictCommitSha && VALID_HEX_SHA_RE.test(meta.conflictCommitSha.trim())) {
+    clean.conflictCommitSha = meta.conflictCommitSha.trim()
+  }
+  if (meta.tag && typeof meta.tag === 'string') {
+    const cleanTag = meta.tag.replace(/[\r\n<>]+|--!?>/g, '').trim().slice(0, 64)
+    if (cleanTag) clean.tag = cleanTag
+  }
+  if (Array.isArray(meta.remainingCommits) && meta.remainingCommits.length > 0) {
+    const shas = meta.remainingCommits
+      .map((s) => String(s ?? '').trim())
+      .filter((s) => VALID_HEX_SHA_RE.test(s))
+      .slice(0, 200)
+    if (shas.length > 0) clean.remainingCommits = shas
+  }
+  const serialized = JSON.stringify(clean).replace(/--/g, '\\u002d\\u002d')
+  return `<!-- eggy-sync-meta: ${serialized} -->`
+}
+
+export function parseTier3SyncMetaComment(rawBody: unknown): Tier3SyncMeta | null {
+  const text = boundedBody(rawBody)
+  const match = /<!--\s*eggy-sync-meta:\s*(\{[\s\S]*?\})\s*-->/.exec(text)
+  if (!match?.[1]) return null
+  try {
+    const parsed = JSON.parse(match[1]) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return null
+    const mainSha = typeof parsed.mainSha === 'string' ? parsed.mainSha.trim() : ''
+    if (!VALID_HEX_SHA_RE.test(mainSha)) return null
+    const out: Tier3SyncMeta = { mainSha }
+    if (typeof parsed.prefixTipSha === 'string' && VALID_HEX_SHA_RE.test(parsed.prefixTipSha.trim())) {
+      out.prefixTipSha = parsed.prefixTipSha.trim()
+    }
+    if (typeof parsed.baseDevSha === 'string' && VALID_HEX_SHA_RE.test(parsed.baseDevSha.trim())) {
+      out.baseDevSha = parsed.baseDevSha.trim()
+    }
+    if (
+      typeof parsed.conflictCommitSha === 'string' &&
+      VALID_HEX_SHA_RE.test(parsed.conflictCommitSha.trim())
+    ) {
+      out.conflictCommitSha = parsed.conflictCommitSha.trim()
+    }
+    if (typeof parsed.tag === 'string' && parsed.tag.trim()) {
+      out.tag = parsed.tag.replace(/[\r\n<>]+/g, '').trim().slice(0, 64)
+    }
+    if (Array.isArray(parsed.remainingCommits)) {
+      const shas = parsed.remainingCommits
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter((s) => VALID_HEX_SHA_RE.test(s))
+        .slice(0, 200)
+      if (shas.length > 0) out.remainingCommits = shas
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Strips stale `issues:` blocks and `Closes/Fixes/Resolves #N` footers from a replayed commit body
+ * while keeping line 1 (Conventional Commit subject including `(#PR)`), description prose,
+ * `BREAKING CHANGE:` notes, and `Co-authored-by:` trailers intact.
+ */
+export function sanitizeReplayedCommitBody(rawMessage: unknown): string {
+  const clean = boundedBody(rawMessage).replace(/\r\n/g, '\n').trim()
+  if (!clean) return 'chore: replay commit'
+  const lines = clean.split('\n')
+  const subject = lines[0]!.trim() || 'chore: replay commit'
+  if (lines.length === 1) return subject
+
+  const keptBody: string[] = []
+  let inIssuesBlock = false
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]!
+    const trimmed = line.trim()
+    if (/^issues\s*:\s*(?:#\d+)?\s*$/i.test(trimmed)) {
+      inIssuesBlock = true
+      continue
+    }
+    if (inIssuesBlock) {
+      if (/^[-*]\s/.test(trimmed)) continue
+      if (trimmed === '') {
+        inIssuesBlock = false
+        continue
+      }
+      inIssuesBlock = false
+    }
+    if (/^(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#\d+(?:\s*,\s*#\d+)*\s*$/i.test(trimmed)) {
+      continue
+    }
+    keptBody.push(line)
+  }
+
+  const collapsedBody = keptBody
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return collapsedBody ? `${subject}\n\n${collapsedBody}` : subject
+}
+
+const WEB_UI_COMMIT_TYPE_PRECEDENCE: Record<string, number> = {
+  feat: 50,
+  security: 40,
+  fix: 40,
+  perf: 35,
+  refactor: 30,
+  revert: 25,
+  docs: 20,
+  build: 15,
+  ci: 15,
+  test: 15,
+  style: 10,
+  chore: 5
+}
+
+export function selectCanonicalWebUiResolvedCommitMessage(
+  commits: ReadonlyArray<{
+    sha?: string
+    message?: string
+    author?: { name?: unknown; email?: unknown } | null
+  }>
+): { message: string; author?: { name?: unknown; email?: unknown } | null } {
+  const candidates = commits.filter((c) => {
+    const subj = String(c?.message ?? '').split(/\r?\n/)[0]?.trim() ?? ''
+    if (!subj) return false
+    if (/^chore:\s*sync\s+/i.test(subj)) return false
+    if (/^merge\s+(?:branch|pull request|remote-tracking branch)\b/i.test(subj)) return false
+    return true
+  })
+
+  if (candidates.length === 0) {
+    return { message: 'fix: reconcile branch changes', author: null }
+  }
+  if (candidates.length === 1) {
+    return {
+      message: sanitizeReplayedCommitBody(candidates[0]!.message),
+      author: candidates[0]!.author ?? null
+    }
+  }
+
+  let best = candidates[0]!
+  let bestScore = -1
+  const breakingNotes: string[] = []
+  const coAuthors = new Set<string>()
+  const otherSubjects: string[] = []
+
+  for (const c of candidates) {
+    const msg = sanitizeReplayedCommitBody(c.message)
+    const firstLine = msg.split('\n')[0]!.trim()
+    const m = firstLine.match(/^([a-z][a-z0-9-]*)(?:\([^)]+\))?(!)?:\s*(.+)$/)
+    const cType = m?.[1]?.toLowerCase() ?? ''
+    const isBreaking = Boolean(m?.[2]) || hasBreakingChangeMarker(msg)
+    const score = (isBreaking ? 1000 : 0) + (WEB_UI_COMMIT_TYPE_PRECEDENCE[cType] ?? 1)
+    if (score > bestScore) {
+      bestScore = score
+      best = c
+    }
+    for (const note of extractBreakingNotes(msg)) {
+      if (!breakingNotes.includes(note)) breakingNotes.push(note)
+    }
+    for (const line of msg.split('\n')) {
+      if (/^co-authored-by:/i.test(line.trim())) {
+        coAuthors.add(line.trim())
+      }
+    }
+    const rawName =
+      typeof c.author?.name === 'string' ? c.author.name.replace(/[\r\n<>]+/g, ' ').trim() : ''
+    const rawEmail =
+      typeof c.author?.email === 'string' ? c.author.email.replace(/[\r\n\s<>]+/g, '').trim() : ''
+    if (
+      rawName &&
+      rawEmail &&
+      rawEmail.includes('@') &&
+      !/^noreply@github\.com$/i.test(rawEmail) &&
+      !/\[bot\]/i.test(rawName)
+    ) {
+      coAuthors.add(`Co-authored-by: ${rawName} <${rawEmail}>`)
+    }
+  }
+
+  const bestSanitized = sanitizeReplayedCommitBody(best.message)
+  const bestSubject = bestSanitized.split('\n')[0]!.trim()
+  for (const c of candidates) {
+    if (c === best) continue
+    const subj = sanitizeReplayedCommitBody(c.message).split('\n')[0]!.trim()
+    if (subj && subj !== bestSubject && !otherSubjects.includes(subj)) {
+      otherSubjects.push(subj)
+    }
+  }
+
+  const sections: string[] = [bestSubject]
+  if (otherSubjects.length > 0) {
+    sections.push(`commits:\n${otherSubjects.map((s) => `- ${s}`).join('\n')}`)
+  }
+  const existingBreaking = new Set(extractBreakingNotes(bestSanitized))
+  const extraBreaking = breakingNotes.filter((n) => !existingBreaking.has(n))
+  if (extraBreaking.length > 0) {
+    sections.push(extraBreaking.map((n) => `BREAKING CHANGE: ${n}`).join('\n'))
+  } else if (existingBreaking.size > 0) {
+    sections.push([...existingBreaking].map((n) => `BREAKING CHANGE: ${n}`).join('\n'))
+  }
+  if (coAuthors.size > 0) {
+    sections.push([...coAuthors].join('\n'))
+  }
+
+  return {
+    message: sections.join('\n\n'),
+    author: best.author ?? null
+  }
 }

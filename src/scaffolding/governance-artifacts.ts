@@ -846,15 +846,15 @@ changelog:
   out.push({
     path: '.githooks/pre-merge-commit',
     category: 'governance',
-    description: `Local Git pre-merge-commit lock rejecting local merges into '${devBranch}'${hotfixBranch ? ` and '${hotfixBranch}'` : ''}.`,
-    content: buildPreMergeCommitHookContent(devBranch, [hotfixBranch])
+    description: `Local Git pre-merge-commit lock rejecting local merges into '${mainBranch}', '${devBranch}', 'release/*'${hotfixBranch ? `, and '${hotfixBranch}/*'` : ''}.`,
+    content: buildPreMergeCommitHookContent(devBranch, [mainBranch, 'release', hotfixBranch])
   })
 
   out.push({
     path: '.githooks/reference-transaction',
     category: 'governance',
-    description: `Low-level Git ref-transaction lock rejecting fast-forward & --no-verify merges into local '${devBranch}'${hotfixBranch ? ` and '${hotfixBranch}'` : ''}.`,
-    content: buildReferenceTransactionHookContent(devBranch, [hotfixBranch])
+    description: `Low-level Git ref-transaction lock rejecting fast-forward & --no-verify merges into local '${mainBranch}', '${devBranch}', 'release/*'${hotfixBranch ? `, and '${hotfixBranch}/*'` : ''}.`,
+    content: buildReferenceTransactionHookContent(devBranch, [mainBranch, 'release', hotfixBranch])
   })
 
   const validReviewer = validateReviewerFeatureConfiguration(
@@ -877,6 +877,7 @@ changelog:
         reviewer: validReviewer,
         mainBranch,
         devBranch,
+        releaseBranch: cfg.releaseBranch,
         hotfixBranch,
         isPublic: cfg.visibility !== 'private'
       })
@@ -1378,7 +1379,7 @@ changelog:
 
     const ruleItems = [
       '1. **Exclusive `pnpm`, GitHub supply-chain, & production safety (`eggy/PRODUCTION_READINESS.md` & `eggy/THIRD_PARTY_STACK.md`).** Use `pnpm` exclusively (`package-lock.json` and `yarn.lock` are forbidden). Never commit secrets (`.env*`, `*.pem`), never bypass `.githooks/pre-commit`, pin third-party GitHub Actions to full 40-char commit SHAs with `persist-credentials: false`, keep CodeQL & Dependency Review active, reuse zero-bloat blueprints in `eggy/scaffolding/*`, and pass `node scripts/verify-production-readiness.mjs`.',
-      `2. **Strict Eggy GitFlow, Zero Out-of-Band Deployments, & AI Autopilot (\`eggy/GITFLOW_STRICT.md\` & \`eggy/AI_AUTOPILOT.md\`).** Direct commits and local merges on ${protectedList.map((b) => `\`${b}\``).join(', ')} are blocked; work on linked topic branches from \`${devBranch}\` (\`<type>: <summary>\` or \`<type>(<scope>): <summary>\` for work tasks, \`release: v<version>\` for releases into \`${mainBranch}\`). For urgent production fixes, run \`eggy hotfix <slug>\` to branch \`fix/<slug>\` from \`${hotfixBranch ?? 'hotfix'}\` (cut from \`${mainBranch}\`), squash-merge \`fix/<slug> -> ${hotfixBranch ?? 'hotfix'}\` via \`eggy push\` (ensuring GitHub-signed commits even when local commits are unsigned), and release \`${hotfixBranch ?? 'hotfix'} -> ${mainBranch}\` (which automatically syncs 100% of \`${mainBranch}\` commit hashes back into \`${devBranch}\`). NEVER deploy uncommitted or unmerged code to \`dev\`, \`stg\`, \`hot\`, or \`prod\` via ad-hoc CLI commands (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`, etc.) before governed PR merge & SemVer release, and NEVER tag, push, merge into protected branches, release, or deploy (\`eggy push\`, \`git push\`, \`eggy release\`, \`eggy production\`) unless explicitly requested by the user.`,
+      `2. **Strict Eggy GitFlow, \`release/*\` & \`hotfix/v*\` \`fix/*\`-ONLY Rule, Mandatory Auto-\`${devBranch}\` Task Creation, Cloud-Signed Tags, & Zero Out-of-Band Deployments (\`eggy/GITFLOW_STRICT.md\` & \`eggy/AI_AUTOPILOT.md\`).** Direct commits and local merges on ${protectedList.map((b) => `\`${b}\``).join(', ')} are blocked, and manual \`git checkout -b\` / \`git switch -c\` is forbidden. **Every \`release/*\` (\`release/vX.Y.Z\`) and \`${hotfixBranch ?? 'hotfix'}/v*\` branch strictly accepts ONLY non-breaking \`fix/*\` (\`fix: <summary>\`) changes** — whenever a user requests ANY non-\`fix\` task (\`feat\`, \`docs\`, \`refactor\`, \`perf\`, \`test\`, \`chore\`, \`ci\`, \`build\`, \`style\`, \`revert\`, or any breaking \`!\` change), even while currently checked out on \`release/*\`, \`${hotfixBranch ?? 'hotfix'}/v*\`, \`${mainBranch}\`, \`${devBranch}\`, or an active \`fix/*\` staging/hotfix branch, the AI agent **MUST** immediately run \`eggy task <non-fix-type> "<summary>"\` (add \`--carry\` only if uncommitted edits already exist) to automatically create the 1:1 GitHub Issue and create-or-checkout \`<type>/<slug>\` from \`origin/${devBranch}\`. For bugfixes specifically targeting an active staged \`release/vX.Y.Z\`, run \`eggy task fix "<bug>" --release\`; for urgent production fixes, run \`eggy hotfix "<bug>"\` (or \`eggy task fix "<bug>" --hotfix\`). Keep 1:1 Issue<->branch naming (\`<type>: <summary>\` <-> \`<type>/<slug>\`; multiple commits allowed inside that branch via \`eggy commit\`), keep only standing \`${mainBranch}\` and \`${devBranch}\` branches locally once tasks/releases merge, never ask users for local GPG keys (Eggy signs release & floating tags in the cloud on \`api.eggy.sh\`), and use 1-time \`eggy npm trust\` (never manual browser \`/access\` clicks) for public npm packages. NEVER deploy uncommitted or unmerged code to \`dev\`, \`stg\`, \`hot\`, or \`prod\` via ad-hoc CLI commands (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`, etc.) before governed PR merge & SemVer release, and NEVER tag, push, merge into protected branches, release, or deploy (\`eggy push\`, \`git push\`, \`eggy release\`, \`eggy production\`) unless explicitly requested by the user.`,
       `3. **Mandatory Per-Prompt Remote-First Base Sync, Conflict Resolution, Fast Uncommitted Re-Check, & Local Auto-Commit (\`1 Prompt Completed = 1 New Commit\` via \`eggy commit\`).** Every single time you finish executing **any** user prompt that modifies, adds, or deletes any file (\`git status --porcelain\` non-empty; pure read-only Q&A with 0 changed files skips committing) on a governed work branch (\`<type>/<slug>\` or \`<type>/<scope>/<slug>\`; if dirty edits occurred on a protected branch, rescue them first via \`eggy task feat "<short-task-title>" --carry\`) and **100%** of unit tests, security checks, lint, typechecks, and verifiers pass: (a) always sync/pull from its base branch first — prioritizing its remote \`origin/<baseBranch>\` (e.g. \`origin/${devBranch}\`), falling back to local \`<baseBranch>\` only when offline; (b) if any conflict markers (\`<<<<<<< / ======= / >>>>>>>\`) occur, immediately resolve all conflicts semantically preserving both upstream \`origin/<baseBranch>\` changes and the branch's intent (never blindly drop code with \`--ours\`/\`--theirs\`); (c) re-run non-committing checks scoped strictly to **only the uncommitted / newly affected files** (incremental lint/security/typecheck, targeted verifiers, and targeted unit tests) so checking stays fast while guaranteeing **100% pass**; and (d) **before ending your reply**, auto-commit locally once via \`eggy commit --check --title "<type>[(<scope>)]: <summary>" --desc "<concise change description>"\` (or \`npx --yes @eggysh/cli commit --check ...\` if \`eggy\` is not globally in \`PATH\`; following the task's scope when applicable or omitting scope when unscoped/unrelated, without pushing — **1 completed prompt = 1 new local commit**, all squashing cleanly when merged into \`${devBranch}\`).`
     ]
     if (validShadcn) {
@@ -1511,7 +1512,7 @@ All modules, controllers, services, database schemas, and serverless entrypoints
       '[eggy/PRODUCTION_READINESS.md](../eggy/PRODUCTION_READINESS.md)'
     ].join(', ')
     const copilotPresetBullets = [
-      `- **Strict Eggy GitFlow & Zero Out-of-Band Deployments (\`eggy/GITFLOW_STRICT.md\`)**: Never violate Eggy GitFlow — never commit directly on protected branches, never run ad-hoc CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) before governed PR merge & SemVer release, and never tag, push, merge into protected branches, release, or deploy unless explicitly requested by the user.`,
+      `- **Strict Eggy GitFlow, Cloud Signing, & Zero Out-of-Band Deployments (\`eggy/GITFLOW_STRICT.md\`)**: Never violate Eggy GitFlow — keep 1:1 Issue<->branch naming, prune merged local branches down to standing \`${mainBranch}\`/\`${devBranch}\`, never ask users for local GPG keys or manual \`npmjs.com/.../access\` steps (use cloud-signed tags & \`eggy npm trust\`), never commit directly on protected branches, never run ad-hoc CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) before governed PR merge & SemVer release, and never tag, push, merge into protected branches, release, or deploy unless explicitly requested by the user.`,
       `- **GitHub & Production Readiness (\`eggy/PRODUCTION_READINESS.md\` & \`eggy/THIRD_PARTY_STACK.md\`)**: Keep CodeQL, Dependency Review, 40-char SHA workflow pins, security headers, rate limiting, and \`X-Request-Id\` correlation passing \`node scripts/verify-production-readiness.mjs\`.`,
       ...(validShadcn
         ? [
@@ -1544,7 +1545,7 @@ See ${copilotRefs} for full repository rules.
 - Never log or hardcode tokens, credentials, or private keys.
 - Pin all GitHub Actions in \`.github/workflows/*.yml\` to full 40-char commit SHAs with minimal \`permissions\` and \`persist-credentials: false\`.
 ${copilotPresetBullets}
-- Follow governed GitFlow branch rules: squash-merge \`<type>: <summary>\` PRs into \`${devBranch}\`, use \`eggy hotfix <slug>\` (\`fix/<slug> -> ${hotfixBranch ?? 'hotfix'} -> ${mainBranch}\`) for signed production hotfixes (auto-syncing all \`${mainBranch}\` commit hashes into \`${devBranch}\`), and merge-commit \`release: v<version>\` PRs into \`${mainBranch}\`.
+- Follow governed GitFlow branch rules: **\`release/*\` and \`${hotfixBranch ?? 'hotfix'}/v*\` accept ONLY non-breaking \`fix/*\` (\`fix: <summary>\`) tasks**. Whenever asked for any non-\`fix\` task (\`feat\`, \`docs\`, \`refactor\`, \`perf\`, \`test\`, \`chore\`, \`ci\`, \`build\`, \`style\`, \`revert\`, or breaking \`!\`) — even while on \`release/*\` or \`${hotfixBranch ?? 'hotfix'}/v*\` — immediately run \`eggy task <type> "<summary>"\` to create the 1:1 GitHub Issue and create-or-checkout \`<type>/<slug>\` from \`origin/${devBranch}\` (never manual \`git checkout -b\`). Squash-merge \`<type>: <summary>\` PRs into \`${devBranch}\`, use \`eggy task fix "<bug>" --release\` for staging fixes, use \`eggy hotfix "<bug>"\` (\`fix/<slug> -> ${hotfixBranch ?? 'hotfix'}/v* -> ${mainBranch}\`) for signed production hotfixes, and merge-commit \`release: v<version>\` PRs into \`${mainBranch}\`.
 - **Per-Prompt Base-Branch Sync, Fast Uncommitted Re-Check, & Local Auto-Commit (\`1 Prompt Completed = 1 New Commit\` via \`eggy commit\`)**: Every single time you finish executing **any** user prompt that changes files (\`git status --porcelain\` non-empty) and passes 100% of unit tests, security checks, lint, and verifiers, always sync from the task's base branch first (\`origin/<baseBranch>\`, e.g. \`origin/${devBranch}\`, falling back to local \`<baseBranch>\` only when offline; resolving any conflicts semantically while preserving both \`origin/<baseBranch>\` and branch intent), re-run fast non-committing checks scoped to uncommitted changes (incremental lint/security/typecheck and targeted unit tests) until 100% pass, and auto-commit locally once before ending your reply via \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\` if \`eggy\` is not globally installed; following task scope when relevant or omitting unrelated scope, without pushing unless requested).${reviewerBullet}
 `
     })
@@ -1560,6 +1561,7 @@ ${copilotPresetBullets}
     botReviewer: safeReviewer === 'none' ? '' : safeReviewer,
     mainBranch,
     devBranch,
+    releaseBranch: cfg.releaseBranch,
     hotfixBranch,
     dependabotPoolBranch: effectiveDependabot.dependabotPoolBranch,
     requiredStatusChecks: ['validate', ...safeChecks.filter((c) => c !== 'validate')],

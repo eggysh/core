@@ -105,7 +105,7 @@ function renderTokenSetupWithBlock(cfg: EggyUserConfiguration, defaultBroker: st
 export function buildWorkflowFiles(cfg: EggyUserConfiguration): GeneratedConfigFile[] {
   const files: GeneratedConfigFile[] = []
   const { mainBranch, devBranch } = normalizeSafeBranches(cfg)
-  const validOwner = validateGitHubOwnerHandle(cfg.owner || 'mnrendra')
+  const validOwner = validateGitHubOwnerHandle(cfg.owner || 'eggysh')
   const projectType = validateProjectType(cfg.projectType ?? 'general')
   const hasFrontend = projectHasWebFrontend(projectType)
   const validShadcn = hasFrontend ? validateShadcnConfiguration(cfg.shadcn ?? {}) : null
@@ -340,14 +340,18 @@ jobs:
             if [ "$HAS_NPM_TOKEN" = "true" ]; then
               npm publish "$TARBALL_PATH" --provenance --access public
             else
+              node -e 'const [maj,min]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&min>=15)?0:1)' "$(npm --version)" || npm install -g npm@latest
               set +e
               NPM_PUB_OUT="$(npm publish "$TARBALL_PATH" --provenance --access public 2>&1)"
               NPM_PUB_STATUS=$?
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
-                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
+                  echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging release via 'npm stage publish'. Approve with 'eggy npm approve' (or run 'eggy npm trust' once to enable hands-free direct OIDC publishing forever)."
+                  npm stage publish "$TARBALL_PATH" --access public
+                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Run 'eggy npm trust' once locally (zero browser /access setup) or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
                 fi
@@ -643,15 +647,18 @@ jobs:
             if [ "$HAS_NPM_TOKEN" = "true" ]; then
               npm publish "$TARBALL" --provenance --access public
             else
-              node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$(npm --version)" || npm install -g npm@latest
+              node -e 'const [maj,min]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&min>=15)?0:1)' "$(npm --version)" || npm install -g npm@latest
               set +e
               NPM_PUB_OUT="$(npm publish "$TARBALL" --provenance --access public 2>&1)"
               NPM_PUB_STATUS=$?
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
-                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
+                  echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging release via 'npm stage publish'. Approve with 'eggy npm approve' (or run 'eggy npm trust' once to enable hands-free direct OIDC publishing forever)."
+                  npm stage publish "$TARBALL" --access public
+                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Run 'eggy npm trust' once locally (zero browser /access setup) or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
                 fi
@@ -874,7 +881,7 @@ ${validateStep}
           github-token: \${{ steps.token.outputs.token }}${branchBlock}
 
   close-linked-issue:
-    if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.action == 'closed'
+    if: github.event_name == 'pull_request_target' && github.event.action == 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -948,15 +955,18 @@ ${validateStep}
             if [ "$HAS_NPM_TOKEN" = "true" ]; then
               npm publish "$TARBALL" --provenance --access public
             else
-              node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "$(npm --version)" || npm install -g npm@latest
+              node -e 'const [maj,min]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&min>=15)?0:1)' "$(npm --version)" || npm install -g npm@latest
               set +e
               NPM_PUB_OUT="$(npm publish "$TARBALL" --provenance --access public 2>&1)"
               NPM_PUB_STATUS=$?
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
-                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Link Trusted Publisher in npmjs.com Package Settings or configure NPM_TOKEN."
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
+                  echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging release via 'npm stage publish'. Approve with 'eggy npm approve' (or run 'eggy npm trust' once to enable hands-free direct OIDC publishing forever)."
+                  npm stage publish "$TARBALL" --access public
+                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
+                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Run 'eggy npm trust' once locally (zero browser /access setup) or configure NPM_TOKEN."
                 else
                   exit "$NPM_PUB_STATUS"
                 fi
@@ -1091,18 +1101,35 @@ export function buildPreCommitHookContent(protectedBranches: string[]): string {
 set -eu
 
 branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+case "$branch" in
+  release|release/*)
+    echo "eggy: direct commits to '$branch' are blocked. For a bugfix on this release branch run: eggy task fix \"<bug>\" --release; for any non-fix task run: eggy task <type> \"<title>\" (auto-branches from dev)." >&2
+    exit 1
+    ;;
+  hotfix|hotfix/*)
+    echo "eggy: direct commits to '$branch' are blocked. For an urgent production fix run: eggy hotfix \"<bug>\" (or eggy task fix \"<bug>\" --hotfix); for any non-fix task run: eggy task <type> \"<title>\" (auto-branches from dev)." >&2
+    exit 1
+    ;;
+esac
 for protected in ${uniqueProtected}; do
   case "$branch" in
-    "$protected"|"$protected"/v*)
-      echo "eggy: direct commits to '$branch' are blocked. Work on a micro branch (<type>/<slug>) and open a Pull Request." >&2
+    "$protected"|"$protected"/*)
+      echo "eggy: direct commits to '$branch' are blocked. Work on a governed task branch created via 'eggy task <type> \"<title>\"' (never manual 'git checkout -b')." >&2
       exit 1
       ;;
   esac
 done
-case "$branch" in
-  release/*)
-    echo "eggy: direct commits to '$branch' are blocked. Run 'eggy task fix \"<title>\" --release' to create a 'fix/...' branch targeting '$branch'." >&2
-    exit 1
+
+eggy_base=$(git config --get "branch.\${branch}.eggyBase" 2>/dev/null || true)
+case "$eggy_base" in
+  release/*|hotfix|hotfix/*)
+    case "$branch" in
+      fix/*) ;;
+      *)
+        echo "eggy: branch '$branch' targets '$eggy_base', which strictly accepts non-breaking 'fix/*' branches only. Run 'eggy task <type> \"<title>\" --carry' to create a GitHub Issue and switch onto a branch from dev." >&2
+        exit 1
+        ;;
+    esac
     ;;
 esac
 

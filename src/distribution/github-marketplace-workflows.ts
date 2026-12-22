@@ -1835,7 +1835,7 @@ ${params.hasGitHubAction ? `| **Action \`action.yml\` Branding** | \`icon: "${cf
 
 Every production release created through Eggy + \`.github/workflows/github-marketplace-release.yml\` guarantees:
 
-1. **\`Verified\` Signed Git Tags**: Exact SemVer tags (\`v1.0.0\`) and floating tags (\`v1\`, \`v1.0\`) point directly to the **GitHub \`web-flow\` cloud-signed merge commit on \`main\`** via GitHub's Git Refs API so GitHub displays the green **\`Verified\`** badge on \`/tags\` and \`/releases\` with zero local user GPG keys.
+1. **\`Verified\` Cloud SSH-Signed Annotated Git Tags (Zero Local User GPG)**: Exact SemVer tags (\`v1.0.0\`) and floating tags (\`v1\`, \`v1.0\`) are signed in the cloud on \`api.eggy.sh\` as annotated Git tag objects (\`Ed25519 SSHSIG\` over Git Smart-HTTP) so GitHub displays the green **\`Verified\`** badge on both \`/releases\` and \`/tags\` with zero local user GPG keys. Keep \`action.yml\` free of punctuation stripped by GitHub Marketplace (such as \`&\`).
 2. **\`Verified\` Signed GitHub Release**: Published on \`Verified\` merge commits on \`main\` with \`SHA256SUMS.txt\`, release archive \`${safeRepo}-v<version>.tar.gz\`, and Sigstore signature bundles attached.
 3. **SLSA v1.0 Build Provenance & Keyless Sigstore Cosign OIDC**:
    \`\`\`sh
@@ -2233,12 +2233,14 @@ jobs:
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
               if (existingRef.ok) {
                 let resolvedCommitSha = existingRef.json?.object?.sha || "";
-                if (existingRef.json?.object?.type === "tag" && resolvedCommitSha) {
+                let resolvedType = existingRef.json?.object?.type || "";
+                while (resolvedType === "tag" && resolvedCommitSha) {
                   const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedCommitSha));
                   if (!tagObj.ok) {
                     throw new Error("Failed to resolve annotated tag " + tagName + " (HTTP " + tagObj.status + ")");
                   }
                   resolvedCommitSha = tagObj.json?.object?.sha || "";
+                  resolvedType = tagObj.json?.object?.type || "";
                 }
                 if (!resolvedCommitSha || resolvedCommitSha !== commitSha) {
                   throw new Error("Immutable release tag " + tagName + " already points to " + (resolvedCommitSha || "unknown") + " instead of " + commitSha);
@@ -2255,8 +2257,20 @@ jobs:
 
             async function syncFloatingAnnotatedTagIfNeeded(repoFull, tagName, commitSha) {
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
-              if (existingRef.ok && existingRef.json?.object?.type === "commit" && existingRef.json?.object?.sha === commitSha) {
-                return;
+              if (existingRef.ok) {
+                let resolvedSha = existingRef.json?.object?.sha || "";
+                let resolvedType = existingRef.json?.object?.type || "";
+                let peelDepth = 0;
+                while (resolvedType === "tag" && resolvedSha && peelDepth < 5) {
+                  peelDepth += 1;
+                  const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedSha));
+                  if (!tagObj.ok) break;
+                  resolvedSha = tagObj.json?.object?.sha || "";
+                  resolvedType = tagObj.json?.object?.type || "";
+                }
+                if (resolvedType === "commit" && resolvedSha === commitSha) {
+                  return;
+                }
               }
               if (existingRef.ok) {
                 const patchRes = await ghApi("repos/" + repoFull + "/git/refs/tags/" + encodeURIComponent(tagName), "PATCH", {
@@ -2480,7 +2494,7 @@ jobs:
         run: |
           {
             echo "## GitHub Marketplace Verified Signed Release (\`\${TAG_NAME}\` • \`\${STAGE_NAME}\`)"
-            echo "- **Verified Signed Tag**: \`\${TAG_NAME}\` (GitHub \`web-flow\` signed annotated tag)"
+            echo "- **Verified Signed Tag**: \`\${TAG_NAME}\` (Cloud Ed25519 SSHSIG annotated tag)"
             echo "- **Primary Marketplace Category**: **${primaryLabel}** (\`${cfg.primaryCategory}\`)"
             echo "- **Secondary Marketplace Category**: **${secondaryLabel}** (\`${cfg.secondaryCategory}\`)"
             echo "- **Marketplace Icon Asset**: \`assets/marketplace-icon.*\` (verified)"

@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import * as BlueprintsModule from '../src/blueprints/index.ts'
+import {
+  buildSshSignedAnnotatedTagObject,
+  deriveOpensshEd25519PublicKey,
+  parseEd25519SigningPrivateKey,
+  resolveCloudTagSignerConfig,
+} from '../src/cloud-tag-signer.ts'
 import { buildFeaturesGuideMarkdown } from '../src/features-preset.ts'
 import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
@@ -33,6 +44,7 @@ import {
   RUNTIME_STAGE_IDS,
   SHADCN_STYLES,
   SOCIAL_IDENTITY_PROVIDERS,
+  buildBranchMatrix,
   buildRulesetPayloads,
   applyRepositoryGovernance,
   formatUnsupportedPrivateRepoRulesetsMessage,
@@ -1720,6 +1732,9 @@ test('@eggysh/core cloud-signed direct tag refs, clean OIDC npmjs workflow, & Gi
   assert.ok(npmReleaseYml.includes('publish-npmjs:'))
   assert.ok(!npmReleaseYml.includes('registry-url: "https://registry.npmjs.org"'))
   assert.ok(npmReleaseYml.includes(PUBLISHED_ACTION_REFS.eggyshGitops))
+  assert.ok(npmReleaseYml.includes('min>=15'))
+  assert.ok(npmReleaseYml.includes('OIDC permission denied for this action'))
+  assert.ok(npmReleaseYml.includes('npm stage publish "$TARBALL" --access public'))
 
   // 3. Zero-env Git/Vercel SemVer resolution ignores baseline '0.0.1' placeholder
   assert.equal(
@@ -1736,4 +1751,368 @@ test('@eggysh/core cloud-signed direct tag refs, clean OIDC npmjs workflow, & Gi
     }),
     '0.3.0'
   )
+})
+
+test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP push', async () => {
+  const { privateKey } = generateKeyPairSync('ed25519')
+  const pkcs8Pem = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
+  const pkcs8B64 = Buffer.from(pkcs8Pem, 'utf8').toString('base64')
+
+  const parsedPem = parseEd25519SigningPrivateKey(pkcs8Pem, 'eggyshbot@eggy.sh')
+  const parsedB64 = parseEd25519SigningPrivateKey(pkcs8B64, 'eggyshbot@eggy.sh')
+  assert.equal(parsedPem.opensshPublicKey, parsedB64.opensshPublicKey)
+  assert.equal(deriveOpensshEd25519PublicKey(pkcs8Pem, 'eggyshbot@eggy.sh'), parsedPem.opensshPublicKey)
+
+  const signer = resolveCloudTagSignerConfig({
+    EGGY_TAG_SIGNING_PRIVATE_KEY: pkcs8B64,
+    EGGY_TAG_SIGNER_NAME: 'Eggysh Bot',
+    EGGY_TAG_SIGNER_EMAIL: '12345+eggyshbot@users.noreply.github.com',
+  })
+  assert.ok(signer)
+  assert.equal(signer.signerName, 'Eggysh Bot')
+  assert.equal(signer.signerEmail, '12345+eggyshbot@users.noreply.github.com')
+  assert.equal(resolveCloudTagSignerConfig({}), null)
+
+  // Verify real Git stateless-rpc receive-pack + `git verify-tag` + OpenSSH key parser end-to-end
+  const scratch = mkdtempSync(join(tmpdir(), 'eggy-cloud-signer-'))
+  try {
+    const bareDir = join(scratch, 'bare.git')
+    const workDir = join(scratch, 'work')
+    const sshKeyPath = join(scratch, 'id_ed25519')
+    mkdirSync(workDir)
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'eggyshbot@eggy.sh', '-f', sshKeyPath])
+    const opensshPriv = readFileSync(sshKeyPath, 'utf8')
+    const opensshPubExpected = readFileSync(`${sshKeyPath}.pub`, 'utf8').trim()
+    const parsedOpenSsh = parseEd25519SigningPrivateKey(opensshPriv, 'eggyshbot@eggy.sh')
+    assert.equal(parsedOpenSsh.opensshPublicKey, opensshPubExpected)
+
+    const allowedSigners = join(scratch, 'allowed_signers')
+    writeFileSync(allowedSigners, `${signer.signerEmail} ${signer.opensshPublicKey}\n`)
+
+    execFileSync('git', ['init', '--bare', '-q', bareDir])
+    execFileSync('git', ['init', '-q', workDir])
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: workDir })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: workDir })
+    execFileSync('git', ['commit', '--allow-empty', '-q', '-m', 'init'], { cwd: workDir })
+    execFileSync('git', ['remote', 'add', 'origin', bareDir], { cwd: workDir })
+    execFileSync('git', ['push', '-q', 'origin', 'HEAD:refs/heads/main'], { cwd: workDir })
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: workDir, encoding: 'utf8' }).trim()
+
+    const built = buildSshSignedAnnotatedTagObject({
+      commitSha: headSha,
+      tagName: 'v0.1.3',
+      message: 'Release v0.1.3',
+      signer,
+      timestampSec: 1797900000,
+    })
+    assert.match(built.tagObjectSha, /^[0-9a-f]{40}$/)
+    assert.ok(built.armoredSignature.includes('-----BEGIN SSH SIGNATURE-----'))
+
+    const cmd = `${'0'.repeat(40)} ${built.tagObjectSha} refs/tags/v0.1.3\0 report-status agent=eggy/1.0\n`
+    const pktLen = (cmd.length + 4).toString(16).padStart(4, '0')
+    const reqBuf = Buffer.concat([Buffer.from(`${pktLen}${cmd}0000`, 'ascii'), built.packBuffer])
+    const rpOut = execFileSync('git', ['receive-pack', '--stateless-rpc', bareDir], { input: reqBuf }).toString('utf8')
+    assert.ok(rpOut.includes('unpack ok'))
+    assert.ok(rpOut.includes('ok refs/tags/v0.1.3'))
+
+    execFileSync('git', ['config', 'gpg.format', 'ssh'], { cwd: bareDir })
+    execFileSync('git', ['config', 'gpg.ssh.allowedSignersFile', allowedSigners], { cwd: bareDir })
+    const tagType = execFileSync('git', ['cat-file', '-t', 'refs/tags/v0.1.3'], { cwd: bareDir, encoding: 'utf8' }).trim()
+    assert.equal(tagType, 'tag')
+    const verifiedOut = execFileSync('git', ['verify-tag', '-v', 'v0.1.3'], { cwd: bareDir, encoding: 'utf8' })
+    assert.ok(verifiedOut.includes('Release v0.1.3'))
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+
+  // Verify createGitopsGitHubClient with tagSigner pushes signed annotated tags over Smart-HTTP
+  const commitSha = 'b'.repeat(40)
+  const smartHttpCalls: Array<{ method: string; url: string }> = []
+  const origFetch = globalThis.fetch
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const method = (init?.method || 'GET').toUpperCase()
+    smartHttpCalls.push({ method, url })
+    if (url.includes('/git/ref/tags/')) {
+      return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 })
+    }
+    if (url.includes('/info/refs?service=git-receive-pack')) {
+      return new Response('001f# service=git-receive-pack\n0000', { status: 200 })
+    }
+    if (url.endsWith('/git-receive-pack')) {
+      const bodyBuf = Buffer.from(init?.body as Uint8Array)
+      const textHead = bodyBuf.subarray(0, 180).toString('utf8')
+      const refMatch = /refs\/tags\/([^\0\s]+)/.exec(textHead)
+      const targetRef = refMatch ? `refs/tags/${refMatch[1]}` : 'refs/tags/v0.1.3'
+      const okLine = `ok ${targetRef}\n`
+      const okPkt = `${(okLine.length + 4).toString(16).padStart(4, '0')}${okLine}`
+      return new Response(`000eunpack ok\n${okPkt}0000`, { status: 200 })
+    }
+    if (url.includes('/git/tags/')) {
+      return new Response(JSON.stringify({ verification: { verified: true, reason: 'valid' } }), { status: 200 })
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  }) as typeof fetch
+  try {
+    const gh = createGitopsGitHubClient({
+      token: 'ghs_test_token_1234567890abcdef',
+      repository: 'eggysh/demo',
+      apiUrl: 'https://api.github.com',
+      serverUrl: 'https://github.com',
+      tagSigner: signer,
+    })
+    const created = await gh.createSignedReleaseTag('v0.1.3', commitSha, 'Release v0.1.3')
+    assert.match(created.tagSha, /^[0-9a-f]{40}$/)
+    assert.notEqual(created.tagSha, commitSha)
+    assert.equal(created.verified, true)
+    const floatStatus = await gh.syncFloatingTag('v0', commitSha, 'v0.1.3')
+    assert.equal(floatStatus, 'created')
+  } finally {
+    globalThis.fetch = origFetch
+  }
+  assert.equal(
+    smartHttpCalls.filter((c) => c.method === 'POST' && c.url.endsWith('/git-receive-pack')).length,
+    2
+  )
+})
+test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Default Release Freeze and Strict fix/*-only SOP', () => {
+  const defaultStrict = BlueprintsModule.buildEggyGitflowStrictMarkdown({
+    repoName: 'demo',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    hotfixBranch: 'hotfix',
+  })
+  assert.match(defaultStrict, /Default Release Freeze & Pre-Flight `main -> dev` Sync Gate/)
+  assert.match(defaultStrict, /eggy release --resume/)
+  assert.match(defaultStrict, /\[NOT RECOMMENDED\]/)
+
+  const noHotfixStrict = BlueprintsModule.buildEggyGitflowStrictMarkdown({
+    repoName: 'demo',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    hotfixBranch: null,
+    releaseBranch: 'chore/releases/v*',
+  })
+  assert.match(noHotfixStrict, /Default Release Freeze & Pre-Flight `main -> dev` Sync Gate/)
+  assert.doesNotMatch(noHotfixStrict, /hotfix\/v\*/)
+  assert.doesNotMatch(noHotfixStrict, /release\/v\*/)
+
+  const autopilot = BlueprintsModule.buildEggyAiAutopilotMarkdown({
+    repoName: 'demo',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    hotfixBranch: 'hotfix',
+  } as Parameters<typeof BlueprintsModule.buildEggyAiAutopilotMarkdown>[0])
+  assert.match(autopilot, /Strict Default Release Freeze/)
+  assert.match(autopilot, /eggy release --resume/)
+  assert.match(autopilot, /--cherry-pick <fix-sha>/)
+  assert.match(autopilot, /fix\/\*`-ONLY/i)
+  assert.match(autopilot, /eggy task <non-fix-type>/)
+})
+
+test('Strict Eggy SOP: release/* and hotfix/v* accept ONLY non-breaking fix/* PRs (clamped against overrides, forks, and malformed targets)', () => {
+  const maliciousMatrix = buildBranchMatrix({
+    mainBranch: 'main',
+    devBranch: 'dev',
+    releaseBranch: 'release/v*',
+    hotfixBranch: 'hotfix/v*',
+    hotfixAllowedPrefixes: 'fix/,feat/,chore/',
+    branchMatrixJson: JSON.stringify({
+      'release/v0.2.0': {
+        kind: 'integration',
+        allowedSources: ['dev'],
+        allowedPrefixes: ['feat/', 'chore/', 'fix/'],
+        allowedBots: ['dependabot[bot]:dependabot/'],
+      },
+      'hotfix/v0.2.1': {
+        kind: 'hotfix',
+        allowedSources: ['dev'],
+        allowedPrefixes: ['feat/', 'docs/', 'fix/'],
+        allowedBots: ['dependabot[bot]:dependabot/'],
+      },
+      hotfix: {
+        kind: 'hotfix',
+        allowedPrefixes: ['feat/', 'fix/'],
+      },
+    }),
+  })
+
+  for (const target of ['release/v0.2.0', 'hotfix/v0.2.1']) {
+    const validFix = validatePullRequest({
+      prTitle: 'fix: resolve staging crash',
+      prBody: 'issues:\n- fix: resolve staging crash (#10)',
+      baseRef: target,
+      headRef: 'fix/resolve-staging-crash',
+      isSameRepo: true,
+      linkedIssues: [{ number: 10, title: 'fix: resolve staging crash', state: 'open', isPullRequest: false }],
+      branchMatrix: maliciousMatrix,
+    })
+    assert.equal(validFix.ok, true, `Valid fix/* PR must pass on ${target}`)
+
+    const forkFix = validatePullRequest({
+      prTitle: 'fix: fork patch',
+      prBody: 'Closes #11',
+      baseRef: target,
+      headRef: 'fix/fork-patch',
+      isSameRepo: false,
+      linkedIssues: [{ number: 11, title: 'fix: fork patch', state: 'open', isPullRequest: false }],
+      branchMatrix: maliciousMatrix,
+    })
+    assert.equal(forkFix.ok, false, `Fork PR must be rejected on ${target}`)
+
+    const rejectedCases: Array<[string, string, string?]> = [
+      ['feat: new dashboard', 'feat/new-dashboard'],
+      ['chore: bump deps', 'chore/bump-deps'],
+      ['docs: update guide', 'docs/update-guide'],
+      ['refactor: clean code', 'refactor/clean-code'],
+      ['fix!: breaking change', 'fix-breaking/breaking-change'],
+      ['chore(deps): bump lodash', 'dependabot/npm_and_yarn/lodash-4.17.21', 'Bot'],
+    ]
+    for (const [title, headRef, authorType] of rejectedCases) {
+      const res = validatePullRequest({
+        prTitle: title,
+        prBody: `issues:\n- ${title} (#12)`,
+        baseRef: target,
+        headRef,
+        isSameRepo: true,
+        authorLogin: authorType === 'Bot' ? 'dependabot[bot]' : 'mnrendra',
+        authorType: authorType ?? 'User',
+        linkedIssues: [{ number: 12, title, state: 'open', isPullRequest: false }],
+        branchMatrix: maliciousMatrix,
+      })
+      assert.equal(res.ok, false, `Non-fix/breaking/bot PR '${headRef}' must be rejected on ${target}`)
+    }
+  }
+
+  for (const malformedTarget of ['release/foo', 'release/0.2.0', 'hotfix/foo', 'hotfix/0.2.1']) {
+    const res = validatePullRequest({
+      prTitle: 'fix: valid fix',
+      prBody: 'Closes #15',
+      baseRef: malformedTarget,
+      headRef: 'fix/valid-fix',
+      isSameRepo: true,
+      linkedIssues: [{ number: 15, title: 'fix: valid fix', state: 'open', isPullRequest: false }],
+      branchMatrix: maliciousMatrix,
+    })
+    assert.equal(res.ok, false, `Malformed target '${malformedTarget}' must be rejected`)
+  }
+
+  const defaultCfg = createDefaultUserConfiguration('fullstack')
+  assert.deepEqual(defaultCfg.mainAllowedSources, [])
+  assert.equal(defaultCfg.devAllowedPrefixes.includes('feat-breaking/'), true)
+  const defaultArtifacts = generateAllConfigurationArtifacts(defaultCfg)
+  const preCommit = defaultArtifacts.find((f) => f.path === '.githooks/pre-commit')?.content ?? ''
+  assert.match(preCommit, /eggyBase/)
+  assert.match(preCommit, /eggy task <type>/)
+  const preMerge = defaultArtifacts.find((f) => f.path === '.githooks/pre-merge-commit')?.content ?? ''
+  assert.match(preMerge, /main/)
+  assert.match(preMerge, /release/)
+})
+
+test('Tier-3 Zero-Sync-Commit primitives: bot sync PR validation, body sanitization, meta codec, and Web UI canonical header picker', async () => {
+  const {
+    validatePullRequest,
+    sanitizeReplayedCommitBody,
+    encodeTier3SyncMetaComment,
+    parseTier3SyncMetaComment,
+    selectCanonicalWebUiResolvedCommitMessage,
+  } = await import('../src/gitops.ts')
+
+  // 1. Eggy stage bots and github-actions[bot] may open same-repo chore/sync-main-* PRs with 1:1 matching Issue
+  for (const botLogin of ['eggysh[bot]', 'eggysh-stg[bot]', 'github-actions[bot]']) {
+    const res = validatePullRequest({
+      prTitle: 'chore: sync main v0.2.0',
+      prBody: 'issues:\n- chore: sync main v0.2.0 (#88)',
+      baseRef: 'dev',
+      headRef: 'chore/sync-main-v0-2-0',
+      isSameRepo: true,
+      authorLogin: botLogin,
+      authorType: 'Bot',
+      linkedIssues: [{ number: 88, title: 'chore: sync main v0.2.0', state: 'open', isPullRequest: false }],
+    })
+    assert.equal(res.ok, true, `${botLogin} should pass on chore/sync-main-v0-2-0: ${res.errors.join('; ')}`)
+  }
+
+  // Untrusted bot or fork PR or mismatched Issue title must still be rejected fail-closed
+  const untrustedBot = validatePullRequest({
+    prTitle: 'chore: sync main v0.2.0',
+    prBody: 'issues:\n- chore: sync main v0.2.0 (#88)',
+    baseRef: 'dev',
+    headRef: 'chore/sync-main-v0-2-0',
+    isSameRepo: true,
+    authorLogin: 'evil-bot[bot]',
+    authorType: 'Bot',
+    linkedIssues: [{ number: 88, title: 'chore: sync main v0.2.0', state: 'open', isPullRequest: false }],
+  })
+  assert.equal(untrustedBot.ok, false)
+
+  const forkBot = validatePullRequest({
+    prTitle: 'chore: sync main v0.2.0',
+    prBody: 'issues:\n- chore: sync main v0.2.0 (#88)',
+    baseRef: 'dev',
+    headRef: 'chore/sync-main-v0-2-0',
+    isSameRepo: false,
+    authorLogin: 'eggysh[bot]',
+    authorType: 'Bot',
+    linkedIssues: [{ number: 88, title: 'chore: sync main v0.2.0', state: 'open', isPullRequest: false }],
+  })
+  assert.equal(forkBot.ok, false)
+
+  // 2. sanitizeReplayedCommitBody strips stale Closes # / issues: blocks while keeping subject, prose, BREAKING CHANGE, Co-authored-by
+  const rawCommit = [
+    'feat: docs ui (#95)',
+    '',
+    'issues:',
+    '- feat: docs ui (#90)',
+    '',
+    'Closes #90',
+    'Fixes #91',
+    '',
+    'Three-pane Next.js 16 documentation UI.',
+    '',
+    'BREAKING CHANGE: requires Node 24',
+    '',
+    'Co-authored-by: Rendra <rendra@eggy.sh>',
+  ].join('\n')
+  const sanitized = sanitizeReplayedCommitBody(rawCommit)
+  assert.ok(sanitized.startsWith('feat: docs ui (#95)'))
+  assert.doesNotMatch(sanitized, /Closes #90|Fixes #91|issues:/i)
+  assert.match(sanitized, /Three-pane Next\.js 16 documentation UI\./)
+  assert.match(sanitized, /BREAKING CHANGE: requires Node 24/)
+  assert.match(sanitized, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
+
+  // 3. Meta comment codec round-trip & malformed rejection
+  const shaA = 'a'.repeat(40)
+  const shaB = 'b'.repeat(40)
+  const shaC = 'c'.repeat(40)
+  const encoded = encodeTier3SyncMetaComment({
+    mainSha: shaA,
+    prefixTipSha: shaA,
+    baseDevSha: shaB,
+    conflictCommitSha: shaC,
+    tag: 'v0.2.0',
+    remainingCommits: [shaC],
+  })
+  const parsed = parseTier3SyncMetaComment(`Some body\n\n${encoded}\n`)
+  assert.deepEqual(parsed, {
+    mainSha: shaA,
+    prefixTipSha: shaA,
+    baseDevSha: shaB,
+    conflictCommitSha: shaC,
+    tag: 'v0.2.0',
+    remainingCommits: [shaC],
+  })
+  assert.equal(parseTier3SyncMetaComment('<!-- eggy-sync-meta: {"mainSha":"not-a-sha"} -->'), null)
+
+  // 4. Web UI 2-parent merge canonical header picker preserves highest SemVer precedence without chore: sync
+  const picked = selectCanonicalWebUiResolvedCommitMessage([
+    { sha: shaB, message: 'chore: package metadata (#98)', author: { name: 'Dev', email: 'dev@eggy.sh' } },
+    { sha: shaC, message: 'feat: docs ui (#95)\n\nCloses #90', author: { name: 'Rendra', email: 'rendra@eggy.sh' } },
+    { sha: shaA, message: 'docs: unify metadata (#100)' },
+  ])
+  assert.ok(picked.message.startsWith('feat: docs ui (#95)'))
+  assert.match(picked.message, /chore: package metadata \(#98\)/)
+  assert.match(picked.message, /docs: unify metadata \(#100\)/)
+  assert.doesNotMatch(picked.message, /Closes #90/)
+  assert.match(picked.message, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
 })
