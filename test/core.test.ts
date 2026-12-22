@@ -1925,6 +1925,9 @@ test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Zero-Garbage-Branch &
     hotfixBranch: 'hotfix',
   })
   assert.match(defaultStrict, /Zero-Garbage-Branch & Worktree Hygiene/)
+  assert.match(defaultStrict, /Default Release Freeze & Pre-Flight `main -> dev` Sync Gate/)
+  assert.match(defaultStrict, /eggy release --resume/)
+  assert.match(defaultStrict, /\[NOT RECOMMENDED\]/)
   assert.match(defaultStrict, /only `main` and `dev`/)
   assert.match(defaultStrict, /eggy sync --clean/)
   assert.match(defaultStrict, /git worktree prune/)
@@ -1937,6 +1940,7 @@ test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Zero-Garbage-Branch &
     releaseBranch: 'chore/releases/v*',
   })
   assert.match(noHotfixStrict, /Zero-Garbage-Branch & Worktree Hygiene/)
+  assert.match(noHotfixStrict, /Default Release Freeze & Pre-Flight `main -> dev` Sync Gate/)
   assert.match(noHotfixStrict, /`chore\/releases\/\*`, `chore\/dependabot`/)
   assert.doesNotMatch(noHotfixStrict, /hotfix\/v\*/)
   assert.doesNotMatch(noHotfixStrict, /release\/v\*/)
@@ -1948,6 +1952,9 @@ test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Zero-Garbage-Branch &
     hotfixBranch: 'hotfix',
   } as Parameters<typeof BlueprintsModule.buildEggyAiAutopilotMarkdown>[0])
   assert.match(autopilot, /Zero-Garbage-Branch & Worktree Hygiene/)
+  assert.match(autopilot, /Strict Default Release Freeze/)
+  assert.match(autopilot, /eggy release --resume/)
+  assert.match(autopilot, /--cherry-pick <fix-sha>/)
   assert.match(autopilot, /eggy sync --clean/)
   assert.match(autopilot, /fix\/\*`-ONLY/i)
   assert.match(autopilot, /eggy task <non-fix-type>/)
