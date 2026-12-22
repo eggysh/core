@@ -1925,12 +1925,21 @@ test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Zero-Garbage-Branch &
     hotfixBranch: 'hotfix',
   })
   assert.match(defaultStrict, /Zero-Garbage-Branch & Worktree Hygiene/)
+  assert.match(defaultStrict, /Zero-Orphan-Stash Invariant/)
+  assert.match(defaultStrict, /eggy stash/)
+  assert.match(defaultStrict, /--ignore-stashes/)
   assert.match(defaultStrict, /Default Release Freeze & Pre-Flight `main -> dev` Sync Gate/)
   assert.match(defaultStrict, /eggy release --resume/)
   assert.match(defaultStrict, /\[NOT RECOMMENDED\]/)
   assert.match(defaultStrict, /only `main` and `dev`/)
   assert.match(defaultStrict, /eggy sync --clean/)
   assert.match(defaultStrict, /git worktree prune/)
+  for (const action of ['stash-list', 'stash-clean', 'stash-apply', 'stash-drop'] as const) {
+    assert.ok(
+      EnumsModule.DESKTOP_DAEMON_ACTIONS.includes(action),
+      `DESKTOP_DAEMON_ACTIONS must include ${action}`
+    )
+  }
 
   const noHotfixStrict = BlueprintsModule.buildEggyGitflowStrictMarkdown({
     repoName: 'demo',
