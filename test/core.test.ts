@@ -51,6 +51,7 @@ import {
   RUNTIME_STAGE_IDS,
   SHADCN_STYLES,
   SOCIAL_IDENTITY_PROVIDERS,
+  buildBranchMatrix,
   buildRulesetPayloads,
   applyRepositoryGovernance,
   formatUnsupportedPrivateRepoRulesetsMessage,
@@ -1948,4 +1949,105 @@ test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Zero-Garbage-Branch &
   } as Parameters<typeof BlueprintsModule.buildEggyAiAutopilotMarkdown>[0])
   assert.match(autopilot, /Zero-Garbage-Branch & Worktree Hygiene/)
   assert.match(autopilot, /eggy sync --clean/)
+  assert.match(autopilot, /fix\/\*`-ONLY/i)
+  assert.match(autopilot, /eggy task <non-fix-type>/)
+})
+
+test('Strict Eggy SOP: release/* and hotfix/v* accept ONLY non-breaking fix/* PRs (clamped against overrides, forks, and malformed targets)', () => {
+  const maliciousMatrix = buildBranchMatrix({
+    mainBranch: 'main',
+    devBranch: 'dev',
+    releaseBranch: 'release/v*',
+    hotfixBranch: 'hotfix/v*',
+    hotfixAllowedPrefixes: 'fix/,feat/,chore/',
+    branchMatrixJson: JSON.stringify({
+      'release/v0.2.0': {
+        kind: 'integration',
+        allowedSources: ['dev'],
+        allowedPrefixes: ['feat/', 'chore/', 'fix/'],
+        allowedBots: ['dependabot[bot]:dependabot/'],
+      },
+      'hotfix/v0.2.1': {
+        kind: 'hotfix',
+        allowedSources: ['dev'],
+        allowedPrefixes: ['feat/', 'docs/', 'fix/'],
+        allowedBots: ['dependabot[bot]:dependabot/'],
+      },
+      hotfix: {
+        kind: 'hotfix',
+        allowedPrefixes: ['feat/', 'fix/'],
+      },
+    }),
+  })
+
+  for (const target of ['release/v0.2.0', 'hotfix/v0.2.1']) {
+    const validFix = validatePullRequest({
+      prTitle: 'fix: resolve staging crash',
+      prBody: 'issues:\n- fix: resolve staging crash (#10)',
+      baseRef: target,
+      headRef: 'fix/resolve-staging-crash',
+      isSameRepo: true,
+      linkedIssues: [{ number: 10, title: 'fix: resolve staging crash', state: 'open', isPullRequest: false }],
+      branchMatrix: maliciousMatrix,
+    })
+    assert.equal(validFix.ok, true, `Valid fix/* PR must pass on ${target}`)
+
+    const forkFix = validatePullRequest({
+      prTitle: 'fix: fork patch',
+      prBody: 'Closes #11',
+      baseRef: target,
+      headRef: 'fix/fork-patch',
+      isSameRepo: false,
+      linkedIssues: [{ number: 11, title: 'fix: fork patch', state: 'open', isPullRequest: false }],
+      branchMatrix: maliciousMatrix,
+    })
+    assert.equal(forkFix.ok, false, `Fork PR must be rejected on ${target}`)
+
+    const rejectedCases: Array<[string, string, string?]> = [
+      ['feat: new dashboard', 'feat/new-dashboard'],
+      ['chore: bump deps', 'chore/bump-deps'],
+      ['docs: update guide', 'docs/update-guide'],
+      ['refactor: clean code', 'refactor/clean-code'],
+      ['fix!: breaking change', 'fix-breaking/breaking-change'],
+      ['chore(deps): bump lodash', 'dependabot/npm_and_yarn/lodash-4.17.21', 'Bot'],
+    ]
+    for (const [title, headRef, authorType] of rejectedCases) {
+      const res = validatePullRequest({
+        prTitle: title,
+        prBody: `issues:\n- ${title} (#12)`,
+        baseRef: target,
+        headRef,
+        isSameRepo: true,
+        authorLogin: authorType === 'Bot' ? 'dependabot[bot]' : 'mnrendra',
+        authorType: authorType ?? 'User',
+        linkedIssues: [{ number: 12, title, state: 'open', isPullRequest: false }],
+        branchMatrix: maliciousMatrix,
+      })
+      assert.equal(res.ok, false, `Non-fix/breaking/bot PR '${headRef}' must be rejected on ${target}`)
+    }
+  }
+
+  for (const malformedTarget of ['release/foo', 'release/0.2.0', 'hotfix/foo', 'hotfix/0.2.1']) {
+    const res = validatePullRequest({
+      prTitle: 'fix: valid fix',
+      prBody: 'Closes #15',
+      baseRef: malformedTarget,
+      headRef: 'fix/valid-fix',
+      isSameRepo: true,
+      linkedIssues: [{ number: 15, title: 'fix: valid fix', state: 'open', isPullRequest: false }],
+      branchMatrix: maliciousMatrix,
+    })
+    assert.equal(res.ok, false, `Malformed target '${malformedTarget}' must be rejected`)
+  }
+
+  const defaultCfg = createDefaultUserConfiguration('fullstack')
+  assert.deepEqual(defaultCfg.mainAllowedSources, [])
+  assert.equal(defaultCfg.devAllowedPrefixes.includes('feat-breaking/'), true)
+  const defaultArtifacts = generateAllConfigurationArtifacts(defaultCfg)
+  const preCommit = defaultArtifacts.find((f) => f.path === '.githooks/pre-commit')?.content ?? ''
+  assert.match(preCommit, /eggyBase/)
+  assert.match(preCommit, /eggy task <type>/)
+  const preMerge = defaultArtifacts.find((f) => f.path === '.githooks/pre-merge-commit')?.content ?? ''
+  assert.match(preMerge, /main/)
+  assert.match(preMerge, /release/)
 })

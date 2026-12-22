@@ -906,6 +906,10 @@ export function buildBranchMatrix(options: {
     DEFAULT_HOTFIX_ALLOWED_PREFIXES,
     'hotfix-allowed-prefixes'
   )
+  // Strict Eggy SOP invariant: `hotfix/*` and `release/*` branches accept ONLY non-breaking `fix/` task branches.
+  const clampedHotfixPrefixes = resolvedHotfixPrefixes.filter((p) => p === 'fix/')
+  const enforcedHotfixPrefixes =
+    clampedHotfixPrefixes.length > 0 ? clampedHotfixPrefixes : [...DEFAULT_HOTFIX_ALLOWED_PREFIXES]
   const resolvedDevBots = parseBotRules(devAllowedBots, DEFAULT_DEV_ALLOWED_BOTS)
 
   const targets = new Map<string, TargetBranchRule>()
@@ -924,7 +928,7 @@ export function buildBranchMatrix(options: {
     targets.set(validHotfix, {
       kind: 'hotfix',
       allowedSources: [],
-      allowedPrefixes: [...resolvedHotfixPrefixes],
+      allowedPrefixes: [...enforcedHotfixPrefixes],
       allowedBots: [],
       sameRepoForSources: true
     })
@@ -998,25 +1002,43 @@ export function buildBranchMatrix(options: {
           `Invalid kind '${kind}' for '${targetName}' in 'branch-matrix' (expected 'release', 'hotfix', or 'integration').`
         )
       }
-      targets.set(targetName, {
-        kind,
-        allowedSources:
-          ruleObj.allowedSources !== undefined
-            ? parseBranchList(ruleObj.allowedSources, [], `${targetName}.allowedSources`)
-            : existing.allowedSources,
-        allowedPrefixes:
-          ruleObj.allowedPrefixes !== undefined
-            ? parsePrefixList(ruleObj.allowedPrefixes, [], `${targetName}.allowedPrefixes`)
-            : existing.allowedPrefixes,
-        allowedBots:
-          ruleObj.allowedBots !== undefined
-            ? parseBotRules(ruleObj.allowedBots, [])
-            : existing.allowedBots,
-        sameRepoForSources:
-          ruleObj.sameRepoForSources !== undefined
-            ? Boolean(ruleObj.sameRepoForSources)
-            : existing.sameRepoForSources
-      })
+      const isImmutableFixOnlyTarget =
+        kind === 'hotfix' ||
+        isReleaseStagingBranch(targetName, validReleaseStem) ||
+        targetName.startsWith(`${validReleaseStem}/`) ||
+        (validHotfix !== null &&
+          (targetName === validHotfix ||
+            isHotfixStagingBranch(targetName, validHotfix) ||
+            targetName.startsWith(`${validHotfix}/`)))
+      if (isImmutableFixOnlyTarget) {
+        targets.set(targetName, {
+          kind: 'hotfix',
+          allowedSources: [],
+          allowedPrefixes: [...DEFAULT_HOTFIX_ALLOWED_PREFIXES],
+          allowedBots: [],
+          sameRepoForSources: true
+        })
+      } else {
+        targets.set(targetName, {
+          kind,
+          allowedSources:
+            ruleObj.allowedSources !== undefined
+              ? parseBranchList(ruleObj.allowedSources, [], `${targetName}.allowedSources`)
+              : existing.allowedSources,
+          allowedPrefixes:
+            ruleObj.allowedPrefixes !== undefined
+              ? parsePrefixList(ruleObj.allowedPrefixes, [], `${targetName}.allowedPrefixes`)
+              : existing.allowedPrefixes,
+          allowedBots:
+            ruleObj.allowedBots !== undefined
+              ? parseBotRules(ruleObj.allowedBots, [])
+              : existing.allowedBots,
+          sameRepoForSources:
+            ruleObj.sameRepoForSources !== undefined
+              ? Boolean(ruleObj.sameRepoForSources)
+              : existing.sameRepoForSources
+        })
+      }
     }
   }
 
@@ -2106,10 +2128,14 @@ export function resolveTargetBranchRule(
   matrix: BranchMatrix,
   baseRef: string
 ): TargetBranchRule | undefined {
-  const direct = matrix.targets.get(baseRef)
-  if (direct) return direct
   const releaseStem = matrix.releaseBranch || 'release'
-  if (isReleaseStagingBranch(baseRef, releaseStem)) {
+  // Strict Eggy SOP invariant: evaluate `release/*` and `hotfix/*` BEFORE any custom matrix overrides
+  // so `branchMatrixJson` can never widen staging or hotfix branches beyond non-breaking `fix/` only,
+  // and reject malformed `<stem>/<non-semver>` targets (e.g. `release/foo`, `release/0.2.0`, `hotfix/foo`).
+  if (baseRef.startsWith(`${releaseStem}/`)) {
+    if (!isReleaseStagingBranch(baseRef, releaseStem)) {
+      return undefined
+    }
     return {
       kind: 'hotfix',
       allowedSources: [],
@@ -2118,17 +2144,30 @@ export function resolveTargetBranchRule(
       sameRepoForSources: true
     }
   }
-  if (matrix.hotfixBranch && isHotfixStagingBranch(baseRef, matrix.hotfixBranch)) {
+  if (matrix.hotfixBranch && baseRef.startsWith(`${matrix.hotfixBranch}/`)) {
+    if (!isHotfixStagingBranch(baseRef, matrix.hotfixBranch)) {
+      return undefined
+    }
     return {
       kind: 'hotfix',
       allowedSources: [],
-      allowedPrefixes: [
-        ...(matrix.targets.get(matrix.hotfixBranch)?.allowedPrefixes ??
-          DEFAULT_HOTFIX_ALLOWED_PREFIXES)
-      ],
+      allowedPrefixes: [...DEFAULT_HOTFIX_ALLOWED_PREFIXES],
       allowedBots: [],
       sameRepoForSources: true
     }
+  }
+  const direct = matrix.targets.get(baseRef)
+  if (direct) {
+    if (direct.kind === 'hotfix') {
+      return {
+        kind: 'hotfix',
+        allowedSources: [],
+        allowedPrefixes: [...DEFAULT_HOTFIX_ALLOWED_PREFIXES],
+        allowedBots: [],
+        sameRepoForSources: true
+      }
+    }
+    return direct
   }
   return undefined
 }
@@ -2309,7 +2348,9 @@ export function validatePullRequest(options: {
     (!targetRule.sameRepoForSources || isSameRepo)
   const prefixMatched =
     matchesAnyPrefix(headRef, targetRule.allowedPrefixes) &&
-    (!targetRule.sameRepoForSources || targetRule.kind !== 'release' || isSameRepo)
+    (!targetRule.sameRepoForSources ||
+      (targetRule.kind !== 'release' && targetRule.kind !== 'hotfix') ||
+      isSameRepo)
 
   if (!sourceMatched && !prefixMatched) {
     const allowedDesc = [

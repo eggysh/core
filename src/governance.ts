@@ -756,12 +756,11 @@ export async function applyRepositoryGovernance(
   for (const ruleset of payloads) {
     if (existingByName.has(ruleset.name)) {
       const existingId = existingByName.get(ruleset.name) ?? null
-      const shouldUpdateBypass =
-        upgradableBypassRulesetNames.has(ruleset.name) &&
-        Array.isArray(ruleset.bypass_actors) &&
-        ruleset.bypass_actors.length > 0
-      const shouldUpdatePoolConditions = ruleset.name === 'Eggy dependabot Pool Protection'
-      if (existingId !== null && (shouldUpdateBypass || shouldUpdatePoolConditions)) {
+      const shouldUpdateRuleset =
+        upgradableBypassRulesetNames.has(ruleset.name) ||
+        ruleset.name === 'Eggy hotfix Protection' ||
+        ruleset.name === 'Eggy dependabot Pool Protection'
+      if (existingId !== null && shouldUpdateRuleset) {
         const updateRes = await sendRulesetWithBypassFallback(
           `/repos/${gh.repository}/rulesets/${existingId}`,
           'PUT',

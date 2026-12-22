@@ -2,8 +2,9 @@
 
 > **Core Mission:** Keep `@eggysh/core` 100% deterministic, zero-runtime-dependency (Node 24 built-ins & pure TypeScript only), and strictly aligned across `@eggysh/cli`, `@eggysh/gitops`, and `@eggysh/platform`.
 
-## Mandatory Per-Prompt Base-Branch Sync, Fast Re-Check, & Local Auto-Commit Protocol (`1 Prompt Completed = 1 New Commit`)
+## Mandatory Per-Prompt Base-Branch Sync, `release/*` & `hotfix/v*` `fix/*`-ONLY Routing, Fast Re-Check, & Local Auto-Commit Protocol (`1 Prompt Completed = 1 New Commit`)
 
+0. **Strict `release/*` & `hotfix/v*` `fix/*`-ONLY Auto-Routing:** `release/*` and `hotfix/v*` accept ONLY non-breaking `fix/*` (`fix: <summary>`) tasks (`eggy task fix "<bug>" --release` / `eggy hotfix "<bug>"`). Whenever the user prompts ANY non-`fix` task (`feat`, `docs`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `style`, `revert`, or breaking `!`) — even while currently on `release/*`, `hotfix/v*`, `main`, `dev`, or an active `fix/*` staging/hotfix branch — immediately run `eggy task <non-fix-type> "<summary>"` (with `--carry` if dirty edits exist) to create the 1:1 GitHub Issue and create-or-checkout `<type>/<slug>` from `origin/dev` (never manual `git checkout -b`).
 1. Every single time you finish executing **any** user prompt, check `git status --porcelain`. If zero files changed (pure Q&A / analysis), no commit is needed.
 2. Whenever 1 or more files changed, run `pnpm verify` (`node scripts/verify-production-readiness.mjs`, `tsc --noEmit`, `pnpm build`, and `node --test`) and ensure **100% pass** across all unit, security, and SSoT parity checks.
 3. Always sync/pull from the base branch first — prioritizing the task's remote base branch `origin/<baseBranch>` (e.g. `origin/dev`), falling back to local `<baseBranch>` only when offline.

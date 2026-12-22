@@ -20,8 +20,9 @@ This specification defines the **immutable, zero-exception Eggy GitFlow, Branch 
 
 ## 2. Protected Branch, Hook, & Signature Integrity
 
-1. **Never Commit Directly on Protected Branches:**
-   - Direct local commits and local merges on `main`, `dev`, `release/*`, and `hotfix/*` are strictly forbidden.
+1. **Never Commit Directly on Protected Branches & Enforce `release/*` / `hotfix/v*` `fix/*`-ONLY Routing:**
+   - Direct local commits and local merges on `main`, `dev`, `release/*`, and `hotfix/*` are strictly forbidden, as is manual `git checkout -b` / `git switch -c`.
+   - Every `release/*` (`release/vX.Y.Z`) and `hotfix/v*` (`hotfix/vX.Y.Z`) branch strictly accepts **ONLY non-breaking `fix/*` (`fix: <summary>`)** changes. Whenever any non-`fix` task (`feat`, `docs`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `style`, `revert`, or breaking `!`) is requested — even while checked out on `release/*`, `hotfix/v*`, `main`, `dev`, or an active `fix/*` staging/hotfix branch — AI agents MUST immediately run `eggy task <non-fix-type> "<summary>"` (adding `--carry` if dirty edits exist) to create the 1:1 GitHub Issue and create-or-checkout `<type>/<slug>` from `origin/dev`.
 2. **Never Bypass Git Hooks or Branch Protections:**
    - `--no-verify`, `--force`, `--force-with-lease` on shared/protected refs, disabling `.githooks/*`, or weakening `.github/eggy.json` / GitHub Rulesets to bypass checks are strictly forbidden.
 3. **Zero-Garbage-Branch & Worktree Hygiene (Local & Remote):**
