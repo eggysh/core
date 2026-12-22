@@ -1,6 +1,8 @@
 # Eggy Core (`@eggysh/core`)
 
-Zero-runtime-dependency **Node 24** TypeScript ESM Single Source of Truth library powering [`@eggysh/cli`](https://github.com/eggysh/cli), [`@eggysh/gitops`](https://github.com/eggysh/gitops), [`@eggysh/platform`](https://eggy.sh), and [`@eggysh/docs`](https://docs.eggy.sh).
+Eggy core library powering project setup, workflow rules, code security, and automation.
+
+*Zero-runtime-dependency Node 24 TypeScript ESM Single Source of Truth library powering [`@eggysh/cli`](https://github.com/eggysh/cli), [`@eggysh/gitops`](https://github.com/eggysh/gitops), [`@eggysh/platform`](https://eggy.sh), and [`@eggysh/docs`](https://docs.eggy.sh).*
 
 ## Architecture & Highlights
 
