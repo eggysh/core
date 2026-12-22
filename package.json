@@ -1,7 +1,7 @@
 {
   "name": "@eggysh/core",
-  "version": "0.0.1",
-  "description": "Zero-dependency Node 24 core library for Eggy — SemVer 2.0 & 3-Tier Zero-Sync-Commit GitFlow validators, 9-char Eggy & shadcn/ui preset codecs, OIDC policy rules, and hardened CI/CD workflow builders.",
+  "version": "0.0.0-development",
+  "description": "Core library powering project setup, workflow rules, and automation across Eggy.",
   "type": "module",
   "license": "MIT",
   "author": {
