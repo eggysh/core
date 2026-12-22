@@ -105,7 +105,7 @@ function renderTokenSetupWithBlock(cfg: EggyUserConfiguration, defaultBroker: st
 export function buildWorkflowFiles(cfg: EggyUserConfiguration): GeneratedConfigFile[] {
   const files: GeneratedConfigFile[] = []
   const { mainBranch, devBranch } = normalizeSafeBranches(cfg)
-  const validOwner = validateGitHubOwnerHandle(cfg.owner || 'mnrendra')
+  const validOwner = validateGitHubOwnerHandle(cfg.owner || 'eggysh')
   const projectType = validateProjectType(cfg.projectType ?? 'general')
   const hasFrontend = projectHasWebFrontend(projectType)
   const validShadcn = hasFrontend ? validateShadcnConfiguration(cfg.shadcn ?? {}) : null
@@ -881,7 +881,7 @@ ${validateStep}
           github-token: \${{ steps.token.outputs.token }}${branchBlock}
 
   close-linked-issue:
-    if: github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.action == 'closed'
+    if: github.event_name == 'pull_request_target' && github.event.action == 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -1101,18 +1101,35 @@ export function buildPreCommitHookContent(protectedBranches: string[]): string {
 set -eu
 
 branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")
+case "$branch" in
+  release|release/*)
+    echo "eggy: direct commits to '$branch' are blocked. For a bugfix on this release branch run: eggy task fix \"<bug>\" --release; for any non-fix task run: eggy task <type> \"<title>\" (auto-branches from dev)." >&2
+    exit 1
+    ;;
+  hotfix|hotfix/*)
+    echo "eggy: direct commits to '$branch' are blocked. For an urgent production fix run: eggy hotfix \"<bug>\" (or eggy task fix \"<bug>\" --hotfix); for any non-fix task run: eggy task <type> \"<title>\" (auto-branches from dev)." >&2
+    exit 1
+    ;;
+esac
 for protected in ${uniqueProtected}; do
   case "$branch" in
-    "$protected"|"$protected"/v*)
-      echo "eggy: direct commits to '$branch' are blocked. Work on a micro branch (<type>/<slug>) and open a Pull Request." >&2
+    "$protected"|"$protected"/*)
+      echo "eggy: direct commits to '$branch' are blocked. Work on a governed task branch created via 'eggy task <type> \"<title>\"' (never manual 'git checkout -b')." >&2
       exit 1
       ;;
   esac
 done
-case "$branch" in
-  release/*)
-    echo "eggy: direct commits to '$branch' are blocked. Run 'eggy task fix \"<title>\" --release' to create a 'fix/...' branch targeting '$branch'." >&2
-    exit 1
+
+eggy_base=$(git config --get "branch.\${branch}.eggyBase" 2>/dev/null || true)
+case "$eggy_base" in
+  release/*|hotfix|hotfix/*)
+    case "$branch" in
+      fix/*) ;;
+      *)
+        echo "eggy: branch '$branch' targets '$eggy_base', which strictly accepts non-breaking 'fix/*' branches only. Run 'eggy task <type> \"<title>\" --carry' to create a GitHub Issue and switch onto a branch from dev." >&2
+        exit 1
+        ;;
+    esac
     ;;
 esac
 

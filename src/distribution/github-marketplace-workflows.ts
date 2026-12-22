@@ -2257,8 +2257,20 @@ jobs:
 
             async function syncFloatingAnnotatedTagIfNeeded(repoFull, tagName, commitSha) {
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
-              if (existingRef.ok && existingRef.json?.object?.type === "commit" && existingRef.json?.object?.sha === commitSha) {
-                return;
+              if (existingRef.ok) {
+                let resolvedSha = existingRef.json?.object?.sha || "";
+                let resolvedType = existingRef.json?.object?.type || "";
+                let peelDepth = 0;
+                while (resolvedType === "tag" && resolvedSha && peelDepth < 5) {
+                  peelDepth += 1;
+                  const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedSha));
+                  if (!tagObj.ok) break;
+                  resolvedSha = tagObj.json?.object?.sha || "";
+                  resolvedType = tagObj.json?.object?.type || "";
+                }
+                if (resolvedType === "commit" && resolvedSha === commitSha) {
+                  return;
+                }
               }
               if (existingRef.ok) {
                 const patchRes = await ghApi("repos/" + repoFull + "/git/refs/tags/" + encodeURIComponent(tagName), "PATCH", {
