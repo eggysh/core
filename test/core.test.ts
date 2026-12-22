@@ -19,6 +19,7 @@ import {
   DEFAULT_DEPENDABOT_POOL_PRIORITY,
   DEPENDABOT_ROLLING_PR_MARKER,
   EGGY_DOCS_DOMAINS,
+  EGGY_LOCAL_DOCS_ORIGIN,
   evaluateDependabotPromoteSafetyGuard,
   isDependabotPrSafeMinorOrPatch,
   isDependabotPromoteScheduleDue,
@@ -1760,10 +1761,12 @@ test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI desi
   assert.equal(resolveEggyDocsStage('dev.eggy.sh'), 'DEV')
   assert.equal(resolveEggyDocsStage('http://localhost:3000'), 'LOCAL')
 
+  assert.equal(EGGY_LOCAL_DOCS_ORIGIN, 'http://localhost:3002')
   assert.equal(resolveEggyDocsOrigin('PROD'), 'https://docs.eggy.sh')
   assert.equal(resolveEggyDocsOrigin('https://api-stg.eggy.sh'), 'https://docs-stg.eggy.sh')
   assert.equal(resolveEggyDocsOrigin('hotfix/v0.1.2'), 'https://docs-hot.eggy.sh')
   assert.equal(resolveEggyDocsOrigin('dev.eggy.sh'), 'https://docs-dev.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('localhost'), 'http://localhost:3002')
   assert.equal(resolveEggyDocsOrigin('localhost', 'http://localhost:3001'), 'http://localhost:3001')
 
   assert.equal(buildEggyDocsUrl('/', 'PROD'), 'https://docs.eggy.sh')
