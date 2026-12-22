@@ -17,15 +17,20 @@ import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
 import {
   buildDependabotRollingPrBody,
+  buildDesignSystemMarkdown,
+  buildEggyDocsUrl,
   buildPreCommitHookContent,
   buildDependabotPoolIssueBody,
   buildStandardVercelGitDeploymentEnabled,
   buildWorkflowFiles,
+  createDefaultShadcnConfiguration,
   createGitopsGitHubClient,
   DEFAULT_DEPENDABOT_POOL_ISSUE_LABELS,
   DEFAULT_DEPENDABOT_POOL_LABEL_SPECS,
   DEFAULT_DEPENDABOT_POOL_PRIORITY,
   DEPENDABOT_ROLLING_PR_MARKER,
+  EGGY_DOCS_DOMAINS,
+  EGGY_LOCAL_DOCS_ORIGIN,
   evaluateDependabotPromoteSafetyGuard,
   isDependabotPrSafeMinorOrPatch,
   isDependabotPromoteScheduleDue,
@@ -35,6 +40,8 @@ import {
   normalizeBrokerUrl,
   resolveDependabotPromoteConfig,
   resolveDependabotTargetBranch,
+  resolveEggyDocsOrigin,
+  resolveEggyDocsStage,
   resolveRepoEggyConfig,
   validateDependabotPoolBranch,
   CREATE_PAYMENT_GATEWAYS,
@@ -1753,6 +1760,40 @@ test('@eggysh/core cloud-signed direct tag refs, clean OIDC npmjs workflow, & Gi
   )
 })
 
+test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI design system rule', () => {
+  assert.deepEqual(EGGY_DOCS_DOMAINS, {
+    production: 'docs.eggy.sh',
+    staging: 'docs-stg.eggy.sh',
+    hotfix: 'docs-hot.eggy.sh',
+    development: 'docs-dev.eggy.sh',
+  })
+  assert.equal(resolveEggyDocsStage('PROD'), 'PROD')
+  assert.equal(resolveEggyDocsStage('https://eggy.sh'), 'PROD')
+  assert.equal(resolveEggyDocsStage('https://api-stg.eggy.sh'), 'STG')
+  assert.equal(resolveEggyDocsStage('release/v0.2.0'), 'STG')
+  assert.equal(resolveEggyDocsStage('hotfix/v0.1.2'), 'HOT')
+  assert.equal(resolveEggyDocsStage('https://docs-hot.eggy.sh/guides/gitflow'), 'HOT')
+  assert.equal(resolveEggyDocsStage('dev.eggy.sh'), 'DEV')
+  assert.equal(resolveEggyDocsStage('http://localhost:3000'), 'LOCAL')
+
+  assert.equal(EGGY_LOCAL_DOCS_ORIGIN, 'http://localhost:3002')
+  assert.equal(resolveEggyDocsOrigin('PROD'), 'https://docs.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('https://api-stg.eggy.sh'), 'https://docs-stg.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('hotfix/v0.1.2'), 'https://docs-hot.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('dev.eggy.sh'), 'https://docs-dev.eggy.sh')
+  assert.equal(resolveEggyDocsOrigin('localhost'), 'http://localhost:3002')
+  assert.equal(resolveEggyDocsOrigin('localhost', 'http://localhost:3001'), 'http://localhost:3001')
+
+  assert.equal(buildEggyDocsUrl('/', 'PROD'), 'https://docs.eggy.sh')
+  assert.equal(buildEggyDocsUrl('/cli/deps#promote', 'STG'), 'https://docs-stg.eggy.sh/cli/deps#promote')
+  assert.equal(buildEggyDocsUrl('guides/gitflow', 'DEV'), 'https://docs-dev.eggy.sh/guides/gitflow')
+
+  const designMd = buildDesignSystemMarkdown(createDefaultShadcnConfiguration())
+  assert.match(designMd, /3-Pane Documentation Surface Architecture/)
+  assert.match(designMd, /Left Nav \(Main Documentation Navigation\)/)
+  assert.match(designMd, /Right Nav \(Sub-Navigation & Smooth Scroll Up \/ Down\)/)
+})
+
 test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP push', async () => {
   const { privateKey } = generateKeyPairSync('ed25519')
   const pkcs8Pem = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
@@ -1875,16 +1916,21 @@ test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP pus
     2
   )
 })
-test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Default Release Freeze and Strict fix/*-only SOP', () => {
+
+test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Zero-Garbage-Branch & Worktree Hygiene', () => {
   const defaultStrict = BlueprintsModule.buildEggyGitflowStrictMarkdown({
     repoName: 'demo',
     mainBranch: 'main',
     devBranch: 'dev',
     hotfixBranch: 'hotfix',
   })
+  assert.match(defaultStrict, /Zero-Garbage-Branch & Worktree Hygiene/)
   assert.match(defaultStrict, /Default Release Freeze & Pre-Flight `main -> dev` Sync Gate/)
   assert.match(defaultStrict, /eggy release --resume/)
   assert.match(defaultStrict, /\[NOT RECOMMENDED\]/)
+  assert.match(defaultStrict, /only `main` and `dev`/)
+  assert.match(defaultStrict, /eggy sync --clean/)
+  assert.match(defaultStrict, /git worktree prune/)
 
   const noHotfixStrict = BlueprintsModule.buildEggyGitflowStrictMarkdown({
     repoName: 'demo',
@@ -1893,7 +1939,9 @@ test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Default Release Freez
     hotfixBranch: null,
     releaseBranch: 'chore/releases/v*',
   })
+  assert.match(noHotfixStrict, /Zero-Garbage-Branch & Worktree Hygiene/)
   assert.match(noHotfixStrict, /Default Release Freeze & Pre-Flight `main -> dev` Sync Gate/)
+  assert.match(noHotfixStrict, /`chore\/releases\/\*`, `chore\/dependabot`/)
   assert.doesNotMatch(noHotfixStrict, /hotfix\/v\*/)
   assert.doesNotMatch(noHotfixStrict, /release\/v\*/)
 
@@ -1903,9 +1951,11 @@ test('@eggysh/core GITFLOW_STRICT and AI_AUTOPILOT enforce Default Release Freez
     devBranch: 'dev',
     hotfixBranch: 'hotfix',
   } as Parameters<typeof BlueprintsModule.buildEggyAiAutopilotMarkdown>[0])
+  assert.match(autopilot, /Zero-Garbage-Branch & Worktree Hygiene/)
   assert.match(autopilot, /Strict Default Release Freeze/)
   assert.match(autopilot, /eggy release --resume/)
   assert.match(autopilot, /--cherry-pick <fix-sha>/)
+  assert.match(autopilot, /eggy sync --clean/)
   assert.match(autopilot, /fix\/\*`-ONLY/i)
   assert.match(autopilot, /eggy task <non-fix-type>/)
 })
