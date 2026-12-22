@@ -36,6 +36,7 @@ const PLATFORM_SHARED_FILES = [
   'backend-preset.ts',
   'cloud-gitops-types.ts',
   'cloud-providers.ts',
+  'cloud-tag-signer.ts',
   'desktop-protocol.ts',
   'eggy-blueprint.ts',
   'errors.ts',

@@ -393,14 +393,17 @@ jobs:
             if [ "$HAS_NPM_TOKEN" = "true" ]; then
               npm publish "$TARBALL_PATH" --tag "$DIST_TAG" --provenance --access ${accessFlag}
             else
-              node -e 'const [maj,min,pat]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&(min>5||(min===5&&pat>=1)))?0:1)' "\$(npm --version)" || npm install -g npm@latest
+              node -e 'const [maj,min]=process.argv[1].split(".").map(Number); process.exit(maj>11||(maj===11&&min>=15)?0:1)' "\$(npm --version)" || npm install -g npm@latest
               set +e
               NPM_PUB_OUT="\$(npm publish "$TARBALL_PATH" --tag "$DIST_TAG" --provenance --access ${accessFlag} 2>&1)"
               NPM_PUB_STATUS=$?
               set -e
               printf '%s\\n' "$NPM_PUB_OUT"
               if [ "$NPM_PUB_STATUS" -ne 0 ]; then
-                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq '^npm (ERR!|error).*(ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|404 Not Found - PUT https://registry\\.npmjs\\.org/)'; then
+                if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
+                  echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging @\${DIST_TAG} via 'npm stage publish'. Approve with 'npm stage approve' or enable 'Allow npm publish' (Direct publishing) in npmjs.com Package Settings."
+                  npm stage publish "$TARBALL_PATH" --tag "$DIST_TAG" --access ${accessFlag}
+                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq '^npm (ERR!|error).*(ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|404 Not Found - PUT https://registry\\.npmjs\\.org/)'; then
                   echo "::notice::Connect NPM_TOKEN in Eggy Integrations (or link OIDC Trusted Publishing on npmjs.com) to publish @\${DIST_TAG} pre-releases to npmjs.com."
                 else
                   exit "$NPM_PUB_STATUS"

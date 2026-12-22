@@ -2233,12 +2233,14 @@ jobs:
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
               if (existingRef.ok) {
                 let resolvedCommitSha = existingRef.json?.object?.sha || "";
-                if (existingRef.json?.object?.type === "tag" && resolvedCommitSha) {
+                let resolvedType = existingRef.json?.object?.type || "";
+                while (resolvedType === "tag" && resolvedCommitSha) {
                   const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedCommitSha));
                   if (!tagObj.ok) {
                     throw new Error("Failed to resolve annotated tag " + tagName + " (HTTP " + tagObj.status + ")");
                   }
                   resolvedCommitSha = tagObj.json?.object?.sha || "";
+                  resolvedType = tagObj.json?.object?.type || "";
                 }
                 if (!resolvedCommitSha || resolvedCommitSha !== commitSha) {
                   throw new Error("Immutable release tag " + tagName + " already points to " + (resolvedCommitSha || "unknown") + " instead of " + commitSha);
