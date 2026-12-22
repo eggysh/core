@@ -2058,3 +2058,111 @@ test('Strict Eggy SOP: release/* and hotfix/v* accept ONLY non-breaking fix/* PR
   assert.match(preMerge, /main/)
   assert.match(preMerge, /release/)
 })
+
+test('Tier-3 Zero-Sync-Commit primitives: bot sync PR validation, body sanitization, meta codec, and Web UI canonical header picker', async () => {
+  const {
+    validatePullRequest,
+    sanitizeReplayedCommitBody,
+    encodeTier3SyncMetaComment,
+    parseTier3SyncMetaComment,
+    selectCanonicalWebUiResolvedCommitMessage,
+  } = await import('../src/gitops.ts')
+
+  // 1. Eggy stage bots and github-actions[bot] may open same-repo chore/sync-main-* PRs with 1:1 matching Issue
+  for (const botLogin of ['eggysh[bot]', 'eggysh-stg[bot]', 'github-actions[bot]']) {
+    const res = validatePullRequest({
+      prTitle: 'chore: sync main v0.2.0',
+      prBody: 'issues:\n- chore: sync main v0.2.0 (#88)',
+      baseRef: 'dev',
+      headRef: 'chore/sync-main-v0-2-0',
+      isSameRepo: true,
+      authorLogin: botLogin,
+      authorType: 'Bot',
+      linkedIssues: [{ number: 88, title: 'chore: sync main v0.2.0', state: 'open', isPullRequest: false }],
+    })
+    assert.equal(res.ok, true, `${botLogin} should pass on chore/sync-main-v0-2-0: ${res.errors.join('; ')}`)
+  }
+
+  // Untrusted bot or fork PR or mismatched Issue title must still be rejected fail-closed
+  const untrustedBot = validatePullRequest({
+    prTitle: 'chore: sync main v0.2.0',
+    prBody: 'issues:\n- chore: sync main v0.2.0 (#88)',
+    baseRef: 'dev',
+    headRef: 'chore/sync-main-v0-2-0',
+    isSameRepo: true,
+    authorLogin: 'evil-bot[bot]',
+    authorType: 'Bot',
+    linkedIssues: [{ number: 88, title: 'chore: sync main v0.2.0', state: 'open', isPullRequest: false }],
+  })
+  assert.equal(untrustedBot.ok, false)
+
+  const forkBot = validatePullRequest({
+    prTitle: 'chore: sync main v0.2.0',
+    prBody: 'issues:\n- chore: sync main v0.2.0 (#88)',
+    baseRef: 'dev',
+    headRef: 'chore/sync-main-v0-2-0',
+    isSameRepo: false,
+    authorLogin: 'eggysh[bot]',
+    authorType: 'Bot',
+    linkedIssues: [{ number: 88, title: 'chore: sync main v0.2.0', state: 'open', isPullRequest: false }],
+  })
+  assert.equal(forkBot.ok, false)
+
+  // 2. sanitizeReplayedCommitBody strips stale Closes # / issues: blocks while keeping subject, prose, BREAKING CHANGE, Co-authored-by
+  const rawCommit = [
+    'feat: docs ui (#95)',
+    '',
+    'issues:',
+    '- feat: docs ui (#90)',
+    '',
+    'Closes #90',
+    'Fixes #91',
+    '',
+    'Three-pane Next.js 16 documentation UI.',
+    '',
+    'BREAKING CHANGE: requires Node 24',
+    '',
+    'Co-authored-by: Rendra <rendra@eggy.sh>',
+  ].join('\n')
+  const sanitized = sanitizeReplayedCommitBody(rawCommit)
+  assert.ok(sanitized.startsWith('feat: docs ui (#95)'))
+  assert.doesNotMatch(sanitized, /Closes #90|Fixes #91|issues:/i)
+  assert.match(sanitized, /Three-pane Next\.js 16 documentation UI\./)
+  assert.match(sanitized, /BREAKING CHANGE: requires Node 24/)
+  assert.match(sanitized, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
+
+  // 3. Meta comment codec round-trip & malformed rejection
+  const shaA = 'a'.repeat(40)
+  const shaB = 'b'.repeat(40)
+  const shaC = 'c'.repeat(40)
+  const encoded = encodeTier3SyncMetaComment({
+    mainSha: shaA,
+    prefixTipSha: shaA,
+    baseDevSha: shaB,
+    conflictCommitSha: shaC,
+    tag: 'v0.2.0',
+    remainingCommits: [shaC],
+  })
+  const parsed = parseTier3SyncMetaComment(`Some body\n\n${encoded}\n`)
+  assert.deepEqual(parsed, {
+    mainSha: shaA,
+    prefixTipSha: shaA,
+    baseDevSha: shaB,
+    conflictCommitSha: shaC,
+    tag: 'v0.2.0',
+    remainingCommits: [shaC],
+  })
+  assert.equal(parseTier3SyncMetaComment('<!-- eggy-sync-meta: {"mainSha":"not-a-sha"} -->'), null)
+
+  // 4. Web UI 2-parent merge canonical header picker preserves highest SemVer precedence without chore: sync
+  const picked = selectCanonicalWebUiResolvedCommitMessage([
+    { sha: shaB, message: 'chore: package metadata (#98)', author: { name: 'Dev', email: 'dev@eggy.sh' } },
+    { sha: shaC, message: 'feat: docs ui (#95)\n\nCloses #90', author: { name: 'Rendra', email: 'rendra@eggy.sh' } },
+    { sha: shaA, message: 'docs: unify metadata (#100)' },
+  ])
+  assert.ok(picked.message.startsWith('feat: docs ui (#95)'))
+  assert.match(picked.message, /chore: package metadata \(#98\)/)
+  assert.match(picked.message, /docs: unify metadata \(#100\)/)
+  assert.doesNotMatch(picked.message, /Closes #90/)
+  assert.match(picked.message, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
+})
