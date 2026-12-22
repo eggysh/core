@@ -201,8 +201,8 @@ export function buildProductionReadinessMarkdown(options: {
    - Execute external subprocesses exclusively via \`execFileSync\` / \`execFile\` with fixed argument arrays (\`shell: false\`) and enforce strict Git remote transport and input validation.
 2. **Hardened Outbound HTTP & Bounded Streams:**
    - Enforce HTTPS on outbound API endpoints (loopback HTTP allowed only in local tests), set \`redirect: "error"\`, apply explicit \`AbortSignal.timeout(...)\` on every \`fetch\`, and bound response body reads before JSON parsing.
-3. **Deterministic Builds & Provenance Publishing:**
-   - Keep builds reproducible under \`pnpm\`, forbid \`package-lock.json\` / \`yarn.lock\`, validate package contents via \`pnpm pack --dry-run\`, and publish only through governed SemVer release workflows with Sigstore build provenance attestation.`
+3. **Deterministic Builds, Cloud-Signed Tags, & Tokenless OIDC Provenance Publishing:**
+   - Keep builds reproducible under \`pnpm\`, forbid \`package-lock.json\` / \`yarn.lock\`, validate package contents via \`pnpm pack --dry-run\`, rely on Eggy's cloud SSH-signed annotated SemVer & floating tags (\`api.eggy.sh\`, zero local user GPG), and publish exclusively through governed SemVer release workflows using 1-time \`eggy npm trust\` tokenless OIDC Trusted Publishing with Sigstore build provenance attestation (zero manual \`npmjs.com/.../access\` setup or static \`NPM_TOKEN\` on public repos).`
     : isGitHubAction
       ? `## 2. Production GitHub Action Security & Reliability Invariants
 
@@ -210,8 +210,8 @@ export function buildProductionReadinessMarkdown(options: {
    - Treat all Pull Request titles, bodies, branch names, and issue comments as untrusted input; never execute untrusted PR code inside privileged workflows or interpolate event payloads directly into shell scripts.
 2. **Least-Privilege OIDC Token Lifecycle & Secret Scrubbing:**
    - Mint short-lived, single-repository GitHub App tokens via OIDC (\`https://api.eggy.sh\`) or minimal \`GITHUB_TOKEN\` scopes, mask tokens in logs, and revoke installation tokens in \`runs.post\`.
-3. **Hardened Outbound HTTP & Fail-Closed GitOps Gates:**
-   - Enforce HTTPS with \`redirect: "error"\` and \`AbortSignal.timeout(...)\` on every GitHub/OIDC API request, bound response bodies, and fail closed on malformed \`.github/eggy.json\` or policy mismatches.`
+3. **Hardened Outbound HTTP, Marketplace Hygiene, & Cloud-Signed Tags:**
+   - Enforce HTTPS with \`redirect: "error"\` and \`AbortSignal.timeout(...)\` on every GitHub/OIDC API request, keep \`action.yml\` Marketplace-clean (no \`&\` or forbidden punctuation), ship cloud SSH-signed annotated SemVer & floating tags (\`vX.Y.Z\`, \`vX.Y\`, \`vX\`, zero local user GPG), and fail closed on malformed \`.github/eggy.json\` or policy mismatches.`
       : `## 2. Production Security, Reliability, & Observability Invariants
 
 1. **Zero Secret Leakage, Fail-Closed CSRF, & OAuth Account-Linking Safety:**

@@ -77,6 +77,10 @@
       "types": "./dist/oidc-client.d.ts",
       "default": "./dist/oidc-client.js"
     },
+    "./cloud-tag-signer": {
+      "types": "./dist/cloud-tag-signer.d.ts",
+      "default": "./dist/cloud-tag-signer.js"
+    },
     "./github-client": {
       "types": "./dist/github-client.d.ts",
       "default": "./dist/github-client.js"
