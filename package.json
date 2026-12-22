@@ -1,7 +1,7 @@
 {
   "name": "@eggysh/core",
   "version": "0.0.0-development",
-  "description": "Core library powering project setup, workflow rules, and automation across Eggy.",
+  "description": "Eggy core library powering project setup, workflow rules, code security, and automation.",
   "type": "module",
   "license": "MIT",
   "author": {
