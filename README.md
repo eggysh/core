@@ -1,16 +1,64 @@
 # Eggy Core (`@eggysh/core`)
 
-Zero-runtime-dependency **Node 24** TypeScript ESM Single Source of Truth powering [`@eggysh/cli`](https://github.com/eggysh/cli), [`@eggysh/gitops`](https://github.com/eggysh/gitops), and [`@eggysh/platform`](https://eggy.sh).
+Zero-runtime-dependency **Node 24** TypeScript ESM Single Source of Truth library powering [`@eggysh/cli`](https://github.com/eggysh/cli), [`@eggysh/gitops`](https://github.com/eggysh/gitops), [`@eggysh/platform`](https://eggy.sh), and [`@eggysh/docs`](https://docs.eggy.sh).
 
-## Highlights
+## Architecture & Highlights
 
-- **Zero Runtime Dependencies**: Pure Node 24 built-ins & isomorphic TypeScript (`0` third-party runtime packages).
-- **3-Tier Zero-Sync-Commit GitFlow & 5-Environment App Governance**: Strict `<type>: <summary>` & `release: v<version>` validators, `KNOWN_EGGY_GITHUB_APPS` (`eggysh`, `eggysh-hot`, `eggysh-stg`, `eggysh-dev`, `eggysh-local`), multi-app `bypass_actors` Ruleset builders (including `Eggy dependabot Pool Protection` for `chore/dependabot`), and Conventional Commits Markdown changelog generation.
-- **9-Character Eggy & `shadcn/ui` Preset Codecs**: Compact v5 `eggy-preset-token` (`e09m`...) and `ui.shadcn.com/create` (`b44FiwNyC`...) codecs with shell-injection sanitization and OKLCH design token builders.
-- **4-Stage Multi-Target Distribution & Hardened Workflows**: 40-char SHA-pinned GitHub Actions generators for Vercel, Self-Host Coolify + Tailscale Zero-Trust, Multi-Arch OCI Docker + Cosign, Dual-Registry NPM OIDC Provenance, Mobile (Expo EAS / Play Store / TestFlight), Desktop (Tauri v2 Ed25519 Signed Auto-Updater), and GitHub Marketplace Actions/Apps.
+- **Zero Runtime Dependencies**: Pure Node 24 built-ins and isomorphic TypeScript (`0` third-party npm runtime dependencies).
+- **3-Tier Zero-Sync-Commit GitFlow & 6 Signed GitHub Rulesets**:
+  - Strict Conventional Commits (`12` canonical types, optional scope, breaking `!`, and `release: v<version>`) and SemVer 2.0 monotonic calculators (`gitops.ts`).
+  - `KNOWN_EGGY_GITHUB_APPS` (`eggysh`, `eggysh-hot`, `eggysh-stg`, `eggysh-dev`, `eggysh-local`), multi-app `bypass_actors` Ruleset builders (including the 6th Ruleset `Eggy dependabot Pool Protection` for `chore/dependabot`), and repository hardening builders (`governance.ts`).
+- **100% Cloud-Signed Annotated Tags (`@eggyshbot` Ed25519 `SSHSIG`) & Tokenless NPM OIDC**:
+  - Pure Node 24 Ed25519 OpenSSH `SSHSIG` annotated tag signing and Git Smart-HTTP `git-receive-pack` push engine (`cloud-tag-signer.ts`), enabling green `Verified` badges on both `/releases` and `/tags` with zero local user GPG keys.
+  - Tokenless `npmjs.com` OIDC Trusted Publishing workflows with Sigstore Build Provenance (`actions/attest`) and automatic `npm stage publish` fallback when `Allowed actions` restricts direct publishing.
+- **9-Character Eggy & `shadcn/ui` Preset Codecs**:
+  - Compact v5 `eggy-preset-token` (`e09m...`) and official `shadcn/ui` (`b44FiwNyC` default: `base-maia`, `@base-ui/react`, `neutral` + `pink`, `Outfit`, `lucide-react`, `pointer: true`, `rtl: false`) codecs with shell-injection sanitization and OKLCH design token builders (`shadcn-preset.ts`, `presets/`).
+- **Integrations, Identity, MFA, & Cloud Catalogs**:
+  - **73-provider Integrations Hub Catalog** across 12 categories (`integrations-catalog.ts`).
+  - **14-provider Social OAuth/OIDC** metadata & hardened runtime blueprints with zero-rotation Apple `ES256` JWT synthesis and `nOAuth` email-verification guards (`oauth-providers.ts`).
+  - **Zero-Touch 2FA & Passkeys**: RFC 6238 TOTP + `AES-256-GCM` envelope rotation + 10 keyed HMAC-SHA256 recovery codes + WebAuthn/FIDO2 Passkeys (`mfa-webauthn.ts`, `qr-svg.ts`).
+  - **Multi-Cloud & Desktop Protocols**: Vercel (`$0` Hobby) and Coolify v4 6-cloud self-hosting matrix (`cloud-providers.ts`), Tauri v2 Desktop IPC contracts (`desktop-protocol.ts`), and stage-aware `docs.eggy.sh` URL resolvers (`EGGY_DOCS_DOMAINS`).
+- **4-Stage Multi-Target Distribution Generators**:
+  - 40-char SHA-pinned GitHub Actions workflow generators (`distribution/`) for Vercel, Self-Host Coolify + Tailscale Zero-Trust, Multi-Arch OCI Docker + Cosign, Dual-Registry NPM OIDC Provenance, Mobile (Expo EAS / Google Play / TestFlight), Desktop (Tauri v2 Ed25519 Signed Auto-Updater), and GitHub Marketplace Actions/Apps.
+- **Centralized `eggy/` Blueprints (`eggy-blueprint.ts`, `blueprints/`)**:
+  - Generates `eggy/GITFLOW_STRICT.md` (including `1 Prompt Completed = 1 Local Commit` & Zero-Garbage-Branch/Worktree Hygiene), `eggy/AI_AUTOPILOT.md`, `eggy/DESIGN_SYSTEM.md`, `eggy/NEXTJS_BEST_PRACTICES.md`, `eggy/BACKEND_ARCHITECTURE.md`, `eggy/PRODUCTION_READINESS.md`, `eggy/THIRD_PARTY_STACK.md`, and zero-dependency provisioner scripts.
+
+## Package Subpath Exports
+
+| Subpath | Module | Purpose |
+| :--- | :--- | :--- |
+| `@eggysh/core` | `dist/index.js` | Full barrel export across all core modules |
+| `@eggysh/core/gitops` | `dist/gitops.js` | SemVer 2.0, Conventional Commits, PR/Issue validators, Dependabot pool & changelog |
+| `@eggysh/core/policy` | `dist/policy.js` | OIDC token policy schema & branch/actor verification |
+| `@eggysh/core/governance` | `dist/governance.js` | 6 GitHub Rulesets, 5-stage App registry, & repository hardening |
+| `@eggysh/core/scaffolding` | `dist/scaffolding.js` | Complete repository scaffolding, workflows, & `.githooks/*` generators |
+| `@eggysh/core/oidc-client` | `dist/oidc-client.js` | Hardened OIDC broker URL validation (SSRF/rebinding guards) |
+| `@eggysh/core/github-client` | `dist/github-client.js` | Hardened REST/GraphQL GitHub client + Smart-HTTP cloud tag signing |
+| `@eggysh/core/errors` | `dist/errors.js` | Typed deterministic Eggy error hierarchy |
+
+## Single Source of Truth Consumer Sync
+
+`@eggysh/core` synchronizes shared source files byte-for-byte (verified via SHA-256) into `@eggysh/platform` (`packages/core/src/*`) and `@eggysh/cli` (`src/{enums,blueprints}/*`, `src/eggy-blueprint.ts`, `src/presets/public-suffix-list.ts`):
+
+```sh
+# Synchronize @eggysh/core -> @eggysh/platform & @eggysh/cli
+node scripts/sync-consumers.mjs
+
+# Verify 100% SHA-256 consumer parity without writing
+node scripts/sync-consumers.mjs --check
+```
+
+## Documentation & Ecosystem
+
+- **Documentation (5 Stages)**: [`docs.eggy.sh`](https://docs.eggy.sh) (PROD) · [`docs-stg.eggy.sh`](https://docs-stg.eggy.sh) (STG) · [`docs-hot.eggy.sh`](https://docs-hot.eggy.sh) (HOT) · [`docs-dev.eggy.sh`](https://docs-dev.eggy.sh) (DEV) · `http://localhost:3002` (LOCAL)
+- **Eggy Studio**: [`eggy.sh`](https://eggy.sh) · **API & OIDC Broker**: [`api.eggy.sh`](https://api.eggy.sh)
 
 ## Verification
 
 ```sh
 pnpm verify
 ```
+
+## License
+
+[MIT](./LICENSE)
