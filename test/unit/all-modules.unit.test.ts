@@ -210,23 +210,26 @@ test('Unit Tests: blueprints, generated-header, provision scripts, distribution 
   assert.ok(eggyBlueprint.buildVerifySecurityScriptMjs === autopilotAndTests.buildVerifySecurityScriptMjs)
 
   const defaultCfg = rootIndex.createDefaultUserConfiguration('fullstack')
-  assert.match(
-    fullstackUiBlocks.buildFullstackUiBlocksTsx({
-      repoName: 'demo',
-      owner: 'acme',
-      mainBranch: 'main',
-      devBranch: 'dev',
-      projectType: 'fullstack',
-      hasShadcn: true,
-      hasNextJs: true,
-      hasBackend: true,
-      auth: defaultCfg.auth!,
-      email: defaultCfg.email!,
-      monitoring: defaultCfg.monitoring!,
-      stack: defaultCfg.stack!,
-    }),
-    /SiteLegalFooter/
-  )
+  const fullstackBlocksTsx = fullstackUiBlocks.buildFullstackUiBlocksTsx({
+    repoName: 'demo',
+    owner: 'acme',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    projectType: 'fullstack',
+    hasShadcn: true,
+    hasNextJs: true,
+    hasBackend: true,
+    auth: defaultCfg.auth!,
+    email: defaultCfg.email!,
+    monitoring: defaultCfg.monitoring!,
+    stack: defaultCfg.stack!,
+  })
+  assert.match(fullstackBlocksTsx, /SiteLegalFooter/)
+  assert.match(fullstackBlocksTsx, /CookiePreferencesActionLink/)
+  assert.match(fullstackBlocksTsx, /aria-label="Cookie preferences"/)
+  assert.match(fullstackBlocksTsx, />\s*Cookie\s*<\/a>/)
+  assert.match(fullstackBlocksTsx, /<CookieConsentDialog fallbackOnly \/>/)
+  assert.equal(fullstackBlocksTsx.includes('>Cookie Preferences<'), false)
   assert.match(integrationsRuntime.buildIntegrationsBlueprintTs(), /verifyTurnstileChallenge/)
   assert.match(provisionScripts.buildProvisionOAuthScriptMjs('demo'), /OAUTH|GOOGLE/i)
   assert.ok(backofficeScaffold.BACKOFFICE_DEFAULT_LOGIN_METHODS.length === 3)

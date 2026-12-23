@@ -2482,6 +2482,11 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   assert.match(secTsx, /hasSavedRecoveryCodes/)
   assert.match(secTsx, /disabled=\{!hasSavedRecoveryCodes\}/)
   assert.match(secTsx, /I&apos;ve Saved My Backup Codes/)
+  assert.match(secTsx, /variant=\{item\.done \? 'secondary' : 'default'\}/)
+  assert.match(secTsx, /variant=\{active \? 'outline' : 'default'\}/)
+  assert.match(secTsx, /\/ 4 Complete/)
+  assert.match(secTsx, /Active \(10\/10 codes\)/)
+  assert.match(secTsx, /Registered/)
   assert.equal(secTsx.includes('ch.toUpperCase()'), false)
   assert.equal(bootstrapScript.includes('text-transform:uppercase'), false)
 
@@ -2499,6 +2504,23 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
 
   const layoutTsx = byPath.get('apps/backoffice/app/layout.tsx')!
   assert.equal((layoutTsx.match(/has-data-\[variant=inset\]:bg-sidebar/g) ?? []).length, 2)
+
+  const consoleTsx = byPath.get('apps/backoffice/components/backoffice-console-shell.tsx')!
+  assert.equal(
+    consoleTsx.includes("{ id: 'security', label: 'Account Security'"),
+    false,
+    'Scaffolded Backoffice left sidebar NAV_ITEMS must not duplicate Account Security'
+  )
+  assert.match(consoleTsx, /activeTab === 'security'\s*\?\s*'Account Security'/)
+  assert.match(consoleTsx, /resolvedAvatarUrl/)
+  assert.match(consoleTsx, /<SidebarFooter[\s\S]*Account Security/)
+  assert.match(consoleTsx, /<SidebarFooter[\s\S]*<img[\s\S]*src=\{resolvedAvatarUrl\}/)
+  assert.ok(byPath.has('apps/backoffice/components/views/staff-tab.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/views/emails-tab.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/views/alerts-tab.tsx'))
+  assert.match(consoleTsx, /id: 'staff', label: 'Staff & Access'/)
+  assert.match(consoleTsx, /id: 'emails', label: 'Emails & Resend'/)
+  assert.match(consoleTsx, /id: 'alerts', label: '3rd-Party Alerts'/)
 
   for (const [rel, content] of files) {
     if (rel.endsWith('.tsx')) {
