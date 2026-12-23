@@ -87,6 +87,13 @@ export function getCompatibleBackendDatabaseOptions(
         orms: ['prisma', 'typeorm'],
         defaultOrm: 'prisma',
       }
+    case 'redis':
+      return {
+        providers: ['upstash-redis', 'redis-cloud', 'railway', 'self-hosted'],
+        defaultProvider: 'upstash-redis',
+        orms: ['ioredis', 'upstash-sdk', 'node-redis'],
+        defaultOrm: 'ioredis',
+      }
     case 'none':
     default:
       return {
@@ -105,14 +112,6 @@ export function getCompatibleBackendDatabaseOptions(
 export function getCompatibleCreateDatabaseOptions(
   engine: EggyCreateDatabaseEngine
 ): CompatibleCreateDatabaseOptions {
-  if (engine === 'redis') {
-    return {
-      providers: ['upstash-redis', 'redis-cloud', 'railway', 'self-hosted'],
-      defaultProvider: 'upstash-redis',
-      orms: ['ioredis', 'upstash-sdk', 'node-redis'],
-      defaultOrm: 'ioredis',
-    }
-  }
   return getCompatibleBackendDatabaseOptions(engine)
 }
 

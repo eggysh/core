@@ -2201,6 +2201,10 @@ test('security hardening: IPv6/NAT64/localhost SSRF, redis backend preset, PSL W
   )
 
   // 2. Redis backend configuration parity with @eggysh/cli
+  const redisCompat = PresetsModule.getCompatibleBackendDatabaseOptions('redis')
+  assert.equal(redisCompat.defaultProvider, 'upstash-redis')
+  assert.ok(redisCompat.providers.includes('redis-cloud'))
+  assert.ok(redisCompat.orms.includes('upstash-sdk'))
   const redisCfg = validateBackendConfiguration({
     database: 'redis',
     orm: 'upstash-sdk',
