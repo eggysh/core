@@ -860,6 +860,9 @@ Every scaffolded application (Landing Page, Auth Pages, Dashboard Shell, Profile
      - **Left Nav (Main Documentation Navigation):** Official \`shadcn\` \`<Sidebar variant="inset" collapsible="icon">\` with grouped navigation sections, \`⌘K\` Search trigger, portrait/mobile auto-close, and clean footer (\`v<version>\` left + lowercase stage right, hidden on \`prod\`).
      - **Center Pane (\`<SidebarInset className="@container/main ...">\`):** Sticky header with \`<SidebarTrigger />\`, \`<Breadcrumb />\`, Search \`<Dialog />\`, and far-right Dark/Light Theme Toggle (never an environment/stage badge or switcher), plus semantic prose/tables/code cards and \`<SiteLegalFooter />\`.
      - **Right Nav (Sub-Navigation & Smooth Scroll Up / Down):** Sticky \`On this page\` rail (\`<ScrollArea />\`) with reading scroll \`<Progress />\`, live scroll-spy active heading highlight via \`React.useSyncExternalStore\` (never synchronous \`setState\` in \`useEffect\`), URL \`#hash\` synchronization, and dedicated Previous/Next Section + Scroll-to-Top / Scroll-to-Bottom controls.
+11. **Backoffice Default Login Hierarchy (Passkey Primary, Google & Email+Password Non-Primary):**
+   - Every Backoffice (\`apps/backoffice\`) **MUST ALWAYS** provide **Passkey**, **Google**, and **Email + Password** as its 3 default login methods.
+   - **Passkey** MUST be the **#1 top default CTA** styled with **primary button color (\`variant="default"\`)**, while **Google (\`variant="outline"\`)** and the **submit button below Password (\`variant="secondary"\`)** MUST **NEVER** use primary color (\`variant="default"\`).
 `
 }
 
@@ -882,7 +885,11 @@ export function buildVerifyDesignSystemScript(rawCfg: ShadcnUiConfiguration): st
   ]
 
   const componentsPaths = cfg.monorepo
-    ? ['packages/ui/components.json', 'apps/web/components.json']
+    ? [
+        'packages/ui/components.json',
+        'apps/web/components.json',
+        'apps/backoffice/components.json',
+      ]
     : ['components.json']
 
   return `import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -998,7 +1005,12 @@ for (const cssRel of cssCandidates) {
   }
 }
 
-const pkgCandidates = ["package.json", "apps/web/package.json", "packages/ui/package.json"];
+const pkgCandidates = [
+  "package.json",
+  "apps/web/package.json",
+  "apps/backoffice/package.json",
+  "packages/ui/package.json",
+];
 for (const pkgRel of pkgCandidates) {
   const pkgFull = join(ROOT_DIR, pkgRel);
   if (!existsSync(pkgFull)) continue;
@@ -1012,7 +1024,7 @@ for (const pkgRel of pkgCandidates) {
 }
 
 const appDirs = LOCKED_PRESET.monorepo
-  ? ["apps/web/app", "apps/web/components"]
+  ? ["apps/web/app", "apps/web/components", "apps/backoffice/app", "apps/backoffice/components"]
   : ["src/app", "src/components", "app", "components"];
 const rawControlRe = /<(button|input|select|textarea|label|table)(?=[\\s/>])/g;
 const hardcodedPaletteRe =
@@ -1021,14 +1033,16 @@ const rtlBloatRe =
   /\\b(?:rtl:|ltr:|DirectionProvider|useDirection)|(?:^|[\\s"':])(?:-?(?:ps|pe|ms|me)-\\d|text-(?:start|end)|slide-(?:in-from|out-to)-(?:start|end)-)/m;
 const physicalLtrRe = /\\b(?:pl|pr|ml|mr)-\\d|\\btext-(?:left|right)\\b/g;
 
-let usesInsetSidebar = false;
+const insetSidebarAppRoots = new Set();
 for (const dirRel of appDirs) {
   for (const fullPath of collectFiles(join(ROOT_DIR, dirRel), ".tsx")) {
     const relPath = relative(ROOT_DIR, fullPath);
     if (relPath.includes("components/ui/")) continue;
     const content = readFileSync(fullPath, "utf8");
     if (content.includes('variant="inset"')) {
-      usesInsetSidebar = true;
+      if (relPath.startsWith("apps/backoffice/")) insetSidebarAppRoots.add("apps/backoffice");
+      else if (relPath.startsWith("apps/web/")) insetSidebarAppRoots.add("apps/web");
+      else insetSidebarAppRoots.add(".");
     }
     const insetTagMatch = content.match(/<SidebarInset\\b[^>]*>/);
     if (insetTagMatch && /\\b(?:min-h-svh|min-h-screen|rounded-none|m-0)\\b/.test(insetTagMatch[0])) {
@@ -1087,8 +1101,12 @@ for (const dirRel of appDirs) {
   }
 }
 
-if (usesInsetSidebar) {
-  for (const layoutRel of ["apps/web/app/layout.tsx", "src/app/layout.tsx", "app/layout.tsx"]) {
+for (const appRoot of insetSidebarAppRoots) {
+  const layoutCandidates =
+    appRoot === "."
+      ? ["src/app/layout.tsx", "app/layout.tsx"]
+      : [\`\${appRoot}/app/layout.tsx\`];
+  for (const layoutRel of layoutCandidates) {
     const layoutFull = join(ROOT_DIR, layoutRel);
     if (!existsSync(layoutFull)) continue;
     const layoutSrc = readFileSync(layoutFull, "utf8");
@@ -1191,12 +1209,23 @@ This document defines the **immutable Next.js App Router architecture, React 19 
 export function buildVerifyNextJsBestPracticesScript(rawCfg: ShadcnUiConfiguration): string {
   const cfg = validateShadcnConfiguration(rawCfg)
   const webRoot = cfg.monorepo ? 'apps/web' : '.'
-  const appDirCandidates = cfg.monorepo ? ['apps/web/app'] : ['src/app', 'app']
+  const appDirCandidates = cfg.monorepo ? ['apps/web/app', 'apps/backoffice/app'] : ['src/app', 'app']
   const nextConfigCandidates = cfg.monorepo
-    ? ['apps/web/next.config.ts', 'apps/web/next.config.mjs']
+    ? [
+        'apps/web/next.config.ts',
+        'apps/web/next.config.mjs',
+        'apps/backoffice/next.config.ts',
+        'apps/backoffice/next.config.mjs',
+      ]
     : ['next.config.ts', 'next.config.mjs']
   const legacyPagesDirs = cfg.monorepo
-    ? ['apps/web/pages', 'apps/web/src/pages', 'pages']
+    ? [
+        'apps/web/pages',
+        'apps/web/src/pages',
+        'apps/backoffice/pages',
+        'apps/backoffice/src/pages',
+        'pages',
+      ]
     : ['src/pages', 'pages']
 
   return `import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -1306,8 +1335,8 @@ for (const cfgRel of NEXT_CONFIG_CANDIDATES) {
   }
 }
 
-const activeAppDirRel = APP_DIR_CANDIDATES.find((rel) => existsSync(join(ROOT_DIR, rel)));
-if (activeAppDirRel) {
+const existingAppDirs = APP_DIR_CANDIDATES.filter((rel) => existsSync(join(ROOT_DIR, rel)));
+for (const activeAppDirRel of existingAppDirs) {
   const activeAppDirFull = join(ROOT_DIR, activeAppDirRel);
   const rootLayoutFull = join(activeAppDirFull, "layout.tsx");
 
@@ -1338,13 +1367,17 @@ if (activeAppDirRel) {
       }
     }
   }
+}
 
+if (existingAppDirs.length > 0) {
   const webScanRoots =
     WEB_ROOT === "."
       ? ["src", "app", "components", "hooks", "lib"]
           .map((rel) => join(ROOT_DIR, rel))
           .filter((dir) => existsSync(dir))
-      : [join(ROOT_DIR, WEB_ROOT)];
+      : ["apps/web", "apps/backoffice"]
+          .map((rel) => join(ROOT_DIR, rel))
+          .filter((dir) => existsSync(dir));
   const scannedFiles = Array.from(
     new Set(webScanRoots.flatMap((root) => collectSourceFiles(root)))
   );

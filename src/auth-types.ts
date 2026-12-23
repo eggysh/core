@@ -23,6 +23,7 @@ export interface PublicUserProfile {
   googleEmail: string | null
   linkedProviders?: Partial<Record<SocialIdentityProviderId, LinkedSocialProviderSummary>>
   hasPassword: boolean
+  mustChangePassword?: boolean
   totpEnabled?: boolean
   phoneVerified?: boolean
   phoneMasked?: string | null

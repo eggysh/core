@@ -23,7 +23,11 @@ import * as EnumsModule from '../src/enums/index.ts'
 import {
   buildDependabotRollingPrBody,
   buildDesignSystemMarkdown,
+  buildEggyAiAutopilotMarkdown,
+  buildEggyDirectoryReadme,
   buildEggyDocsUrl,
+  buildEggyGitflowStrictMarkdown,
+  buildEggyTaskMandatoryChecklistMarkdown,
   buildPreCommitHookContent,
   buildDependabotPoolIssueBody,
   buildStandardVercelGitDeploymentEnabled,
@@ -36,6 +40,9 @@ import {
   DEPENDABOT_ROLLING_PR_MARKER,
   EGGY_DOCS_DOMAINS,
   EGGY_LOCAL_DOCS_ORIGIN,
+  EGGY_MANDATORY_TASK_RULES,
+  EGGY_TASK_DOD_MARKER,
+  ensureEggyTaskIssueBodyWithMandatoryChecklist,
   evaluateDependabotPromoteSafetyGuard,
   isDependabotPrSafeMinorOrPatch,
   isDependabotPromoteScheduleDue,
@@ -1673,7 +1680,7 @@ test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app
     })
     const releaseYml =
       disabledPkgArtifacts.find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
-    assert.equal(/\n  package:\n/.test(releaseYml), false, `${wfMode} must omit package job when publishPackage is false`)
+    assert.equal(/\n {2}package:\n/.test(releaseYml), false, `${wfMode} must omit package job when publishPackage is false`)
   }
 })
 
@@ -2357,4 +2364,253 @@ test('generateAllConfigurationArtifacts stamps Eggy copyright (https://eggy.sh) 
   const eggyJson = artifacts.find((f) => f.path === '.github/eggy.json')
   assert.ok(eggyJson)
   assert.doesNotThrow(() => JSON.parse(eggyJson.content))
+})
+
+test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-primary, Google outline, & Email+Password secondary default login', async () => {
+  const {
+    BACKOFFICE_DEFAULT_LOGIN_METHODS,
+    buildBackofficeBlueprintMarkdown,
+    buildBackofficeOwnerBootstrapScriptMjs,
+    buildBackofficeScaffoldingBlocksTsx,
+    buildRunnableBackofficeAppFiles,
+  } = await import('../src/blueprints/backoffice-scaffold.ts')
+
+  assert.deepEqual(BACKOFFICE_DEFAULT_LOGIN_METHODS, ['passkey', 'google', 'email-password'])
+
+  const bootstrapScript = buildBackofficeOwnerBootstrapScriptMjs({
+    brandName: 'Acme Cloud',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(bootstrapScript, /Acme Cloud Backoffice/)
+  assert.match(bootstrapScript, /mustChangePassword: true/)
+  assert.match(bootstrapScript, /\.env\.backoffice-owner\.local/)
+
+  const bpMd = buildBackofficeBlueprintMarkdown({
+    brandName: 'Acme Cloud',
+    repoName: 'acme-cloud',
+    presetCode: 'b44FiwNyC',
+    defaultTheme: 'dark',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(bpMd, /Passkey[\s\S]*variant="default"/)
+  assert.match(bpMd, /Google[\s\S]*variant="outline"/)
+  assert.match(bpMd, /Email \/ Username \+ Password[\s\S]*variant="secondary"/)
+  assert.match(bpMd, /evaluateBackofficeVpnAccess/)
+  assert.match(bpMd, /Acme Cloud Backoffice/)
+  assert.match(bpMd, /pnpm backoffice:bootstrap-owner/)
+
+  const blocks = buildBackofficeScaffoldingBlocksTsx({ brandName: 'Acme Cloud' })
+  assert.match(blocks, /variant="default"[\s\S]{0,350}Sign in with a Passkey/)
+  assert.match(blocks, /variant="outline"[\s\S]{0,350}Continue with Google/)
+  assert.match(blocks, /type="submit"[\s\S]{0,160}variant="secondary"[\s\S]{0,240}Continue to Backoffice/)
+
+  const files = buildRunnableBackofficeAppFiles({
+    repoName: 'acme-cloud',
+    brandName: 'Acme Cloud',
+    description: 'Acme SaaS',
+    prodOrigin: 'https://acme.example',
+    backofficeOrigin: 'https://backoffice.acme.example',
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const byPath = new Map(files)
+  assert.ok(byPath.has('scripts/bootstrap-backoffice-owner.mjs'))
+  assert.ok(byPath.has('apps/backoffice/proxy.ts'))
+  assert.ok(byPath.has('apps/backoffice/lib/vpn-access.ts'))
+  assert.ok(byPath.has('apps/backoffice/components/backoffice-login-shell.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/backoffice-console-shell.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/views/users-tab.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/views/security-tab.tsx'))
+  assert.ok(byPath.has('apps/backoffice/test/backoffice.test.mjs'))
+
+  const secTsx = byPath.get('apps/backoffice/components/views/security-tab.tsx')!
+  const s1 = secTsx.indexOf('Step 1 · Change Generated Initial Password')
+  const s2 = secTsx.indexOf('Step 2 · 3-Channel Phone OTP')
+  const s3 = secTsx.indexOf('Step 3 · 2FA / MFA Authenticator')
+  const s4 = secTsx.indexOf('Step 4 · Setup Passkey')
+  assert.ok(s1 > 0 && s2 > s1 && s3 > s2 && s4 > s3)
+
+  const loginTsx = byPath.get('apps/backoffice/components/backoffice-login-shell.tsx')!
+  const pkIdx = loginTsx.indexOf('Sign in with a Passkey')
+  const gIdx = loginTsx.indexOf('Continue with Google')
+  const pwIdx = loginTsx.indexOf('Continue to Backoffice')
+  assert.ok(pkIdx > 0 && gIdx > pkIdx && pwIdx > gIdx)
+  assert.match(loginTsx, /variant="default"[\s\S]{0,350}Sign in with a Passkey/)
+  assert.match(loginTsx, /variant="outline"[\s\S]{0,350}Continue with Google/)
+  assert.match(loginTsx, /type="submit"[\s\S]{0,160}variant="secondary"[\s\S]{0,240}Continue to Backoffice/)
+
+  const layoutTsx = byPath.get('apps/backoffice/app/layout.tsx')!
+  assert.equal((layoutTsx.match(/has-data-\[variant=inset\]:bg-sidebar/g) ?? []).length, 2)
+
+  for (const [rel, content] of files) {
+    if (rel.endsWith('.tsx')) {
+      assert.doesNotMatch(
+        content,
+        /<(button|input|select|textarea|label|table)(?=[\s/>])/,
+        `Scaffolded ${rel} must not use raw HTML controls`
+      )
+      assert.doesNotMatch(
+        content,
+        /<SidebarGroupLabel[^>]*>\s*(?:Surfaces|Ecosystem)\s*<\/SidebarGroupLabel>/,
+        `Scaffolded ${rel} must not render redundant Surfaces/Ecosystem group`
+      )
+    }
+  }
+})
+
+test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, overflow guard, & scaffolded .md specs', () => {
+  assert.equal(EGGY_MANDATORY_TASK_RULES.length, 5)
+  assert.deepEqual(
+    EGGY_MANDATORY_TASK_RULES.map((r) => r.id),
+    [
+      'unit-and-layered-tests-authored',
+      'readme-synchronized',
+      'all-test-suites-executed',
+      'code-lint-executed',
+      'security-check-executed',
+    ]
+  )
+
+  const checklist = buildEggyTaskMandatoryChecklistMarkdown({
+    taskType: 'feat',
+    branchName: 'feat/add-webhooks',
+    baseBranch: 'dev',
+  })
+  assert.ok(checklist.startsWith(EGGY_TASK_DOD_MARKER))
+  assert.match(checklist, /unit tests/i)
+  assert.match(checklist, /integration tests/i)
+  assert.match(checklist, /component tests/i)
+  assert.match(checklist, /E2E tests/i)
+  assert.match(checklist, /README\.md/)
+  assert.match(checklist, /eslint/i)
+  assert.match(checklist, /security checks/i)
+  assert.match(checklist, /`feat\/add-webhooks`/)
+
+  // Empty description produces the checklist directly
+  const fromEmpty = ensureEggyTaskIssueBodyWithMandatoryChecklist('', {
+    taskType: 'feat',
+    branchName: 'feat/empty-desc',
+    baseBranch: 'dev',
+  })
+  assert.ok(fromEmpty.startsWith(EGGY_TASK_DOD_MARKER))
+
+  // Custom description is preserved above the checklist, and re-running is strictly idempotent
+  const withDesc = ensureEggyTaskIssueBodyWithMandatoryChecklist('Implement OAuth PKCE flow.', {
+    taskType: 'feat',
+    branchName: 'feat/oauth-pkce',
+    baseBranch: 'dev',
+  })
+  assert.ok(withDesc.startsWith('Implement OAuth PKCE flow.\n\n<!-- eggy-task-dod: v1 -->'))
+  assert.equal(ensureEggyTaskIssueBodyWithMandatoryChecklist(withDesc), withDesc)
+
+  // Overflow protection never exceeds GitHub's 65,536-character Issue body limit
+  const hugeDesc = 'x'.repeat(65_500)
+  assert.equal(ensureEggyTaskIssueBodyWithMandatoryChecklist(hugeDesc), hugeDesc)
+
+  // Scaffolded user .md files (`eggy/README.md`, `eggy/GITFLOW_STRICT.md`, `eggy/AI_AUTOPILOT.md`, `AGENTS.md`, `.github/copilot-instructions.md`) carry all 5 rules
+  const cfg = {
+    ...createDefaultUserConfiguration('fullstack'),
+    owner: 'acme',
+    repoName: 'demo-app',
+  }
+  const artifacts = generateAllConfigurationArtifacts(cfg)
+  for (const rel of [
+    'eggy/README.md',
+    'eggy/GITFLOW_STRICT.md',
+    'eggy/AI_AUTOPILOT.md',
+    'AGENTS.md',
+    '.github/copilot-instructions.md',
+  ]) {
+    const doc = artifacts.find((f) => f.path === rel)
+    assert.ok(doc, `Expected generated markdown artifact '${rel}'`)
+    assert.match(doc.content, /unit/i, `${rel} must mention unit tests`)
+    assert.match(doc.content, /integration/i, `${rel} must mention integration tests`)
+    assert.match(doc.content, /component/i, `${rel} must mention component tests`)
+    assert.match(doc.content, /E2E/i, `${rel} must mention E2E tests`)
+    assert.match(doc.content, /README\.md/, `${rel} must mention README.md updates`)
+    assert.match(doc.content, /eslint/i, `${rel} must mention ESLint default lint check`)
+    assert.match(doc.content, /security/i, `${rel} must mention security checks`)
+  }
+
+  const standaloneGitflow = buildEggyGitflowStrictMarkdown({
+    repoName: 'demo-app',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    hotfixBranch: 'hotfix/v*',
+  })
+  assert.match(standaloneGitflow, /5 Strict Mandatory (?:Eggy )?Task Rules/i)
+  const standaloneAutopilot = buildEggyAiAutopilotMarkdown({
+    repoName: 'demo-app',
+    owner: 'acme',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    projectType: 'fullstack',
+    hasShadcn: true,
+    hasNextJs: true,
+    hasBackend: true,
+    auth: cfg.auth!,
+    email: cfg.email!,
+    monitoring: cfg.monitoring!,
+    stack: cfg.stack!,
+  })
+  assert.match(standaloneAutopilot, /pnpm lint/)
+  assert.match(standaloneAutopilot, /5 Strict Mandatory Task Rules/i)
+  const standaloneReadme = buildEggyDirectoryReadme({
+    repoName: 'demo-app',
+    owner: 'acme',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    projectType: 'fullstack',
+    hasShadcn: true,
+    hasNextJs: true,
+    hasBackend: true,
+    auth: cfg.auth!,
+    email: cfg.email!,
+    monitoring: cfg.monitoring!,
+    stack: cfg.stack!,
+  })
+  assert.match(standaloneReadme, /5 Strict Mandatory Task Rules/i)
+})
+
+test('@eggysh/core legal scaffolding fidelity: stampEggyGeneratedFileHeader & renderSpdxLicenseContent', async () => {
+  const {
+    renderSpdxLicenseContent,
+    resolveProjectLicenseLabel,
+    stampEggyGeneratedFileHeader,
+  } = await import('../src/blueprints/generated-header.ts')
+
+  // 1. Proprietary ('none') must map to UNLICENSED, never coerced to MIT
+  assert.equal(resolveProjectLicenseLabel('none'), 'UNLICENSED')
+  assert.equal(resolveProjectLicenseLabel('UNLICENSED'), 'UNLICENSED')
+  assert.equal(resolveProjectLicenseLabel('Apache-2.0'), 'Apache-2.0')
+
+  const propCode = stampEggyGeneratedFileHeader('src/index.ts', 'export const ok = true\n', {
+    license: 'none',
+    year: 2026,
+  })
+  assert.match(propCode, /Scaffolded with Eggy \(https:\/\/eggy\.sh\)/)
+  assert.match(propCode, /Blueprint engine Copyright \(c\) 2026 Eggy \(https:\/\/eggy\.sh\) \(MIT License\)\./)
+  assert.match(propCode, /Project source code belongs to the repository owner\./)
+  assert.match(propCode, /@license UNLICENSED/)
+  assert.equal(propCode.includes('@license MIT'), false)
+
+  // 2. Customer LICENSE files are never mutated with Eggy copyright lines
+  const rawCustomerLicense = 'Custom License Body\nCopyright (c) 2026 Acme Corp\n'
+  assert.equal(
+    stampEggyGeneratedFileHeader('LICENSE', rawCustomerLicense, { license: 'Apache-2.0' }),
+    rawCustomerLicense
+  )
+
+  // 3. All 7 SPDX licenses render full SPDX declarations; 'none' renders empty string
+  assert.equal(renderSpdxLicenseContent({ license: 'none', copyrightHolder: 'Acme Corp' }), '')
+  for (const spdx of ['MIT', 'Apache-2.0', 'GPL-3.0', 'MPL-2.0', 'BSD-3-Clause', 'ISC', 'Unlicense']) {
+    const rendered = renderSpdxLicenseContent({
+      license: spdx,
+      copyrightHolder: 'Acme Corp',
+      year: 2026,
+    })
+    assert.ok(rendered.includes('SPDX-License-Identifier:'), `${spdx} must include SPDX-License-Identifier`)
+    assert.ok(rendered.includes('Copyright (c) 2026 Acme Corp'), `${spdx} must attribute customer holder`)
+    assert.ok(rendered.includes('https://spdx.org/licenses/'), `${spdx} must include canonical SPDX URI`)
+    assert.equal(rendered.includes('Copyright (c) 2026 Eggy'), false, `${spdx} must never inject Eggy copyright`)
+  }
 })

@@ -415,7 +415,9 @@ export function buildRecommendedInitialAiPrompt(params: {
         params.surfaces.dashboard ? 'Dashboard Shell' : null,
         params.surfaces.profile ? 'User Profile & Security Settings' : null,
         params.surfaces.cookieDialog ? 'Non-blocking Cookie Consent' : null,
-        params.surfaces.backoffice ? 'RBAC Backoffice (/admin)' : null,
+        params.surfaces.backoffice
+          ? 'VPN-Only Backoffice App (apps/backoffice — Passkey-primary + Google + Password login, 2FA/WA/TG/SMS OTP, Users/Subscriptions/Repos directory & Audit Logs)'
+          : null,
       ]
         .filter(Boolean)
         .join(', ')

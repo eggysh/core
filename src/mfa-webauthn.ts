@@ -42,6 +42,8 @@ export interface PublicPasskeySummary {
 export interface MfaSecurityStatusPayload {
   totpEnabled: boolean
   totpVerifiedAt: string | null
+  totpIssuer?: string
+  mustChangePassword?: boolean
   recoveryCodesRemaining: number
   passkeys: PublicPasskeySummary[]
   mfaActive: boolean
