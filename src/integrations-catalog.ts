@@ -2931,7 +2931,22 @@ export function maskIntegrationFieldValue(value: string, isSecret: boolean): str
   }
   // Mask passwords inside postgresql:// and mongodb(+srv):// URLs cleanly while keeping host recognizable
   if (/^(?:postgres(?:ql)?|mongodb(?:\+srv)?):\/\//i.test(trimmed)) {
-    return trimmed.replace(/:\/\/([^:/?#]+):([^@]+)@/, '://$1:••••••••@')
+    const schemeIdx = trimmed.indexOf('://')
+    const authorityStart = schemeIdx + 3
+    const slashIdx = trimmed.indexOf('/', authorityStart)
+    const authorityEnd = slashIdx === -1 ? trimmed.length : slashIdx
+    const authority = trimmed.slice(authorityStart, authorityEnd)
+    const atIdx = authority.lastIndexOf('@')
+    const colonIdx = atIdx > 0 ? authority.indexOf(':') : -1
+    if (
+      colonIdx > 0 &&
+      colonIdx < atIdx &&
+      !authority.slice(0, colonIdx).includes('?') &&
+      !authority.slice(0, colonIdx).includes('#')
+    ) {
+      return `${trimmed.slice(0, authorityStart)}${authority.slice(0, colonIdx)}:••••••••@${authority.slice(atIdx + 1)}${trimmed.slice(authorityEnd)}`
+    }
+    return trimmed
   }
   return `${trimmed.slice(0, 4)}••••••••${trimmed.slice(-4)}`
 }

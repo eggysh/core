@@ -1053,13 +1053,32 @@ export function normalizeTelegramBotUsername(
   raw: string | null | undefined
 ): string | null {
   if (!raw || typeof raw !== 'string') return null
-  const stripped = raw
-    .trim()
-    .replace(/^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\//i, '')
-    .replace(/^(?:t\.me|telegram\.me)\//i, '')
-    .replace(/[/?#].*$/, '')
-    .replace(/^@+/, '')
-    .trim()
+  let stripped = raw.trim()
+  const lower0 = stripped.toLowerCase()
+  if (lower0.startsWith('https://')) {
+    stripped = stripped.slice(8)
+  } else if (lower0.startsWith('http://')) {
+    stripped = stripped.slice(7)
+  }
+  if (stripped.toLowerCase().startsWith('www.')) {
+    stripped = stripped.slice(4)
+  }
+  const lowerHost = stripped.toLowerCase()
+  if (lowerHost.startsWith('t.me/')) {
+    stripped = stripped.slice(5)
+  } else if (lowerHost.startsWith('telegram.me/')) {
+    stripped = stripped.slice(12)
+  }
+  let cutIdx = stripped.length
+  for (const sep of ['/', '?', '#']) {
+    const idx = stripped.indexOf(sep)
+    if (idx >= 0 && idx < cutIdx) cutIdx = idx
+  }
+  stripped = stripped.slice(0, cutIdx)
+  while (stripped.startsWith('@')) {
+    stripped = stripped.slice(1)
+  }
+  stripped = stripped.trim()
   if (!/^[A-Za-z][A-Za-z0-9_]{2,63}$/.test(stripped)) {
     return null
   }

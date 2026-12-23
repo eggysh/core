@@ -8,6 +8,7 @@ import {
   createHmac,
   createPublicKey,
   randomBytes,
+  randomInt,
   timingSafeEqual,
   verify as cryptoVerify,
 } from 'node:crypto'
@@ -251,10 +252,9 @@ export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT): string[] {
   const codes: string[] = []
   const seen = new Set<string>()
   while (codes.length < count) {
-    const bytes = randomBytes(8)
     let raw = ''
     for (let i = 0; i < 8; i++) {
-      raw += RECOVERY_ALPHABET[bytes[i]! % RECOVERY_ALPHABET.length]!
+      raw += RECOVERY_ALPHABET[randomInt(0, RECOVERY_ALPHABET.length)]!
     }
     const formatted = `${raw.slice(0, 4)}-${raw.slice(4, 8)}`
     if (!seen.has(formatted)) {
@@ -710,7 +710,12 @@ export function verifyWebAuthnRegistrationResponse(params: {
   }
 
   const rpIdHash = authData.subarray(0, 32)
-  const expectedRpIdHash = createHash('sha256').update(params.expectedRpId, 'utf8').digest()
+  const expectedRpIdBuf = Buffer.from(params.expectedRpId, 'utf8')
+  const expectedRpIdBytes = new Uint8Array(expectedRpIdBuf.length)
+  for (let i = 0; i < expectedRpIdBuf.length; i += 1) {
+    expectedRpIdBytes[i] = expectedRpIdBuf[i]! & 0xff
+  }
+  const expectedRpIdHash = createHash('sha256').update(expectedRpIdBytes).digest()
   if (!timingSafeEqual(rpIdHash, expectedRpIdHash)) {
     throw new AppHttpError(401, 'WebAuthn Relying Party ID hash mismatch.')
   }
@@ -878,7 +883,12 @@ export function verifyWebAuthnAuthenticationResponse(params: {
   }
 
   const rpIdHash = authDataBytes.subarray(0, 32)
-  const expectedRpIdHash = createHash('sha256').update(params.expectedRpId, 'utf8').digest()
+  const expectedRpIdBuf = Buffer.from(params.expectedRpId, 'utf8')
+  const expectedRpIdBytes = new Uint8Array(expectedRpIdBuf.length)
+  for (let i = 0; i < expectedRpIdBuf.length; i += 1) {
+    expectedRpIdBytes[i] = expectedRpIdBuf[i]! & 0xff
+  }
+  const expectedRpIdHash = createHash('sha256').update(expectedRpIdBytes).digest()
   if (!timingSafeEqual(rpIdHash, expectedRpIdHash)) {
     throw new AppHttpError(401, 'WebAuthn Relying Party ID hash mismatch.')
   }

@@ -460,6 +460,9 @@ export function buildOAuthCallbackUrl(
   origin: string,
   providerId: SocialIdentityProviderId
 ): string {
-  const cleanOrigin = (origin || 'http://localhost:3000').trim().replace(/\/+$/, '')
+  let cleanOrigin = (origin || 'http://localhost:3000').trim()
+  while (cleanOrigin.endsWith('/')) {
+    cleanOrigin = cleanOrigin.slice(0, -1)
+  }
   return `${cleanOrigin}${buildOAuthCallbackPath(providerId)}`
 }

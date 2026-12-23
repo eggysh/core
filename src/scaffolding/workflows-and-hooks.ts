@@ -470,7 +470,8 @@ ${appNpmRegistryJob}`
     let appAction: string = PUBLISHED_ACTION_REFS.eggyshGitops
     if (cfg.unifiedActionRef && cfg.unifiedActionRef.trim()) {
       const candidateRef = cfg.unifiedActionRef.trim()
-      const refToken = candidateRef.split(/\s+#/)[0]?.trim() ?? ''
+      const hashIdx = candidateRef.indexOf('#')
+      const refToken = (hashIdx >= 0 ? candidateRef.slice(0, hashIdx) : candidateRef).trim()
       if (
         !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/.test(refToken) ||
         /@0{40}$/.test(refToken)

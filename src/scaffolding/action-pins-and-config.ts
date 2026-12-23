@@ -469,12 +469,15 @@ export interface CoolifyHostingConfiguration {
 }
 
 export function isPlaceholderDomainInput(raw: string | undefined | null): boolean {
-  const clean = String(raw ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/:\d+$/, '')
+  let clean = String(raw ?? '').trim().toLowerCase()
+  if (clean.startsWith('https://')) clean = clean.slice(8)
+  else if (clean.startsWith('http://')) clean = clean.slice(7)
+  const slashIdx = clean.indexOf('/')
+  if (slashIdx >= 0) clean = clean.slice(0, slashIdx)
+  const colonIdx = clean.lastIndexOf(':')
+  if (colonIdx > 0 && /^\d+$/.test(clean.slice(colonIdx + 1))) {
+    clean = clean.slice(0, colonIdx)
+  }
   if (!clean) return false
   return (
     clean === 'example.com' ||
@@ -517,12 +520,14 @@ export function buildSslipDomainFromIp(rawIp: string | undefined | null): string
 }
 
 export function normalizeUserRootDomainInput(raw: string | undefined | null): string {
-  const trimmed = String(raw ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/\/+$/, '')
+  let trimmed = String(raw ?? '').trim().toLowerCase()
+  if (trimmed.startsWith('https://')) trimmed = trimmed.slice(8)
+  else if (trimmed.startsWith('http://')) trimmed = trimmed.slice(7)
+  const slashIdx = trimmed.indexOf('/')
+  if (slashIdx >= 0) trimmed = trimmed.slice(0, slashIdx)
+  while (trimmed.endsWith('/')) {
+    trimmed = trimmed.slice(0, -1)
+  }
   if (
     !trimmed ||
     trimmed.startsWith('-') ||
@@ -572,12 +577,15 @@ export interface VercelHostingConfiguration {
 export function createDefaultVercelHostingConfiguration(
   repoName = 'my-awesome-repo'
 ): VercelHostingConfiguration {
-  const cleanName =
-    String(repoName ?? 'my-awesome-repo')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'my-awesome-repo'
+  const mapped = String(repoName ?? 'my-awesome-repo')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+  let start = 0
+  while (start < mapped.length && mapped[start] === '-') start += 1
+  let end = mapped.length
+  while (end > start && mapped[end - 1] === '-') end -= 1
+  const cleanName = mapped.slice(start, end) || 'my-awesome-repo'
   return {
     projectName: cleanName,
     teamSlug: '',
