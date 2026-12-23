@@ -2810,7 +2810,11 @@ test('@eggysh/core legal scaffolding fidelity: stampEggyGeneratedFileHeader & re
     })
     assert.ok(rendered.includes('SPDX-License-Identifier:'), `${spdx} must include SPDX-License-Identifier`)
     assert.ok(rendered.includes('Copyright (c) 2026 Acme Corp'), `${spdx} must attribute customer holder`)
-    assert.ok(rendered.includes('https://spdx.org/licenses/'), `${spdx} must include canonical SPDX URI`)
+    assert.match(
+      rendered,
+      /(?:^|\s)https:\/\/spdx\.org\/licenses\/[A-Za-z0-9.-]+/m,
+      `${spdx} must include canonical SPDX URI`
+    )
     assert.equal(rendered.includes('Copyright (c) 2026 Eggy'), false, `${spdx} must never inject Eggy copyright`)
   }
 })
