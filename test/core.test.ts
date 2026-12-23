@@ -1897,7 +1897,41 @@ test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI desi
   assert.match(uiBlocks, /export function DashboardPageHeader\(/)
   assert.match(uiBlocks, /export function RightActivitySidebarBoundary\(/)
   assert.match(uiBlocks, /export function MobileRightActivityTrigger\(/)
+  assert.match(uiBlocks, /export function FeedbackActionLink\(/)
+  assert.match(uiBlocks, /export function SiteLegalFooter\(/)
+  assert.match(uiBlocks, /mb-\(--eggy-cookie-clearance,0px\)/)
+  assert.match(uiBlocks, /Backoffice \(\{backofficeRole\}\)/)
+  assert.match(uiBlocks, />\s*Docs\s*<\/a>/)
+  assert.match(uiBlocks, />\s*Support\s*<\/a>/)
+  assert.match(uiBlocks, />\s*Status\s*<\/a>/)
+  assert.equal(uiBlocks.includes('>Studio<'), false)
+  assert.equal(uiBlocks.includes('support.eggy.sh'), false)
+  assert.equal(uiBlocks.includes('Eggy team'), false)
   assert.match(uiBlocks, /defaultOpen=\{false\}/)
+
+  const backofficeFiles = new Map(
+    BlueprintsModule.buildRunnableBackofficeAppFiles({
+      repoName: 'acme-app',
+      brandName: 'Acme App',
+      description: 'Acme App backoffice',
+      shadcn: createDefaultShadcnConfiguration(),
+      prodOrigin: 'https://acme.example.com',
+      backofficeOrigin: 'https://backoffice.acme.example.com',
+    })
+  )
+  const boFooter = backofficeFiles.get('apps/backoffice/components/site-legal-footer.tsx') ?? ''
+  const boFeedbackDialog = backofficeFiles.get('apps/backoffice/components/feedback-action-dialog.tsx') ?? ''
+  const boFeedbackApi = backofficeFiles.get('apps/backoffice/app/api/feedback/route.ts') ?? ''
+  assert.match(boFooter, />\s*Docs\s*<\/a>/)
+  assert.match(boFooter, />\s*Support\s*<\/a>/)
+  assert.match(boFooter, />\s*Status\s*<\/a>/)
+  assert.match(boFooter, /Terms of Service/)
+  assert.match(boFooter, /Privacy Policy/)
+  assert.match(boFooter, /<FeedbackActionLink/)
+  assert.match(boFooter, />\s*Cookie\s*<\/a>/)
+  assert.equal(boFooter.includes('>Studio<'), false)
+  assert.match(boFeedbackDialog, /export function FeedbackActionLink\(/)
+  assert.match(boFeedbackApi, /export async function POST\(/)
   assert.match(uiBlocks, /side="right"/)
   assert.match(uiBlocks, /freshRecoveryCodes/)
   assert.match(uiBlocks, /hasSavedRecoveryCodes/)

@@ -225,11 +225,13 @@ test('Unit Tests: blueprints, generated-header, provision scripts, distribution 
     stack: defaultCfg.stack!,
   })
   assert.match(fullstackBlocksTsx, /SiteLegalFooter/)
+  assert.match(fullstackBlocksTsx, /FeedbackActionLink/)
   assert.match(fullstackBlocksTsx, /CookiePreferencesActionLink/)
   assert.match(fullstackBlocksTsx, /aria-label="Cookie preferences"/)
   assert.match(fullstackBlocksTsx, />\s*Cookie\s*<\/a>/)
   assert.match(fullstackBlocksTsx, /<CookieConsentDialog fallbackOnly \/>/)
   assert.equal(fullstackBlocksTsx.includes('>Cookie Preferences<'), false)
+  assert.equal(fullstackBlocksTsx.includes('>Studio<'), false)
   assert.match(integrationsRuntime.buildIntegrationsBlueprintTs(), /verifyTurnstileChallenge/)
   assert.match(provisionScripts.buildProvisionOAuthScriptMjs('demo'), /OAUTH|GOOGLE/i)
   assert.ok(backofficeScaffold.BACKOFFICE_DEFAULT_LOGIN_METHODS.length === 3)

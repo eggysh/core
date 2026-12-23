@@ -45,6 +45,9 @@ export function buildBackofficeEnvLines(params?: {
   return [
     '# Backoffice App (Isolated Staff Auth, Zero-Trust VPN-Only Access & Passkey-Primary Login)',
     `NEXT_PUBLIC_BACKOFFICE_URL=${backofficeUrl}`,
+    'NEXT_PUBLIC_DOCS_URL=',
+    'NEXT_PUBLIC_SUPPORT_URL=',
+    'NEXT_PUBLIC_STATUS_URL=',
     'BACKOFFICE_SUPERADMIN_EMAILS=',
     'BACKOFFICE_REQUIRE_VPN=1',
     'BACKOFFICE_VPN_ALLOWED_CIDRS=100.64.0.0/10,fd7a:115c:a1e0::/48',
@@ -905,7 +908,7 @@ Even if you have never used a VPN before, connecting to Backoffice takes less th
   - Left \`<Sidebar variant="inset">\` contains **zero redundant \`Surfaces\` / \`Ecosystem\` groups** and **does not duplicate \`Account Security\` in the main navigation**; clicking the top-left Brand Mark navigates directly to the main Landing Page; bottom \`<SidebarFooter>\` holds the full-circle staff avatar + account dropdown (\`Account Security\`, Theme Toggle, Sign out) and \`v<version>\` + lowercase stage (hidden on \`PROD\`).
   - Top sticky \`<header className="... md:rounded-t-xl">\` inside \`<SidebarInset className="min-w-0">\` contains **zero environment/stage badges** and **zero Backoffice double naming** in the breadcrumb.
   - Default-collapsed (\`defaultOpen={false}\`) **Right Activity Sidebar** renders **Notifications** at the top and **AI Chat** (\`Soon\`) at the bottom, paired with \`<MobileRightActivityTrigger />\` in the header.
-  - Standardized \`<SiteLegalFooter />\` renders across every page and error boundary (\`not-found.tsx\`, \`error.tsx\`, \`global-error.tsx\`).
+  - Standardized \`<SiteLegalFooter />\` renders across every page and error boundary (\`not-found.tsx\`, \`error.tsx\`, \`global-error.tsx\`) with \`Docs\`, \`Support\`, \`Status\`, \`Terms of Service\`, \`Privacy Policy\`, interactive \`Feedback\` modal (\`/api/feedback\`), and \`Cookie\` preferences (no \`Studio\` link).
   - Every data \`<Table>\` is wrapped in \`w-full min-w-0 max-w-full overflow-hidden rounded-xl border\` inside \`grid min-w-0 grid-cols-1\` parents so horizontal scrolling works cleanly without clipping.
 - **Left-Sidebar Operations Views + Profile Menu \`Account Security\` (Zero Dummy Data & Strict Non-Primary Focus Hierarchy):**
   - Completed and passive badges (\`4 / 4 Complete\`, \`Done\`, \`3 / 3 Channels\`, \`Active (10/10 codes)\`, \`1 Registered\`, \`2FA Active\`, \`Inbound\`, \`Free\`) always use non-primary styling (\`secondary\` / \`outline\`); action buttons such as \`Verify via SMS / WhatsApp / Telegram\` use primary color (\`default\`) **only** when that channel or onboarding step is still incomplete.
@@ -1479,6 +1482,90 @@ export function resolveMainLandingUrl(): string {
     return configured.replace(/\\/+$/, '')
   }
   return ${JSON.stringify(prodOrigin)}
+}
+
+function resolveSiblingSurfaceOrigin(
+  surface: 'docs' | 'support' | 'status',
+  explicitEnv: string | undefined,
+  localPort: number,
+  stageOrHost?: RuntimeStageLabel | string
+): string {
+  const configured = String(explicitEnv ?? '').trim()
+  if (configured.startsWith('https://') || configured.startsWith('http://')) {
+    return configured.replace(/\\/+$/, '')
+  }
+  const stage =
+    stageOrHost === 'LOCAL' ||
+    stageOrHost === 'DEV' ||
+    stageOrHost === 'STG' ||
+    stageOrHost === 'HOT' ||
+    stageOrHost === 'PROD'
+      ? stageOrHost
+      : resolveRuntimeStageLabel(stageOrHost)
+  if (stage === 'LOCAL') {
+    return \`http://localhost:\${localPort}\`
+  }
+  try {
+    const main = new URL(${JSON.stringify(prodOrigin)})
+    const rootHost = main.hostname.replace(/^(?:www|app|docs|support|status|backoffice)(?:-(?:dev|stg|hot))?\\./i, '')
+    const stageSuffix =
+      stage === 'DEV' ? '-dev' : stage === 'STG' ? '-stg' : stage === 'HOT' ? '-hot' : ''
+    return \`\${main.protocol}//\${surface}\${stageSuffix}.\${rootHost}\`
+  } catch {
+    return \`http://localhost:\${localPort}\`
+  }
+}
+
+function joinSurfacePath(origin: string, pathAndHash = '/'): string {
+  const raw = String(pathAndHash ?? '').trim()
+  if (!raw || raw === '/') return origin
+  if (raw.startsWith('#')) return \`\${origin}/\${raw}\`
+  return \`\${origin}\${raw.startsWith('/') ? raw : \`/\${raw}\`}\`
+}
+
+export function resolveDocsUrl(
+  pathAndHash = '/',
+  stageOrHost?: RuntimeStageLabel | string
+): string {
+  return joinSurfacePath(
+    resolveSiblingSurfaceOrigin(
+      'docs',
+      process.env.NEXT_PUBLIC_DOCS_URL || process.env.DOCS_URL,
+      3002,
+      stageOrHost
+    ),
+    pathAndHash
+  )
+}
+
+export function resolveSupportUrl(
+  pathAndHash = '/',
+  stageOrHost?: RuntimeStageLabel | string
+): string {
+  return joinSurfacePath(
+    resolveSiblingSurfaceOrigin(
+      'support',
+      process.env.NEXT_PUBLIC_SUPPORT_URL || process.env.SUPPORT_URL,
+      3003,
+      stageOrHost
+    ),
+    pathAndHash
+  )
+}
+
+export function resolveStatusUrl(
+  pathAndHash = '/',
+  stageOrHost?: RuntimeStageLabel | string
+): string {
+  return joinSurfacePath(
+    resolveSiblingSurfaceOrigin(
+      'status',
+      process.env.NEXT_PUBLIC_STATUS_URL || process.env.STATUS_URL,
+      3004,
+      stageOrHost
+    ),
+    pathAndHash
+  )
 }
 `,
     ],
@@ -2734,6 +2821,216 @@ export const config = {
 `,
     ],
     [
+      'apps/backoffice/components/feedback-action-dialog.tsx',
+      `"use client"
+
+import * as React from 'react'
+import { Alert, AlertDescription, AlertTitle } from '@workspace/ui/components/alert'
+import { Button } from '@workspace/ui/components/button'
+import { Dialog } from '@workspace/ui/components/dialog'
+import { Input } from '@workspace/ui/components/input'
+import { Label } from '@workspace/ui/components/label'
+import { Textarea } from '@workspace/ui/components/textarea'
+import { cn } from '@workspace/ui/lib/utils'
+import { BRAND_NAME } from '@/lib/site-config'
+
+type FeedbackCategory = 'idea' | 'question' | 'bug' | 'praise'
+
+const CATEGORY_OPTIONS: readonly { id: FeedbackCategory; label: string }[] = [
+  { id: 'idea', label: 'Idea' },
+  { id: 'question', label: 'Question' },
+  { id: 'bug', label: 'Bug' },
+  { id: 'praise', label: 'Praise' },
+]
+
+export interface FeedbackActionLinkProps {
+  className?: string
+  label?: string
+  defaultEmail?: string
+  surface?: string
+}
+
+export function FeedbackActionLink({
+  className,
+  label = 'Feedback',
+  defaultEmail = '',
+  surface = 'backoffice-footer',
+}: FeedbackActionLinkProps) {
+  const [open, setOpen] = React.useState(false)
+  const [category, setCategory] = React.useState<FeedbackCategory>('idea')
+  const [message, setMessage] = React.useState('')
+  const [email, setEmail] = React.useState(defaultEmail)
+  const [emailEdited, setEmailEdited] = React.useState(false)
+  const [submitting, setSubmitting] = React.useState(false)
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null)
+  const [successMsg, setSuccessMsg] = React.useState<string | null>(null)
+
+  const resolvedEmail = emailEdited ? email : email || defaultEmail
+  const messageId = React.useId()
+  const emailId = React.useId()
+
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const trimmed = message.trim()
+    if (trimmed.length < 3) {
+      setErrorMsg('Please share at least a few words of feedback.')
+      return
+    }
+
+    setSubmitting(true)
+    setErrorMsg(null)
+    setSuccessMsg(null)
+    try {
+      const pagePath =
+        typeof window !== 'undefined'
+          ? \`\${window.location.pathname}\${window.location.hash}\`
+          : '/'
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          category,
+          message: trimmed,
+          email: resolvedEmail.trim(),
+          pagePath,
+          surface,
+        }),
+      })
+
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean
+        error?: string
+      }
+
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'Could not send feedback right now. Please try again.')
+        return
+      }
+
+      setSuccessMsg(\`Thank you! Your feedback has been sent to the \${BRAND_NAME} team.\`)
+      setMessage('')
+    } catch {
+      setErrorMsg('Network error while sending feedback. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <>
+      <a
+        href="#feedback"
+        onClick={(event) => {
+          event.preventDefault()
+          setErrorMsg(null)
+          setSuccessMsg(null)
+          setOpen(true)
+        }}
+        className={cn(
+          'underline-offset-4 transition-colors hover:text-foreground hover:underline',
+          className
+        )}
+      >
+        {label}
+      </a>
+
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        className="max-h-[min(90svh,calc(100vh-2rem))] overflow-y-auto overflow-x-hidden sm:max-w-md"
+      >
+        <div className="grid gap-4">
+          <div className="grid gap-1">
+            <h2 className="font-heading text-lg font-semibold text-foreground">Send Feedback</h2>
+            <p className="text-xs text-muted-foreground">
+              Tell us what works well, what felt confusing, or what you wish {BRAND_NAME} could improve next.
+            </p>
+          </div>
+
+          <form onSubmit={handleSubmit} className="grid gap-4">
+            <div className="grid gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Topic</span>
+              <div className="flex flex-wrap gap-2">
+                {CATEGORY_OPTIONS.map((item) => (
+                  <Button
+                    key={item.id}
+                    type="button"
+                    size="sm"
+                    variant={category === item.id ? 'default' : 'outline'}
+                    onClick={() => setCategory(item.id)}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid min-w-0 content-start gap-1.5">
+              <Label htmlFor={messageId} className="min-h-5">
+                Your message
+              </Label>
+              <Textarea
+                id={messageId}
+                value={message}
+                onChange={(event) => setMessage(event.target.value)}
+                placeholder="Share your idea, question, or experience..."
+                rows={4}
+                maxLength={2000}
+                required
+              />
+            </div>
+
+            <div className="grid min-w-0 content-start gap-1.5">
+              <Label htmlFor={emailId} className="min-h-5">
+                Email
+              </Label>
+              <Input
+                id={emailId}
+                type="email"
+                value={resolvedEmail}
+                onChange={(event) => {
+                  setEmailEdited(true)
+                  setEmail(event.target.value)
+                }}
+                placeholder="Optional follow-up email, e.g. you@example.com"
+                maxLength={254}
+              />
+            </div>
+
+            {errorMsg && (
+              <Alert variant="destructive">
+                <AlertTitle>Could not send feedback</AlertTitle>
+                <AlertDescription>{errorMsg}</AlertDescription>
+              </Alert>
+            )}
+
+            {successMsg && (
+              <Alert>
+                <AlertTitle>Feedback sent</AlertTitle>
+                <AlertDescription>{successMsg}</AlertDescription>
+              </Alert>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" size="sm" onClick={() => setOpen(false)}>
+                Close
+              </Button>
+              <Button type="submit" size="sm" disabled={submitting}>
+                {submitting ? 'Sending...' : 'Send Feedback'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      </Dialog>
+    </>
+  )
+}
+`,
+    ],
+    [
       'apps/backoffice/components/site-legal-footer.tsx',
       `"use client"
 
@@ -2742,21 +3039,77 @@ import Link from 'next/link'
 import { Badge } from '@workspace/ui/components/badge'
 import { Button } from '@workspace/ui/components/button'
 import { Dialog } from '@workspace/ui/components/dialog'
-import { APP_VERSION, resolveMainLandingUrl, SITE_NAME } from '@/lib/site-config'
+import { cn } from '@workspace/ui/lib/utils'
+import { FeedbackActionLink } from '@/components/feedback-action-dialog'
+import {
+  APP_VERSION,
+  resolveDocsUrl,
+  resolveRuntimeStageLabel,
+  resolveStatusUrl,
+  resolveSupportUrl,
+  SITE_NAME,
+  type RuntimeStageLabel,
+} from '@/lib/site-config'
+
+export interface SiteLegalFooterProps {
+  variant?: 'standalone' | 'dashboard'
+  stage?: RuntimeStageLabel
+  stageLabel?: RuntimeStageLabel
+  defaultEmail?: string
+  surface?:
+    | 'backoffice-console'
+    | 'backoffice-footer'
+    | 'backoffice-legal'
+    | 'backoffice-error'
+  className?: string
+}
+
+function subscribeNoop(): () => void {
+  return () => {}
+}
+
+function useFooterStage(explicitStage?: RuntimeStageLabel): RuntimeStageLabel {
+  const serverFallback = explicitStage ?? resolveRuntimeStageLabel()
+  return React.useSyncExternalStore(
+    subscribeNoop,
+    () => {
+      if (explicitStage) return explicitStage
+      return typeof window !== 'undefined'
+        ? resolveRuntimeStageLabel(window.location.hostname)
+        : serverFallback
+    },
+    () => serverFallback
+  )
+}
 
 export function SiteLegalFooter({
   variant = 'standalone',
-}: {
-  variant?: 'dashboard' | 'standalone'
-}) {
-  const mainUrl = resolveMainLandingUrl()
+  stage,
+  stageLabel,
+  defaultEmail = '',
+  surface,
+  className,
+}: SiteLegalFooterProps) {
   const year = new Date().getFullYear()
+  const isDashboard = variant === 'dashboard'
+  const resolvedStage = useFooterStage(stage ?? stageLabel)
+  const resolvedSurface =
+    surface ?? (isDashboard ? 'backoffice-console' : 'backoffice-footer')
   const [cookieOpen, setCookieOpen] = React.useState(false)
   const [preferencesEnabled, setPreferencesEnabled] = React.useState(false)
-  const shellClass =
-    variant === 'dashboard'
-      ? 'border-t border-border bg-background/60 px-4 py-3 md:rounded-b-xl'
-      : 'border-t border-border bg-background/80 px-6 py-4'
+
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return
+    const root = document.documentElement
+    if (cookieOpen) {
+      root.style.setProperty('--eggy-cookie-clearance', '16rem')
+    } else {
+      root.style.removeProperty('--eggy-cookie-clearance')
+    }
+    return () => {
+      root.style.removeProperty('--eggy-cookie-clearance')
+    }
+  }, [cookieOpen])
 
   function saveCookieChoice(preferences: boolean) {
     if (typeof document !== 'undefined') {
@@ -2772,21 +3125,64 @@ export function SiteLegalFooter({
   }
 
   return (
-    <footer className={shellClass}>
-      <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
-        <p>
-          © {year} {SITE_NAME}. All rights reserved. — {APP_VERSION}
-        </p>
-        <nav aria-label="Legal and surfaces" className="flex flex-wrap items-center gap-4">
-          <a href={mainUrl} className="transition-colors hover:text-foreground">
-            App
+    <footer
+      className={cn(
+        'mt-auto mb-(--eggy-cookie-clearance,0px) w-full shrink-0 border-t text-xs text-muted-foreground transition-[margin-bottom] duration-150',
+        isDashboard ? 'bg-background/60 px-4 py-3 md:rounded-b-xl' : 'py-4',
+        className
+      )}
+    >
+      <div
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-x-4 gap-y-2',
+          isDashboard ? 'w-full' : 'mx-auto w-full max-w-6xl px-4 sm:px-6'
+        )}
+      >
+        <span>
+          &copy; {year} {SITE_NAME}. All rights reserved.{' '}
+          <span className="whitespace-nowrap">&mdash; {APP_VERSION}</span>
+        </span>
+        <nav aria-label="Legal and surfaces" className="flex flex-wrap items-center gap-3">
+          <a
+            href={resolveDocsUrl('/', resolvedStage)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline-offset-4 transition-colors hover:text-foreground hover:underline"
+          >
+            Docs
           </a>
-          <Link href="/terms" className="transition-colors hover:text-foreground">
+          <a
+            href={resolveSupportUrl('/', resolvedStage)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline-offset-4 transition-colors hover:text-foreground hover:underline"
+          >
+            Support
+          </a>
+          <a
+            href={resolveStatusUrl('/', resolvedStage)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline-offset-4 transition-colors hover:text-foreground hover:underline"
+          >
+            Status
+          </a>
+          <Link
+            href="/terms"
+            className="underline-offset-4 transition-colors hover:text-foreground hover:underline"
+          >
             Terms of Service
           </Link>
-          <Link href="/privacy" className="transition-colors hover:text-foreground">
+          <Link
+            href="/privacy"
+            className="underline-offset-4 transition-colors hover:text-foreground hover:underline"
+          >
             Privacy Policy
           </Link>
+          <FeedbackActionLink
+            defaultEmail={defaultEmail}
+            surface={resolvedSurface}
+          />
           <a
             href="#cookie-preferences"
             aria-label="Cookie preferences"
@@ -2794,7 +3190,7 @@ export function SiteLegalFooter({
               event.preventDefault()
               setCookieOpen(true)
             }}
-            className="transition-colors hover:text-foreground"
+            className="underline-offset-4 transition-colors hover:text-foreground hover:underline"
           >
             Cookie
           </a>
@@ -7246,6 +7642,109 @@ export async function POST(
 `,
     ],
     [
+      'apps/backoffice/app/api/feedback/route.ts',
+      `import { randomUUID } from 'node:crypto'
+import { NextResponse } from 'next/server'
+import { assertSameOriginMutation } from '@/lib/backoffice-session-server'
+
+export const runtime = 'nodejs'
+export const dynamic = 'force-dynamic'
+
+const MAX_FEEDBACK_BYTES = 16_384
+const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000
+const RATE_LIMIT_MAX_REQUESTS = 8
+const VALID_CATEGORIES = new Set(['idea', 'question', 'bug', 'praise'])
+const EMAIL_RE = /^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$/
+const rateLimitBuckets = new Map<string, number[]>()
+
+function checkFeedbackRateLimit(key: string, nowMs = Date.now()): boolean {
+  const cutoff = nowMs - RATE_LIMIT_WINDOW_MS
+  if (rateLimitBuckets.size > 2000) {
+    for (const [entryKey, timestamps] of rateLimitBuckets.entries()) {
+      const fresh = timestamps.filter((ts) => ts > cutoff)
+      if (fresh.length === 0) rateLimitBuckets.delete(entryKey)
+      else rateLimitBuckets.set(entryKey, fresh)
+    }
+  }
+  const existing = (rateLimitBuckets.get(key) ?? []).filter((ts) => ts > cutoff)
+  if (existing.length >= RATE_LIMIT_MAX_REQUESTS) {
+    rateLimitBuckets.set(key, existing)
+    return false
+  }
+  existing.push(nowMs)
+  rateLimitBuckets.set(key, existing)
+  return true
+}
+
+export async function POST(request: Request) {
+  const csrfErr = assertSameOriginMutation(request)
+  if (csrfErr) return csrfErr
+
+  const clientIp =
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'local'
+  if (!checkFeedbackRateLimit(clientIp)) {
+    return NextResponse.json(
+      { ok: false, error: 'Too many feedback submissions. Please try again shortly.' },
+      { status: 429, headers: { 'Cache-Control': 'no-store' } }
+    )
+  }
+
+  const rawBody = await request.text()
+  if (Buffer.byteLength(rawBody, 'utf8') > MAX_FEEDBACK_BYTES) {
+    return NextResponse.json(
+      { ok: false, error: 'Feedback payload exceeds 16 KB limit.' },
+      { status: 413, headers: { 'Cache-Control': 'no-store' } }
+    )
+  }
+
+  let body: Record<string, unknown> = {}
+  try {
+    body = JSON.parse(rawBody || '{}') as Record<string, unknown>
+  } catch {
+    return NextResponse.json(
+      { ok: false, error: 'Invalid JSON payload.' },
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
+    )
+  }
+
+  const category =
+    typeof body.category === 'string' && VALID_CATEGORIES.has(body.category)
+      ? body.category
+      : 'idea'
+  const message = typeof body.message === 'string' ? body.message.trim() : ''
+  if (message.length < 3 || message.length > 2000) {
+    return NextResponse.json(
+      { ok: false, error: 'Message must be between 3 and 2000 characters.' },
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
+    )
+  }
+
+  const email = typeof body.email === 'string' ? body.email.trim() : ''
+  if (email && (email.length > 254 || !EMAIL_RE.test(email))) {
+    return NextResponse.json(
+      { ok: false, error: 'Please provide a valid follow-up email address.' },
+      { status: 400, headers: { 'Cache-Control': 'no-store' } }
+    )
+  }
+
+  const surface =
+    typeof body.surface === 'string' && /^[a-z0-9_-]{1,32}$/i.test(body.surface.trim())
+      ? body.surface.trim().toLowerCase()
+      : 'backoffice-footer'
+
+  return NextResponse.json(
+    {
+      ok: true,
+      id: \`fb_\${randomUUID().slice(0, 8)}\`,
+      category,
+      surface,
+    },
+    { status: 200, headers: { 'Cache-Control': 'no-store' } }
+  )
+}
+`,
+    ],
+    [
       'apps/backoffice/test/backoffice.test.mjs',
       `import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
@@ -7313,7 +7812,9 @@ test('Backoffice enforces Passkey-primary + Google + Email/Password default logi
     'components/backoffice-login-shell.tsx',
     'components/backoffice-console-shell.tsx',
     'components/backoffice-right-sidebar.tsx',
+    'components/feedback-action-dialog.tsx',
     'components/site-legal-footer.tsx',
+    'app/api/feedback/route.ts',
     'components/views/users-tab.tsx',
     'components/views/staff-tab.tsx',
     'components/views/cookies-tab.tsx',
@@ -7364,6 +7865,13 @@ test('Backoffice enforces Passkey-primary + Google + Email/Password default logi
 
   assert.equal(usersSrc.includes("'FREE'"), false, 'UsersTab must use natural Free casing, not all-caps FREE')
   assert.ok(usersSrc.includes('Cookie Consent'), 'UsersTab detail sheet must expose user Cookie Consent status')
+
+  const footerSrc = readFileSync(join(BO_DIR, 'components/site-legal-footer.tsx'), 'utf8')
+  for (const label of ['Docs', 'Support', 'Status', 'Terms of Service', 'Privacy Policy', 'Cookie']) {
+    assert.ok(footerSrc.includes(label), \`SiteLegalFooter missing \${label}\`)
+  }
+  assert.ok(footerSrc.includes('FeedbackActionLink'), 'SiteLegalFooter must include FeedbackActionLink')
+  assert.equal(footerSrc.includes('>Studio<'), false, 'User Backoffice footer must not include Studio')
 
   const typesSrc = readFileSync(join(BO_DIR, 'lib/backoffice-types.ts'), 'utf8')
   assert.ok(typesSrc.includes('users: []'))
