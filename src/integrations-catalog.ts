@@ -1990,7 +1990,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       {
         key: 'AWS_SMS_ACCESS_KEY_ID',
         label: 'IAM Access Key ID',
-        placeholder: 'AKIAIOSFODNN7EXAMPLE',
+        placeholder: 'AWS Access Key ID (20-char AKIA...)',
         secret: false,
         required: true,
         tokenUrl: 'https://console.aws.amazon.com/iam/home#/security_credentials',
@@ -2443,7 +2443,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       {
         key: 'ASC_PRIVATE_KEY_P8',
         label: 'App Store Connect Private Key (.p8 PEM)',
-        placeholder: '-----BEGIN PRIVATE KEY----- ...',
+        placeholder: 'PEM-encoded PKCS#8 private key',
         secret: true,
         required: true,
       },

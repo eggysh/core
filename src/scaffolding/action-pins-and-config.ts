@@ -232,7 +232,7 @@ export function buildProductionReadinessMarkdown(options: {
 
   return `# GitHub & Production Readiness Specification (Non-Negotiable)
 
-This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, Observability, and Production Readiness specification** for **${options.repoName}**. Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass \`node scripts/verify-production-readiness.mjs\`.
+This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, Observability, and Production Readiness specification** for **${options.repoName}**. Every AI coding agent and human contributor **MUST** obey every rule in this specification, keep **100% unit/integration/component/E2E test coverage** (zero untested code or UI components), pass **ESLint** (\`--max-warnings=0\`), and pass both \`node scripts/verify-security.mjs\` and \`node scripts/verify-production-readiness.mjs\` with **zero security risks**.
 
 ---
 

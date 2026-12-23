@@ -203,6 +203,17 @@ export function createDefaultCustomProjectLayers(
   }
 }
 
+export function architectureContainsFullstack(
+  architecture: EggyCreateArchitecturePresetId,
+  customLayers?: Pick<EggyCreateCustomLayers, 'webFrontend' | 'backendApi'>
+): boolean {
+  return (
+    architecture === 'fullstack' ||
+    (architecture === 'custom' &&
+      Boolean(customLayers?.webFrontend && customLayers?.backendApi))
+  )
+}
+
 export function createDefaultDomainSubdomainConfig(): EggyCreateDomainSubdomainConfig {
   return {
     rootDomain: '',
@@ -216,7 +227,7 @@ export function createDefaultDomainSubdomainConfig(): EggyCreateDomainSubdomainC
     devSubdomain: 'dev',
     enableApi: true,
     apiSubdomain: 'api',
-    enableBackoffice: false,
+    enableBackoffice: true,
     backofficeSubdomain: 'backoffice',
     enableCoolify: true,
     coolifySubdomain: 'coolify',
@@ -231,7 +242,7 @@ export function createDefaultSurfaceSelection(): EggyCreateSurfaceSelection {
     dashboard: true,
     profile: true,
     cookieDialog: true,
-    backoffice: false,
+    backoffice: true,
   }
 }
 

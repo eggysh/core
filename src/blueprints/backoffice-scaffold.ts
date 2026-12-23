@@ -173,6 +173,101 @@ async function main() {
   const resendKey = String(process.env.RESEND_API_KEY || dotEnv.RESEND_API_KEY || '').trim()
   const resendFrom = String(process.env.RESEND_FROM_EMAIL || dotEnv.RESEND_FROM_EMAIL || '').trim()
   let emailSent = false
+  const escapeHtml = (raw) =>
+    String(raw ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+
+  const buildOwnerEmailHtml = () => {
+    const loginUrl = \`\${backofficeUrl}/login\`
+    const safeLoginUrl = escapeHtml(loginUrl)
+    const safeEmail = escapeHtml(ownerEmail)
+    const safePassword = escapeHtml(tempPassword)
+    const safeIssuer = escapeHtml(TOTP_ISSUER)
+    const year = new Date().getUTCFullYear()
+    const steps = [
+      ['1', 'Change Your Temporary Password', 'Replace the Eggy-generated initial password immediately after your first sign-in.'],
+      ['2', 'Configure 3-Channel Phone OTP', 'Verify SMS, WhatsApp, and Telegram for multi-channel security & recovery alerts.'],
+      ['3', 'Enable Backoffice 2FA / MFA', \`Scan the <strong>&ldquo;\${safeIssuer}&rdquo;</strong> Authenticator QR code (100% isolated from end-user Dashboard 2FA) and save all 10 backup recovery codes.\`],
+      ['4', 'Register a Passkey (Primary Default Login)', 'Add Touch ID, Face ID, Windows Hello, or a hardware security key for 1-tap primary sign-in.'],
+    ]
+    const stepsHtml = steps
+      .map(
+        ([num, title, desc], idx) =>
+          \`<tr><td style="vertical-align:top;width:36px;padding:\${idx === 0 ? '0' : '12px'} 12px 0 0;"><div style="width:26px;height:26px;border-radius:9999px;background-color:#fdf2f7;border:1px solid #f5bfd4;color:#da1b61;font-size:12px;font-weight:700;line-height:26px;text-align:center;">\${num}</div></td><td style="vertical-align:top;padding:\${idx === 0 ? '0' : '12px'} 0 0 0;"><p style="margin:0 0 2px;font-size:13px;font-weight:600;color:#171717;line-height:1.4;">\${title}</p><p style="margin:0;font-size:12px;color:#525252;line-height:1.55;">\${desc}</p></td></tr>\`
+      )
+      .join('')
+    return \`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>\${safeIssuer} — First-Time Owner Access</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#fafafa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#171717;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#fafafa;padding:32px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#ffffff;border:1px solid #e5e5e5;border-radius:16px;overflow:hidden;">
+            <tr><td style="height:4px;background-color:#da1b61;font-size:0;line-height:0;">&nbsp;</td></tr>
+            <tr>
+              <td style="padding:28px 28px 24px;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px;border-bottom:1px solid #f0f0f0;padding-bottom:16px;">
+                  <tr>
+                    <td style="vertical-align:middle;">
+                      <p style="margin:0;font-size:18px;font-weight:700;color:#171717;line-height:1.2;">\${safeIssuer}</p>
+                      <p style="margin:4px 0 0;font-size:11px;font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:#da1b61;line-height:1.2;">First-Time Owner Access &middot; Isolated Staff Auth</p>
+                    </td>
+                    <td align="right" style="vertical-align:middle;padding-left:12px;">
+                      <span style="display:inline-block;padding:4px 10px;border-radius:9999px;background-color:#fdf2f7;border:1px solid #f5bfd4;color:#b81452;font-size:10px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;white-space:nowrap;">Action Required</span>
+                    </td>
+                  </tr>
+                </table>
+                <h1 style="margin:0 0 10px;font-size:21px;font-weight:700;line-height:1.3;color:#171717;">Welcome to your isolated Backoffice</h1>
+                <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#525252;">Your fresh <strong>Superadmin Owner</strong> account is ready. Backoffice sessions, Passkeys, and 2FA/MFA are <strong>100% isolated</strong> from end-user Dashboard accounts even when using the same email.</p>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 20px;background-color:#fafafa;border:1px solid #e5e5e5;border-radius:12px;">
+                  <tr>
+                    <td style="padding:18px 20px;">
+                      <p style="margin:0 0 12px;font-size:11px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#737373;">First-Time Owner Credentials</p>
+                      <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                        <tr><td style="padding:5px 0;font-size:12px;color:#737373;width:130px;">Login URL</td><td style="padding:5px 0;font-size:13px;font-weight:600;word-break:break-all;"><a href="\${safeLoginUrl}" style="color:#da1b61;text-decoration:none;">\${safeLoginUrl}</a></td></tr>
+                        <tr><td style="padding:5px 0;font-size:12px;color:#737373;width:130px;">Owner Email</td><td style="padding:5px 0;font-size:13px;font-weight:600;color:#171717;word-break:break-all;">\${safeEmail}</td></tr>
+                        <tr><td style="padding:5px 0;font-size:12px;color:#737373;width:130px;">Username</td><td style="padding:5px 0;font-size:13px;font-weight:600;color:#171717;">owner</td></tr>
+                      </table>
+                      <div style="margin:14px 0 0;padding:12px 14px;background-color:#fff5f8;border:1px solid #f5bfd4;border-radius:10px;">
+                        <p style="margin:0 0 4px;font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;color:#b81452;">Temporary Generated Password (Single-Session Setup)</p>
+                        <p style="margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:16px;font-weight:700;letter-spacing:0.04em;color:#171717;word-break:break-all;">\${safePassword}</p>
+                      </div>
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:0 0 22px;"><a href="\${safeLoginUrl}" style="display:inline-block;padding:12px 24px;background-color:#da1b61;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;border-radius:9999px;">Sign in to Backoffice &rarr;</a></p>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:0 0 22px;background-color:#fffbeb;border:1px solid #fde68a;border-radius:12px;">
+                  <tr>
+                    <td style="padding:14px 16px;">
+                      <p style="margin:0 0 4px;font-size:12px;font-weight:700;color:#92400e;">Zero-Trust VPN Gate Active</p>
+                      <p style="margin:0;font-size:12px;line-height:1.55;color:#78350f;">Connect your <strong>Tailscale</strong> (recommended) or <strong>WireGuard</strong> VPN tunnel before opening Backoffice. Public non-VPN requests fail closed with <strong>HTTP 403</strong>.</p>
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:0 0 12px;font-size:12px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#404040;">Recommended 4-Step Security Setup</p>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0">\${stepsHtml}</table>
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0 0;border-top:1px solid #f0f0f0;padding-top:16px;">
+                  <tr><td style="font-size:11px;line-height:1.6;color:#737373;">Security tip: Delete local <code style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background-color:#f5f5f5;padding:1px 5px;border-radius:4px;">.env.backoffice-owner.local</code> after completing all 4 steps.<br />&copy; \${year} \${safeIssuer} &middot; Isolated Zero-Trust Security Notification</td></tr>
+                </table>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>\`
+  }
+
   if (resendKey && resendFrom && ownerEmail.includes('@') && !ownerEmail.endsWith('.example')) {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -186,17 +281,30 @@ async function main() {
         from: resendFrom,
         to: [ownerEmail],
         subject: \`[\${TOTP_ISSUER}] First-Time Owner Access & Recommended 4-Step Security Setup\`,
+        headers: {
+          'X-Priority': '1 (Highest)',
+          Importance: 'High',
+        },
+        html: buildOwnerEmailHtml(),
         text: [
+          \`\${TOTP_ISSUER.toUpperCase()} — FIRST-TIME OWNER ACCESS (ISOLATED STAFF AUTH)\`,
+          '================================================================',
+          '',
           \`Your isolated \${TOTP_ISSUER} superadmin account has been provisioned.\`,
+          'Backoffice auth, Passkeys, and 2FA/MFA are 100% isolated from end-user Dashboard accounts.',
           '',
-          \`URL (VPN required): \${backofficeUrl}/login\`,
-          \`Email: \${ownerEmail}\`,
-          \`Temporary generated password: \${tempPassword}\`,
+          \`• Login URL (VPN Required) : \${backofficeUrl}/login\`,
+          \`• Owner Email              : \${ownerEmail}\`,
+          '• Username                 : owner',
+          \`• Temporary Password       : \${tempPassword}\`,
           '',
-          'Recommended first-time onboarding order after signing in:',
+          'ZERO-TRUST VPN REQUIREMENT',
+          'Connect Tailscale (recommended) or WireGuard before opening Backoffice (public requests return HTTP 403).',
+          '',
+          'RECOMMENDED 4-STEP SECURITY ONBOARDING (IN ORDER)',
           '1. Change your Eggy-generated temporary password.',
           '2. Configure 3-channel Phone OTP (SMS + WhatsApp + Telegram).',
-          \`3. Enable 2FA / MFA Authenticator App (QR issuer: "\${TOTP_ISSUER}", isolated from end-user Dashboard 2FA).\`,
+          \`3. Enable 2FA / MFA Authenticator App (QR issuer: "\${TOTP_ISSUER}", isolated from end-user Dashboard 2FA) & save 10 backup recovery codes.\`,
           '4. Register a Passkey (WebAuthn / FIDO2) for future 1-tap primary default login.',
         ].join('\\n'),
       }),

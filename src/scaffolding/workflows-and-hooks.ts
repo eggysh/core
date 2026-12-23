@@ -1172,6 +1172,10 @@ if [ "\${EGGY_VERIFIERS_ALREADY_RAN:-0}" != "1" ]; then
     node scripts/verify-backend-architecture.mjs
   fi
 
+  if [ -f "scripts/verify-security.mjs" ] && command -v node >/dev/null 2>&1; then
+    node scripts/verify-security.mjs
+  fi
+
   if [ -f "scripts/verify-production-readiness.mjs" ] && command -v node >/dev/null 2>&1; then
     node scripts/verify-production-readiness.mjs
   fi

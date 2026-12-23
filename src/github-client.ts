@@ -236,7 +236,7 @@ export function createGitopsGitHubClient(options: {
     }
 
     const text = await readBoundedResponseText(res)
-    let data: T | null = null
+    let data: T | null
     try {
       data = text ? (JSON.parse(text) as T) : null
     } catch {
@@ -282,7 +282,7 @@ export function createGitopsGitHubClient(options: {
         errors: [{ message: err instanceof Error ? err.message : String(err) }]
       }
     }
-    let json: { data?: T; errors?: unknown[] } = {}
+    let json: { data?: T; errors?: unknown[] }
     try {
       json = text ? (JSON.parse(text) as { data?: T; errors?: unknown[] }) : {}
     } catch {

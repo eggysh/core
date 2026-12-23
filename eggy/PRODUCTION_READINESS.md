@@ -1,6 +1,6 @@
 # GitHub & Production Readiness Specification (Non-Negotiable)
 
-This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, and Production Readiness specification** for **@eggysh/core** (the zero-runtime-dependency Node 24 TypeScript Single Source of Truth library powering `@eggysh/cli`, `@eggysh/gitops`, and `@eggysh/platform`). Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass `node scripts/verify-production-readiness.mjs`.
+This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, and Production Readiness specification** for **@eggysh/core** (the zero-runtime-dependency Node 24 TypeScript Single Source of Truth library powering `@eggysh/cli`, `@eggysh/gitops`, and `@eggysh/platform`). Every AI coding agent and human contributor **MUST** obey every rule in this specification, keep **100% unit/integration/E2E test coverage (zero untested code)**, pass **ESLint** (`pnpm lint`, `--max-warnings=0`), and pass `pnpm check:security` (`node scripts/verify-security.mjs` + `node scripts/verify-production-readiness.mjs`) with zero security risks.
 
 ---
 

@@ -2614,3 +2614,57 @@ test('@eggysh/core legal scaffolding fidelity: stampEggyGeneratedFileHeader & re
     assert.equal(rendered.includes('Copyright (c) 2026 Eggy'), false, `${spdx} must never inject Eggy copyright`)
   }
 })
+
+test('@eggysh/core fullstack Backoffice default, preset round-trip & HTML Owner bootstrap email', async () => {
+  const {
+    architectureContainsFullstack,
+    createDefaultEggyCreatePresetState,
+    DEFAULT_EGGY_PRESET_TOKEN,
+    decodeEggyCreatePresetToken,
+    encodeEggyCreatePresetToken,
+  } = await import('../src/presets/index.ts')
+  const { buildBackofficeOwnerBootstrapScriptMjs } = await import(
+    '../src/blueprints/backoffice-scaffold.ts'
+  )
+
+  assert.equal(architectureContainsFullstack('fullstack'), true)
+  assert.equal(
+    architectureContainsFullstack('custom', { webFrontend: true, backendApi: true }),
+    true
+  )
+  assert.equal(architectureContainsFullstack('frontend'), false)
+  assert.equal(architectureContainsFullstack('backend'), false)
+  assert.equal(
+    architectureContainsFullstack('custom', { webFrontend: true, backendApi: false }),
+    false
+  )
+
+  const defState = createDefaultEggyCreatePresetState()
+  assert.equal(defState.surfaces.backoffice, true)
+  assert.equal(defState.domainConfig.enableBackoffice, true)
+  assert.equal(encodeEggyCreatePresetToken(defState), DEFAULT_EGGY_PRESET_TOKEN)
+
+  const decodedDefault = decodeEggyCreatePresetToken(DEFAULT_EGGY_PRESET_TOKEN)
+  assert.equal(decodedDefault.surfaces.backoffice, true)
+  assert.equal(decodedDefault.domainConfig.enableBackoffice, true)
+
+  const disabled = createDefaultEggyCreatePresetState()
+  disabled.surfaces.backoffice = false
+  disabled.domainConfig.enableBackoffice = false
+  const disabledToken = encodeEggyCreatePresetToken(disabled)
+  assert.notEqual(disabledToken, DEFAULT_EGGY_PRESET_TOKEN)
+  const decodedDisabled = decodeEggyCreatePresetToken(disabledToken)
+  assert.equal(decodedDisabled.surfaces.backoffice, false)
+  assert.equal(decodedDisabled.domainConfig.enableBackoffice, false)
+
+  // Legacy V5 saved token still decodes accurately
+  assert.equal(decodeEggyCreatePresetToken('e1dceIwKV').surfaces.backoffice, true)
+
+  const scriptSrc = buildBackofficeOwnerBootstrapScriptMjs({
+    brandName: 'Acme App',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(scriptSrc, /html:\s*buildOwnerEmailHtml\(\)/)
+  assert.match(scriptSrc, /First-Time Owner Access/)
+  assert.match(scriptSrc, /Acme App Backoffice/)
+})

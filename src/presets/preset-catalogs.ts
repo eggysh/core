@@ -1210,8 +1210,8 @@ export function validateAndSanitizeMarketplaceIconUpload(
       bytes[15] ?? 0
     )
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    let width = 0
-    let height = 0
+    let width: number
+    let height: number
     if (chunk === 'VP8X' && bytes.length >= 30) {
       width = 1 + ((bytes[24] ?? 0) | ((bytes[25] ?? 0) << 8) | ((bytes[26] ?? 0) << 16))
       height = 1 + ((bytes[27] ?? 0) | ((bytes[28] ?? 0) << 8) | ((bytes[29] ?? 0) << 16))

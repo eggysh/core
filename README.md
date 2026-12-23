@@ -23,7 +23,7 @@ Eggy core library powering project setup, workflow rules, code security, and aut
 - **4-Stage Multi-Target Distribution Generators**:
   - 40-char SHA-pinned GitHub Actions workflow generators (`distribution/`) for Vercel, Self-Host Coolify + Tailscale Zero-Trust, Multi-Arch OCI Docker + Cosign, Dual-Registry NPM OIDC Provenance, Mobile (Expo EAS / Google Play / TestFlight), Desktop (Tauri v2 Ed25519 Signed Auto-Updater), and GitHub Marketplace Actions/Apps.
 - **Centralized `eggy/` Blueprints (`eggy-blueprint.ts`, `blueprints/`)**:
-  - Generates `eggy/GITFLOW_STRICT.md` (including `1 Prompt Completed = 1 Local Commit` & Zero-Garbage-Branch/Worktree Hygiene), `eggy/AI_AUTOPILOT.md`, `eggy/DESIGN_SYSTEM.md`, `eggy/NEXTJS_BEST_PRACTICES.md`, `eggy/BACKEND_ARCHITECTURE.md`, `eggy/PRODUCTION_READINESS.md`, `eggy/THIRD_PARTY_STACK.md`, and zero-dependency provisioner scripts.
+  - Generates `eggy/GITFLOW_STRICT.md` (including Eggy's **5 Strict Mandatory Task Rules**, `1 Prompt Completed = 1 Local Commit`, & Zero-Garbage-Branch/Worktree Hygiene), `eggy/AI_AUTOPILOT.md`, `eggy/DESIGN_SYSTEM.md`, `eggy/NEXTJS_BEST_PRACTICES.md`, `eggy/BACKEND_ARCHITECTURE.md`, `eggy/PRODUCTION_READINESS.md`, `eggy/THIRD_PARTY_STACK.md`, deterministic 5-rule task Issue Definition-of-Done checklist builders (`EGGY_MANDATORY_TASK_RULES`, `ensureEggyTaskIssueBodyWithMandatoryChecklist`), and zero-dependency provisioner scripts.
 
 ## Package Subpath Exports
 
@@ -63,6 +63,8 @@ node scripts/sync-consumers.mjs --check
 pnpm verify
 ```
 
-## License
+## License & Trademarks
 
-Copyright (c) 2026 Eggy. Author: [Muhammad Rendra](https://github.com/mnrendra). Licensed under the [MIT License](./LICENSE).
+Copyright (c) 2026 Eggy. Author: [Muhammad Rendra](https://github.com/mnrendra). Licensed under the [MIT License](./LICENSE). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+
+All third-party product names and marks referenced in catalogs or blueprints (including GitHub, Google, Apple, Microsoft, Meta, AWS, Vercel, Supabase, Neon, Cloudflare, Resend, Polar.sh, Stripe, Coolify, Docker, npm, and Tauri) are trademarks of their respective owners and are excluded from the MIT license grant. Eggy is an independent platform and is not affiliated with, sponsored by, or endorsed by any third-party provider.

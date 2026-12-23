@@ -70,6 +70,8 @@ export interface WorkspaceSubscriptionSummary {
   seatLimit: number
   privateReposAllowed: boolean
   currentPeriodEnd: string | null
+  externalCustomerId?: string | null
+  externalSubscriptionId?: string | null
 }
 
 export interface WebhookAuditEntry {
