@@ -36,6 +36,10 @@ export interface RegisteredDesktopWorkspace {
   workingTreeClean: boolean
   aheadOfDev: number
   behindDev: number
+  stashCount?: number
+  eggyAutoStashCount?: number
+  conflictAutoStashCount?: number
+  redundantStashCount?: number
   lastCheckedAt: string
 }
 
@@ -165,6 +169,9 @@ export interface DesktopDaemonActionRequest {
   nestjsDevtools?: boolean
   nestjsObserve?: boolean
   nestjsMau?: boolean
+  stashRef?: string
+  includeManual?: boolean
+  force?: boolean
 }
 
 export interface DesktopDaemonActionResponse {
