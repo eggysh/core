@@ -1827,6 +1827,17 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
         placeholder: 'eggy_otp_code',
         secret: false,
         required: false,
+        helperText:
+          'Meta AUTHENTICATION templates require an active WABA-linked payment method in WhatsApp Manager -> Billing (otherwise Meta returns 200 OK and drops asynchronously with 131042). Leave blank or use WHATSAPP_OTP_DELIVERY_MODE=auto|service_window for $0 free 24-hour Customer Service Window delivery (send "Hi" once via Open Official WhatsApp).',
+      },
+      {
+        key: 'WHATSAPP_OTP_DELIVERY_MODE',
+        label: 'WhatsApp OTP Delivery Mode (Optional — auto | service_window | template)',
+        placeholder: 'auto',
+        secret: false,
+        required: false,
+        helperText:
+          'auto detects unverified/$0 WABAs and uses free 24h service-window text; set service_window to always use $0 24h chat text or template to force paid AUTHENTICATION templates.',
       },
     ],
   },

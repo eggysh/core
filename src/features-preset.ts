@@ -1282,6 +1282,7 @@ export function buildFeaturesEnvLines(
       lines.push('WHATSAPP_WEBHOOK_VERIFY_TOKEN=')
       lines.push('WHATSAPP_APP_SECRET=')
       lines.push('WHATSAPP_OTP_TEMPLATE_NAME=')
+      lines.push('WHATSAPP_OTP_DELIVERY_MODE=auto')
     } else if (activeWa === 'twilio-whatsapp') {
       lines.push('# Twilio WhatsApp Sender (Token: https://console.twilio.com)')
       lines.push('TWILIO_WHATSAPP_FROM=whatsapp:+14155238886')

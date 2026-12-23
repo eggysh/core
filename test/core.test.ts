@@ -2473,6 +2473,7 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   const s3 = secTsx.indexOf('Step 3 · 2FA / MFA Authenticator')
   const s4 = secTsx.indexOf('Step 4 · Setup Passkey')
   assert.ok(s1 > 0 && s2 > s1 && s3 > s2 && s4 > s3)
+  assert.match(secTsx, /24-hour Customer Service Window/)
 
   const loginTsx = byPath.get('apps/backoffice/components/backoffice-login-shell.tsx')!
   const pkIdx = loginTsx.indexOf('Sign in with a Passkey')
@@ -2714,4 +2715,52 @@ test('@eggysh/core fullstack Backoffice default, preset round-trip & HTML Owner 
   assert.match(scriptSrc, /Acme App Backoffice/)
   assert.match(scriptSrc, /const saltBuf = randomBytes\(16\)/)
   assert.match(scriptSrc, /scryptSync\(password, saltBuf, 64/)
+
+  const { getIntegrationProviderSpec } = await import('../src/integrations-catalog.ts')
+  const waProvider = getIntegrationProviderSpec('whatsapp-cloud')
+  assert.ok(waProvider, 'Expected whatsapp-cloud integration catalog entry')
+  const tplField = waProvider.fields.find((f) => f.key === 'WHATSAPP_OTP_TEMPLATE_NAME')
+  const modeField = waProvider.fields.find((f) => f.key === 'WHATSAPP_OTP_DELIVERY_MODE')
+  assert.ok(tplField?.helperText && /131042/.test(tplField.helperText))
+  assert.ok(modeField && modeField.placeholder === 'auto')
+
+  const { buildFeaturesEnvLines } = await import('../src/features-preset.ts')
+  const fullstackCfg = createDefaultUserConfiguration('fullstack')
+  const envLines = buildFeaturesEnvLines(
+    fullstackCfg.auth!,
+    fullstackCfg.email!,
+    'acme-app',
+    fullstackCfg.monitoring,
+    fullstackCfg.stack
+  ).join('\n')
+  assert.match(envLines, /WHATSAPP_OTP_DELIVERY_MODE=auto/)
+
+  // Scaffolded Backoffice data tables enforce responsive min-w-[...] horizontal scroll guards
+  const { buildRunnableBackofficeAppFiles } = await import('../src/blueprints/backoffice-scaffold.ts')
+  const { createDefaultShadcnConfiguration } = await import('../src/shadcn-preset.ts')
+  const scaffoldFiles = new Map(
+    buildRunnableBackofficeAppFiles({
+      repoName: 'acme-app',
+      brandName: 'Acme App',
+      description: 'Acme Backoffice',
+      prodOrigin: 'https://acme.example',
+      shadcn: createDefaultShadcnConfiguration(),
+    })
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/users-tab.tsx') ?? '',
+    /<Table className="min-w-\[820px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/workspaces-tab.tsx') ?? '',
+    /<Table className="min-w-\[680px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/tickets-tab.tsx') ?? '',
+    /<Table className="min-w-\[640px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/audit-tab.tsx') ?? '',
+    /<Table className="min-w-\[600px\]">/
+  )
 })
