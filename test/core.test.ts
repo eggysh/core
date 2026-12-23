@@ -2371,11 +2371,38 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
     BACKOFFICE_DEFAULT_LOGIN_METHODS,
     buildBackofficeBlueprintMarkdown,
     buildBackofficeOwnerBootstrapScriptMjs,
+    buildBackofficeOwnerSetupLoginUrl,
     buildBackofficeScaffoldingBlocksTsx,
     buildRunnableBackofficeAppFiles,
+    generateBackofficeBootstrapPassword,
+    parseBackofficeOwnerSetupHash,
   } = await import('../src/blueprints/backoffice-scaffold.ts')
 
   assert.deepEqual(BACKOFFICE_DEFAULT_LOGIN_METHODS, ['passkey', 'google', 'email-password'])
+
+  const generatedPw = generateBackofficeBootstrapPassword()
+  assert.equal(generatedPw.length, 24)
+  assert.match(generatedPw, /^[A-HJ-NP-Za-km-z2-9]{24}$/)
+  assert.match(generatedPw, /[A-Z]/)
+  assert.match(generatedPw, /[a-z]/)
+  assert.match(generatedPw, /[2-9]/)
+  assert.throws(() => generateBackofficeBootstrapPassword(8))
+
+  const setupUrl = buildBackofficeOwnerSetupLoginUrl(
+    'https://backoffice.acme.example/',
+    'owner@acme.example',
+    generatedPw
+  )
+  assert.ok(setupUrl.startsWith('https://backoffice.acme.example/login#'))
+  assert.equal(setupUrl.includes('?'), false, 'Setup credentials must only live in RFC 3986 #fragment')
+  const parsedHash = parseBackofficeOwnerSetupHash(setupUrl.slice(setupUrl.indexOf('#')))
+  assert.deepEqual(parsedHash, {
+    email: 'owner@acme.example',
+    tempPassword: generatedPw,
+  })
+  assert.equal(parseBackofficeOwnerSetupHash('#email=owner@acme.example&pw=abc'), null)
+  assert.equal(parseBackofficeOwnerSetupHash('#bo_setup=1&email=invalid&pw=Abcdefgh1234'), null)
+  assert.equal(parseBackofficeOwnerSetupHash('#bo_setup=1&email=owner@acme.example&pw=short'), null)
 
   const bootstrapScript = buildBackofficeOwnerBootstrapScriptMjs({
     brandName: 'Acme Cloud',
@@ -2384,6 +2411,23 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   assert.match(bootstrapScript, /Acme Cloud Backoffice/)
   assert.match(bootstrapScript, /mustChangePassword: true/)
   assert.match(bootstrapScript, /\.env\.backoffice-owner\.local/)
+  assert.match(bootstrapScript, /generateSecurePassword\(24\)/)
+  assert.match(bootstrapScript, /user-select:all/)
+  assert.match(bootstrapScript, /Copy Password &amp; Auto-Fill Login/)
+  assert.match(bootstrapScript, /params\.set\('bo_setup', '1'\)/)
+  assert.match(bootstrapScript, /Priority:\s*'urgent'/)
+  assert.match(bootstrapScript, /'X-MSMail-Priority':\s*'High'/)
+  assert.match(bootstrapScript, /'X-Entity-Ref-ID'/)
+
+  const { buildTotpOtpAuthUri } = await import('../src/mfa-webauthn.ts')
+  const totpUri = buildTotpOtpAuthUri({
+    secret: 'JBSWY3DPEHPK3PXP',
+    accountName: 'ops@eggy.example',
+    issuer: 'Eggy Backoffice',
+  })
+  assert.match(totpUri, /^otpauth:\/\/totp\/Eggy%20Backoffice:ops%40eggy\.example\?/)
+  assert.match(totpUri, /issuer=Eggy%20Backoffice/)
+  assert.equal(totpUri.includes('+'), false, 'TOTP issuer must use %20 instead of + for Google Authenticator')
 
   const bpMd = buildBackofficeBlueprintMarkdown({
     brandName: 'Acme Cloud',
@@ -2416,6 +2460,7 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   assert.ok(byPath.has('scripts/bootstrap-backoffice-owner.mjs'))
   assert.ok(byPath.has('apps/backoffice/proxy.ts'))
   assert.ok(byPath.has('apps/backoffice/lib/vpn-access.ts'))
+  assert.ok(byPath.has('apps/backoffice/lib/owner-onboarding-handoff.ts'))
   assert.ok(byPath.has('apps/backoffice/components/backoffice-login-shell.tsx'))
   assert.ok(byPath.has('apps/backoffice/components/backoffice-console-shell.tsx'))
   assert.ok(byPath.has('apps/backoffice/components/views/users-tab.tsx'))

@@ -143,14 +143,15 @@ export function buildTotpOtpAuthUri(params: {
   const issuer = (params.issuer ?? 'Eggy').trim() || 'Eggy'
   const account = params.accountName.trim()
   const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(account)}`
-  const qs = new URLSearchParams({
-    secret: params.secret.replace(/\s+/g, '').toUpperCase(),
-    issuer,
-    algorithm: 'SHA1',
-    digits: String(TOTP_DIGITS),
-    period: String(TOTP_PERIOD_SECONDS),
-  })
-  return `otpauth://totp/${label}?${qs.toString()}`
+  const cleanSecret = params.secret.replace(/\s+/g, '').toUpperCase()
+  const query = [
+    `secret=${encodeURIComponent(cleanSecret)}`,
+    `issuer=${encodeURIComponent(issuer)}`,
+    'algorithm=SHA1',
+    `digits=${String(TOTP_DIGITS)}`,
+    `period=${String(TOTP_PERIOD_SECONDS)}`,
+  ].join('&')
+  return `otpauth://totp/${label}?${query}`
 }
 
 export function buildTotpSetupPayload(params: {
