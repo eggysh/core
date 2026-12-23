@@ -1953,6 +1953,21 @@ export function writeBrowserCookieConsent(input: {
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(COOKIE_CONSENT_UPDATED_EVENT, { detail: saved }))
+    const origin = window.location?.origin
+    if (typeof origin === "string" && origin.startsWith("http") && typeof fetch === "function") {
+      void fetch("/api/cookie-consent", {
+        method: "POST",
+        credentials: "include",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          preferences: saved.preferences,
+          analytics: saved.analytics,
+          surface: "web",
+          updatedAt: saved.updatedAt,
+        }),
+      }).catch(() => undefined)
+    }
   }
   return saved
 }

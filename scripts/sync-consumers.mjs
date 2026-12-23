@@ -304,6 +304,82 @@ if (existsSync(workspaceLatestPolicyPath)) {
   }
 }
 
+function resolveLatestStableTagVersion(repoDir) {
+  if (!existsSync(join(repoDir, '.git'))) return null
+  try {
+    const rawTags = execFileSync('git', ['-C', repoDir, 'tag', '--list', 'v*.*.*'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const parsed = rawTags
+      .split(/\r?\n/)
+      .map((line) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(line.trim()))
+      .filter(Boolean)
+      .map((m) => ({
+        version: `${m[1]}.${m[2]}.${m[3]}`,
+        major: Number(m[1]),
+        minor: Number(m[2]),
+        patch: Number(m[3]),
+      }))
+      .sort((a, b) => b.major - a.major || b.minor - a.minor || b.patch - a.patch)
+    return parsed[0]?.version ?? null
+  } catch {
+    return null
+  }
+}
+
+const siblingLatestVersions = new Map()
+for (const siblingRepo of ['gitops', 'core', 'cli', 'platform', 'docs']) {
+  const latestVer = resolveLatestStableTagVersion(join(WORKSPACE_PARENT, siblingRepo))
+  if (latestVer) siblingLatestVersions.set(siblingRepo, latestVer)
+}
+
+const workspacePkgManifests = [
+  ['gitops', 'package.json'],
+  ['core', 'package.json'],
+  ['cli', 'package.json'],
+  ['docs', 'package.json'],
+  ['platform', 'package.json'],
+]
+for (const subGroup of ['apps', 'packages']) {
+  const groupDir = join(WORKSPACE_PARENT, 'platform', subGroup)
+  if (!existsSync(groupDir)) continue
+  for (const ent of readdirSync(groupDir, { withFileTypes: true })) {
+    if (ent.isDirectory() && existsSync(join(groupDir, ent.name, 'package.json'))) {
+      workspacePkgManifests.push(['platform', `${subGroup}/${ent.name}/package.json`])
+    }
+  }
+}
+for (const [repoName, relPkg] of workspacePkgManifests) {
+  const fullPkg = join(WORKSPACE_PARENT, repoName, relPkg)
+  if (!existsSync(fullPkg)) continue
+  try {
+    const pkg = JSON.parse(readFileSync(fullPkg, 'utf8'))
+    for (const section of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      const map = pkg?.[section]
+      if (!map || typeof map !== 'object') continue
+      for (const [depName, depVer] of Object.entries(map)) {
+        if (!depName.startsWith('@eggysh/')) continue
+        const verStr = String(depVer ?? '').trim()
+        if (verStr === 'workspace:*' || verStr === 'latest') continue
+        const siblingKey = depName.slice('@eggysh/'.length)
+        const latestSibling = siblingLatestVersions.get(siblingKey)
+        if (latestSibling && verStr !== `^${latestSibling}` && verStr !== latestSibling) {
+          driftErrors.push(
+            `${repoName}/${relPkg} (${section}.${depName}): '${verStr}' must track latest stable '^${latestSibling}' (see EGGYSH_LATEST_VERSION_POLICY.md)`
+          )
+        } else if (/^[~^>=<\s]*0\.[0-2]\./.test(verStr) || /-/.test(verStr)) {
+          driftErrors.push(
+            `${repoName}/${relPkg} (${section}.${depName}): '${verStr}' is stale or pre-release (see EGGYSH_LATEST_VERSION_POLICY.md)`
+          )
+        }
+      }
+    }
+  } catch {
+    driftErrors.push(`${repoName}/${relPkg}: invalid JSON`)
+  }
+}
+
 if (existsSync(join(CLI_SRC, 'github.ts'))) {
   const cliGithub = readFileSync(join(CLI_SRC, 'github.ts'), 'utf8')
   if (!cliGithub.includes('Object.hasOwn(KNOWN_EGGY_GITHUB_APPS,')) {

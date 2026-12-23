@@ -246,6 +246,7 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
    - Never interpolate untrusted GitHub event expressions (\`github.event.issue.title\`, \`github.event.issue.body\`, \`github.event.pull_request.title\`, \`github.event.pull_request.body\`, \`github.event.comment.body\`, \`github.head_ref\`) directly inside \`run:\` shell scripts. Pass values exclusively through \`env:\` variables or verified Node 24 actions.
 4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
    - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates with a ${cooldownDays}-day supply-chain cooldown targeting \`${dependabotTarget}\` active.
+   - **Official Eggy First-Party Latest-Version Auto-Update (\`https://github.com/eggysh\`):** Exempt \`eggysh/*\` (GitHub Actions) and \`@eggysh/*\` (npm \`package.json\` dependencies) from third-party cooldown via \`cooldown.exclude\` and isolate them in dedicated \`groups.eggysh\` entries so official stable Eggy updates fast-track automatically; always invoke \`npx --yes @eggysh/cli@latest\` when \`eggy\` is not installed globally.
 5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`):**
    - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
@@ -346,6 +347,40 @@ if (existsSync(envExampleFull)) {
     )
   ) {
     fail(".env.example: contains a real-looking credential or private key; use safe placeholders only.");
+  }
+}
+
+const dependabotFull = join(ROOT_DIR, ".github/dependabot.yml");
+if (existsSync(dependabotFull)) {
+  const depTxt = readFileSync(dependabotFull, "utf8");
+  if (
+    !/cooldown:[\\s\\S]*?exclude:/m.test(depTxt) ||
+    !depTxt.includes('"eggysh/*"') ||
+    !depTxt.includes('"@eggysh/*"') ||
+    !/^\\s+eggysh:\\s*$/m.test(depTxt)
+  ) {
+    fail('.github/dependabot.yml: must exempt "eggysh/*" and "@eggysh/*" from cooldown and isolate them in dedicated eggysh groups so official Eggy releases auto-update immediately.');
+  }
+}
+
+const pkgJsonFull = join(ROOT_DIR, "package.json");
+if (existsSync(pkgJsonFull)) {
+  try {
+    const pkg = JSON.parse(readFileSync(pkgJsonFull, "utf8"));
+    for (const section of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+      const map = pkg?.[section];
+      if (!map || typeof map !== "object") continue;
+      for (const [depName, depVer] of Object.entries(map)) {
+        if (!depName.startsWith("@eggysh/")) continue;
+        const verStr = String(depVer ?? "").trim();
+        if (verStr === "workspace:*" || verStr === "latest") continue;
+        if (/^[~^>=<\\s]*0\\.[0-2]\\./.test(verStr) || /-/.test(verStr)) {
+          fail(\`package.json (\${section}.\${depName}): '\${verStr}' is stale or pre-release; official @eggysh/* dependencies must track the latest stable version.\`);
+        }
+      }
+    }
+  } catch {
+    fail("package.json: invalid JSON.");
   }
 }
 

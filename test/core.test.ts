@@ -47,6 +47,7 @@ import {
   isDependabotPrSafeMinorOrPatch,
   isDependabotPromoteScheduleDue,
   isDependabotSecurityPrTargetingMain,
+  isOfficialEggyFirstPartyDependabotUpdate,
   isSafeDependabotAutoMergeFilePath,
   isTrustedBotPullRequest,
   normalizeBrokerUrl,
@@ -422,6 +423,79 @@ test('dependabot virtual draft pool config, security PR retarget guard, grouped 
   assert.equal(dependabotFile.includes('- "dependencies"'), true)
   assert.match(dependabotFile, /cooldown:\n\s+default-days: 7\n\s+exclude:\n\s+- "eggysh\/\*"/)
   assert.match(dependabotFile, /cooldown:\n\s+default-days: 7\n\s+exclude:\n\s+- "@eggysh\/\*"/)
+  assert.match(dependabotFile, /groups:\n\s+eggysh:\n\s+patterns:\n\s+- "eggysh\/\*"/)
+  assert.match(dependabotFile, /groups:\n\s+eggysh:\n\s+patterns:\n\s+- "@eggysh\/\*"/)
+
+  // Official Eggy first-party stable Dependabot classifier & zero-soak promotion guard
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump eggysh/gitops from 0.1.2 to 0.3.0',
+    }),
+    true
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump @eggysh/cli from 0.3.0 to 1.0.0',
+    }),
+    true
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump the eggysh group across 1 directory with 2 updates',
+      body: 'Updates `@eggysh/core` from 0.2.0 to 0.3.0\nUpdates `@eggysh/cli` from 0.2.0 to 0.3.0',
+    }),
+    true
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump @eggysh/core from 0.3.0 to 0.4.0-rc.1',
+    }),
+    false
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump the eggysh group with 2 updates',
+      body: 'Updates `@eggysh/core` from 0.2.0 to 0.3.0\nUpdates `hono` from 0.1.0 to 0.2.0',
+    }),
+    false
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps)!: bump @eggysh/core from 0.3.0 to 1.0.0',
+    }),
+    false
+  )
+  const eggyFastTrackGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [
+      {
+        filename: '.github/workflows/pr.yml',
+        patch: '+      - uses: eggysh/gitops@587828086e617cb3d7e6e7f704deca8ca405d4ab # v0.3.0',
+      },
+    ],
+    commitMessages: ['chore(deps): bump eggysh/gitops from 0.1.2 to 0.3.0'],
+    latestPoolCommitAt: new Date().toISOString(),
+    nowUtc: new Date(),
+    policy: resolveDependabotPromoteConfig({ mode: 'auto-merge', poolSoakHours: 24 }),
+  })
+  assert.equal(eggyFastTrackGuard.isEggyFirstPartyOnly, true)
+  assert.equal(eggyFastTrackGuard.safeForAutoMerge, true)
+  assert.deepEqual(eggyFastTrackGuard.reasons, [])
+
+  const eggyUnpinnedBlocked = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [
+      {
+        filename: '.github/workflows/pr.yml',
+        patch: '+      - uses: eggysh/gitops@v0.3.0',
+      },
+    ],
+    commitMessages: ['chore(deps): bump eggysh/gitops from 0.1.2 to 0.3.0'],
+    latestPoolCommitAt: new Date().toISOString(),
+    nowUtc: new Date(),
+    policy: resolveDependabotPromoteConfig({ mode: 'auto-merge', poolSoakHours: 24 }),
+  })
+  assert.equal(eggyUnpinnedBlocked.isEggyFirstPartyOnly, true)
+  assert.equal(eggyUnpinnedBlocked.safeForAutoMerge, false)
+  assert.ok(eggyUnpinnedBlocked.reasons.includes('unpinned-workflow-action:.github/workflows/pr.yml'))
 
   const vercelDeployment = buildStandardVercelGitDeploymentEnabled()
   assert.equal(vercelDeployment['dependabot/**'], false)
@@ -2484,7 +2558,7 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   assert.match(secTsx, /hasSavedRecoveryCodes/)
   assert.match(secTsx, /disabled=\{!hasSavedRecoveryCodes\}/)
   assert.match(secTsx, /I&apos;ve Saved My Backup Codes/)
-  assert.match(secTsx, /variant=\{item\.done \? 'secondary' : 'default'\}/)
+  assert.match(secTsx, /variant=\{item\.done \? 'secondary' : 'outline'\}/)
   assert.match(secTsx, /variant=\{active \? 'outline' : 'default'\}/)
   assert.match(secTsx, /\/ 4 Complete/)
   assert.match(secTsx, /Active \(10\/10 codes\)/)
@@ -2800,6 +2874,19 @@ test('@eggysh/core fullstack Backoffice default, preset round-trip & HTML Owner 
     scaffoldFiles.get('apps/backoffice/components/views/audit-tab.tsx') ?? '',
     /<Table className="min-w-\[600px\]">/
   )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/cookies-tab.tsx') ?? '',
+    /<Table className="min-w-\[700px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/backoffice-console-shell.tsx') ?? '',
+    /id: 'cookies', label: 'Cookies & Consent'/
+  )
+  const boTypesSrc = scaffoldFiles.get('apps/backoffice/lib/backoffice-types.ts') ?? ''
+  assert.match(boTypesSrc, /users:\s*\[\]/)
+  assert.match(boTypesSrc, /tickets:\s*\[\]/)
+  assert.match(boTypesSrc, /incidents:\s*\[\]/)
+  assert.match(boTypesSrc, /cookies:\s*\[\]/)
 })
 
 test('email notification preferences default to GDPR/CASL-compliant opt-in for broadcasts', async () => {
