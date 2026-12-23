@@ -1823,6 +1823,11 @@ test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI desi
   assert.match(uiBlocks, /export function MobileRightActivityTrigger\(/)
   assert.match(uiBlocks, /defaultOpen=\{false\}/)
   assert.match(uiBlocks, /side="right"/)
+  assert.match(uiBlocks, /freshRecoveryCodes/)
+  assert.match(uiBlocks, /hasSavedRecoveryCodes/)
+  assert.match(uiBlocks, /Download \.txt/)
+  assert.match(uiBlocks, /disabled=\{!hasSavedRecoveryCodes \|\| anyPasskeyBusy\}/)
+  assert.match(uiBlocks, /I&apos;ve Saved My Backup Codes/)
   assert.match(fullstackMd, /Zero Env Badges in Headers/)
   assert.match(fullstackMd, /Zero Double Naming in Dashboard Header Left/)
   assert.match(fullstackMd, /Mandatory Collapsed-by-Default Right Activity Sidebar/)
@@ -2474,8 +2479,16 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   const s4 = secTsx.indexOf('Step 4 · Setup Passkey')
   assert.ok(s1 > 0 && s2 > s1 && s3 > s2 && s4 > s3)
   assert.match(secTsx, /24-hour Customer Service Window/)
+  assert.match(secTsx, /hasSavedRecoveryCodes/)
+  assert.match(secTsx, /disabled=\{!hasSavedRecoveryCodes\}/)
+  assert.match(secTsx, /I&apos;ve Saved My Backup Codes/)
+  assert.equal(secTsx.includes('ch.toUpperCase()'), false)
+  assert.equal(bootstrapScript.includes('text-transform:uppercase'), false)
 
   const loginTsx = byPath.get('apps/backoffice/components/backoffice-login-shell.tsx')!
+  assert.match(loginTsx, /const anyAuthBusy = submitting \|\| passkeySubmitting \|\| oauthRedirecting/)
+  assert.match(loginTsx, /const anyMfaBusy = submitting \|\| passkeySubmitting \|\| sendingPhoneOtp/)
+  assert.equal(loginTsx.includes('channel.toUpperCase()'), false)
   const pkIdx = loginTsx.indexOf('Sign in with a Passkey')
   const gIdx = loginTsx.indexOf('Continue with Google')
   const pwIdx = loginTsx.indexOf('Continue to Backoffice')
@@ -2762,5 +2775,27 @@ test('@eggysh/core fullstack Backoffice default, preset round-trip & HTML Owner 
   assert.match(
     scaffoldFiles.get('apps/backoffice/components/views/audit-tab.tsx') ?? '',
     /<Table className="min-w-\[600px\]">/
+  )
+})
+
+test('email notification preferences default to GDPR/CASL-compliant opt-in for broadcasts', async () => {
+  const {
+    DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES,
+    DEFAULT_USER_NOTIFICATION_PREFERENCES,
+    EMAIL_SUBSCRIPTION_TOPICS,
+    OPTIONAL_EMAIL_PREFERENCE_KEYS,
+  } = await import('../src/notification-types.ts')
+
+  assert.deepEqual([...EMAIL_SUBSCRIPTION_TOPICS], ['releases', 'status'])
+  assert.equal(OPTIONAL_EMAIL_PREFERENCE_KEYS.length, 5)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.securityAndBillingLocked, true)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.loginAlertsEnabled, true)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.workspaceActivityEnabled, true)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.supportUpdatesEnabled, true)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.releaseUpdatesEnabled, false)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.statusAlertsEnabled, false)
+  assert.deepEqual(
+    DEFAULT_USER_NOTIFICATION_PREFERENCES.emailPreferences,
+    DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES
   )
 })
