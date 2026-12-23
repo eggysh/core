@@ -1792,6 +1792,29 @@ test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI desi
   assert.match(designMd, /3-Pane Documentation Surface Architecture/)
   assert.match(designMd, /Left Nav \(Main Documentation Navigation\)/)
   assert.match(designMd, /Right Nav \(Sub-Navigation & Smooth Scroll Up \/ Down\)/)
+  assert.match(designMd, /Zero Environment \/ Stage Indicators in Any Header/)
+  assert.match(designMd, /Zero Double Naming in Dashboard Header Left/)
+  assert.match(designMd, /Mandatory Collapsible Right Activity Sidebar/)
+  assert.match(designMd, /Universal Standardized `SiteLegalFooter`/)
+  assert.equal(designMd.includes('non-production stage `<Badge />`'), false)
+  assert.equal(designMd.includes('environment switcher `<DropdownMenu />`'), false)
+
+  const blueprintFiles = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('fullstack'),
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const uiBlocks = blueprintFiles.find((f) => f.path === 'eggy/scaffolding/fullstack-ui-blocks.tsx')?.content ?? ''
+  const fullstackMd = blueprintFiles.find((f) => f.path === 'eggy/FULLSTACK_APP_BLUEPRINT.md')?.content ?? ''
+  const agentsMd = blueprintFiles.find((f) => f.path === 'AGENTS.md')?.content ?? ''
+  assert.match(uiBlocks, /export function DashboardPageHeader\(/)
+  assert.match(uiBlocks, /export function RightActivitySidebarBoundary\(/)
+  assert.match(uiBlocks, /export function MobileRightActivityTrigger\(/)
+  assert.match(uiBlocks, /defaultOpen=\{false\}/)
+  assert.match(uiBlocks, /side="right"/)
+  assert.match(fullstackMd, /Zero Env Badges in Headers/)
+  assert.match(fullstackMd, /Zero Double Naming in Dashboard Header Left/)
+  assert.match(fullstackMd, /Mandatory Collapsed-by-Default Right Activity Sidebar/)
+  assert.match(agentsMd, /default-collapsed `defaultOpen=\{false\}` Right Activity Sidebar/)
 })
 
 test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP push', async () => {

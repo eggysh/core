@@ -1384,7 +1384,7 @@ changelog:
     ]
     if (validShadcn) {
       ruleItems.push(
-        `${ruleItems.length + 1}. **Immutable UI Design System (\`eggy/DESIGN_SYSTEM.md\` — \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`).** Every UI change MUST strictly obey \`eggy/DESIGN_SYSTEM.md\` and pass \`node scripts/verify-design-system.mjs\`.`
+        `${ruleItems.length + 1}. **Immutable UI Design System & Shell Standards (\`eggy/DESIGN_SYSTEM.md\` — \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`).** Every UI change MUST strictly obey \`eggy/DESIGN_SYSTEM.md\` (zero env/stage badges or switchers in any header; zero app-name double naming in header breadcrumbs when a left sidebar already displays the app name; standardized \`SiteLegalFooter\` across every route including error/not-found boundaries; and a default-collapsed \`defaultOpen={false}\` Right Activity Sidebar for Notifications + Chatbox on every authenticated workspace/backoffice shell) and pass \`node scripts/verify-design-system.mjs\`.`
       )
     }
     if (hasNextJs) {
@@ -1464,7 +1464,7 @@ ${ruleItems.join('\n')}
 
 # Web Application UI Rule (\`apps/web\`)
 
-All pages, layouts, charts, and components in \`apps/web\` MUST strictly follow \`eggy/DESIGN_SYSTEM.md\` (official \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`, \`pointer: ${validShadcn.pointer}\`)${webAgentsNextTail} Whenever a completed prompt modifies any file, finish by running \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\`) from the repository root without pushing (\`1 prompt completed = 1 new local commit\`).
+All pages, layouts, charts, and components in \`apps/web\` MUST strictly follow \`eggy/DESIGN_SYSTEM.md\` (official \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`, \`pointer: ${validShadcn.pointer}\`, zero env/stage badges in headers, zero app-name double naming in header breadcrumbs, standardized \`SiteLegalFooter\` across all routes, and a default-collapsed Right Activity Sidebar for Notifications & Chatbox on workspace/backoffice shells)${webAgentsNextTail} Whenever a completed prompt modifies any file, finish by running \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\`) from the repository root without pushing (\`1 prompt completed = 1 new local commit\`).
 `
       })
 
