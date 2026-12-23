@@ -599,6 +599,14 @@ export function encodeQrCodeMatrix(text: string): {
   return { size, version: spec.version, modules }
 }
 
+const SAFE_QR_SVG_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch)\([0-9.,%\s/+-]{1,64}\)|[a-zA-Z]{3,24}|currentColor|transparent)$/
+
+function sanitizeQrSvgColor(raw: string | undefined, fallback: string): string {
+  const candidate = String(raw ?? '').trim()
+  return SAFE_QR_SVG_COLOR_RE.test(candidate) ? candidate : fallback
+}
+
 export function renderQrCodeSvg(
   text: string,
   options?: {
@@ -609,11 +617,17 @@ export function renderQrCodeSvg(
   }
 ): string {
   const { size, modules } = encodeQrCodeMatrix(text)
-  const margin = options?.marginModules ?? 4
-  const dark = options?.darkColor ?? '#09090b'
-  const light = options?.lightColor ?? '#ffffff'
+  const rawMargin = options?.marginModules ?? 4
+  const margin = Number.isFinite(rawMargin)
+    ? Math.max(0, Math.min(32, Math.floor(rawMargin)))
+    : 4
+  const dark = sanitizeQrSvgColor(options?.darkColor, '#09090b')
+  const light = sanitizeQrSvgColor(options?.lightColor, '#ffffff')
   const viewSize = size + margin * 2
-  const px = options?.pixelSize ?? 220
+  const rawPx = options?.pixelSize ?? 220
+  const px = Number.isFinite(rawPx)
+    ? Math.max(32, Math.min(2048, Math.floor(rawPx)))
+    : 220
 
   const pathParts: string[] = []
   for (let r = 0; r < size; r++) {

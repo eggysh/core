@@ -109,6 +109,8 @@ export function validateBackendConfiguration(
     orm = assertBackendEnum(input.orm, BACKEND_ORMS, 'orm')
   } else if (database === 'none') {
     orm = 'none'
+  } else if (database === 'redis') {
+    orm = 'upstash-sdk'
   } else if (database === 'mongodb') {
     orm = 'prisma'
   } else {
@@ -128,6 +130,8 @@ export function validateBackendConfiguration(
     databaseProvider = 'supabase'
   } else if (database === 'mongodb') {
     databaseProvider = 'mongodb-atlas'
+  } else if (database === 'redis') {
+    databaseProvider = 'upstash-redis'
   } else {
     databaseProvider = 'self-hosted'
   }
@@ -155,6 +159,30 @@ export function validateBackendConfiguration(
   if (databaseProvider === 'mongodb-atlas' && database !== 'mongodb') {
     throw new GitOpsError(
       `Invalid backend configuration: databaseProvider 'mongodb-atlas' requires database 'mongodb' (got '${database}').`
+    )
+  }
+  if (
+    (databaseProvider === 'upstash-redis' || databaseProvider === 'redis-cloud') &&
+    database !== 'redis'
+  ) {
+    throw new GitOpsError(
+      `Invalid backend configuration: databaseProvider '${databaseProvider}' requires database 'redis' (got '${database}').`
+    )
+  }
+  if ((orm === 'ioredis' || orm === 'upstash-sdk' || orm === 'node-redis') && database !== 'redis') {
+    throw new GitOpsError(
+      `Invalid backend configuration: Redis client '${orm}' requires database 'redis' (got '${database}').`
+    )
+  }
+  if (
+    database === 'redis' &&
+    orm !== 'ioredis' &&
+    orm !== 'upstash-sdk' &&
+    orm !== 'node-redis' &&
+    orm !== 'none'
+  ) {
+    throw new GitOpsError(
+      `Invalid backend configuration: database 'redis' requires 'ioredis', 'upstash-sdk', 'node-redis', or 'none' (got '${orm}').`
     )
   }
   if (orm === 'mongoose' && database !== 'mongodb') {
@@ -220,7 +248,7 @@ export function validateBackendConfiguration(
   }
 }
 
-const PRISMA_PROVIDER_MAP: Record<Exclude<BackendDatabase, 'none'>, string> = {
+const PRISMA_PROVIDER_MAP: Record<Exclude<BackendDatabase, 'none' | 'redis'>, string> = {
   postgres: 'postgresql',
   mysql: 'mysql',
   sqlite: 'sqlite',
@@ -305,7 +333,7 @@ export function buildNestCliJsonContent(rawCfg: BackendConfiguration): string {
 
 export function buildPrismaSchemaContent(rawCfg: BackendConfiguration): string {
   const cfg = validateBackendConfiguration(rawCfg)
-  if (cfg.database === 'none' || cfg.orm !== 'prisma') {
+  if (cfg.database === 'none' || cfg.database === 'redis' || cfg.orm !== 'prisma') {
     return ''
   }
   const prismaProvider = PRISMA_PROVIDER_MAP[cfg.database]
@@ -516,7 +544,7 @@ ${idField}
 
 export function buildPrismaConfigTsContent(rawCfg: BackendConfiguration): string {
   const cfg = validateBackendConfiguration(rawCfg)
-  if (cfg.database === 'none' || cfg.orm !== 'prisma') {
+  if (cfg.database === 'none' || cfg.database === 'redis' || cfg.orm !== 'prisma') {
     return ''
   }
   const fallbackUrl =
@@ -647,7 +675,7 @@ export function buildBackendVercelJsonContent(
 export function buildBackendCoolifyDockerfile(rawCfg: BackendConfiguration): string {
   const cfg = validateBackendConfiguration(rawCfg)
   const prismaStep =
-    cfg.database !== 'none' && cfg.orm === 'prisma'
+    cfg.database !== 'none' && cfg.database !== 'redis' && cfg.orm === 'prisma'
       ? '\nRUN pnpm --filter api db:generate 2>/dev/null || npx prisma generate 2>/dev/null || true'
       : ''
   const copyBlock = cfg.monorepo
@@ -1722,6 +1750,21 @@ export function buildBackendDatabaseEnvLines(rawCfg: BackendConfiguration): stri
       'DATABASE_URL="postgresql://root@localhost:26257/defaultdb?sslmode=disable"'
     ])
   }
+  if (cfg.database === 'redis') {
+    return appendEcosystem(
+      cfg.databaseProvider === 'upstash-redis'
+        ? [
+            '# Upstash Serverless Redis (REST & TLS)',
+            'UPSTASH_REDIS_REST_URL=',
+            'UPSTASH_REDIS_REST_TOKEN=',
+            'REDIS_URL="rediss://default:[PASSWORD]@[HOST].upstash.io:6379"'
+          ]
+        : [
+            `# Redis (${cfg.databaseProvider})`,
+            'REDIS_URL="redis://localhost:6379"'
+          ]
+    )
+  }
   return appendEcosystem([
     `# SQL Server (${cfg.databaseProvider})`,
     'DATABASE_URL="sqlserver://localhost:1433;database=app;user=sa;password=ChangeMe123!;encrypt=true"'
@@ -1790,7 +1833,7 @@ ${dbSummary}
    - Controllers MUST return serializable payloads or inject \`@Res({ passthrough: true })\` (**raw non-passthrough \`@Res()\` is strictly forbidden**).
    - Disable \`x-powered-by\`, configure \`trust proxy\`, emit security headers (\`Strict-Transport-Security\`, \`X-Content-Type-Options: nosniff\`, \`X-Frame-Options: DENY\`), restrict CORS to explicit origins, and pass \`{ bodyParser: false, rawBody: true }\` to \`NestFactory.create\` before calling \`app.useBodyParser(...)\` so Express's default \`100kb\` parser never runs ahead of custom limits while preserving \`rawBody\` for constant-time webhook HMAC verification.
 3. **Database, Migrations, Transactions, & Secret Safety:**
-   - Never hardcode credentials or commit \`.env\` / \`.env.local\` files.${cfg.databaseProvider === 'supabase' ? ' Use pooled `DATABASE_URL` (`:6543?pgbouncer=true`) with bounded serverless pool size (`max: 1` on Vercel) at runtime and `DIRECT_URL` (`:5432`) for migrations.' : ''}${cfg.orm === 'prisma' && cfg.database !== 'none' ? `\n   - Commit deterministic SQL migrations under \`${prismaDir}/migrations/\` (\`migration_lock.toml\`), deploy production schema changes via \`prisma migrate deploy\` (never \`prisma db push\` in production), wrap multi-step writes in \`prisma.$transaction(...)\`, and expose a live \`SELECT 1\` (\`$queryRaw\`) readiness probe.` : ''}
+   - Never hardcode credentials or commit \`.env\` / \`.env.local\` files.${cfg.databaseProvider === 'supabase' ? ' Use pooled `DATABASE_URL` (`:6543?pgbouncer=true`) with bounded serverless pool size (`max: 1` on Vercel) at runtime and `DIRECT_URL` (`:5432`) for migrations.' : ''}${cfg.orm === 'prisma' && cfg.database !== 'none' && cfg.database !== 'redis' ? `\n   - Commit deterministic SQL migrations under \`${prismaDir}/migrations/\` (\`migration_lock.toml\`), deploy production schema changes via \`prisma migrate deploy\` (never \`prisma db push\` in production), wrap multi-step writes in \`prisma.$transaction(...)\`, and expose a live \`SELECT 1\` (\`$queryRaw\`) readiness probe.` : ''}
 4. **Serverless Deployment & Cold-Start Resilience (\`${cfg.deployment}\`):** Keep serverless entrypoints free of unconditional \`app.listen(...)\` loops, cache the initialized NestJS HTTP adapter across warm invocations, \`await\` audit/database writes before returning responses, and evict rejected cold-start promises inside \`.catch((err) => { cachedListenerPromise = null; throw err })\`.
 `
 }
@@ -1798,7 +1841,7 @@ ${dbSummary}
 export function buildVerifyBackendArchitectureScript(rawCfg: BackendConfiguration): string {
   const cfg = validateBackendConfiguration(rawCfg)
   const expectedPrismaProvider =
-    cfg.database !== 'none' && cfg.orm === 'prisma' ? PRISMA_PROVIDER_MAP[cfg.database] : null
+    cfg.database !== 'none' && cfg.database !== 'redis' && cfg.orm === 'prisma' ? PRISMA_PROVIDER_MAP[cfg.database] : null
   const prismaSchemaPath = cfg.monorepo ? 'apps/api/prisma/schema.prisma' : 'prisma/schema.prisma'
   const prismaConfigPath = cfg.monorepo ? 'apps/api/prisma.config.ts' : 'prisma.config.ts'
   const prismaMigrationLockPath = cfg.monorepo

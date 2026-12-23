@@ -4099,6 +4099,110 @@ export function registerEggyPresetTokenPayload(
   }
 }
 
+const PRESET_REGISTRY_REBIND_RE =
+  /\.(?:nip|sslip|xip|localtest|lvh)\.me$|\.(?:nip|sslip|xip)\.io$/i
+
+function isDisallowedPresetRegistryHost(rawHost: string): boolean {
+  let host = String(rawHost || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+  while (host.endsWith('.')) host = host.slice(0, -1)
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
+    PRESET_REGISTRY_REBIND_RE.test(host)
+  ) {
+    return true
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1])
+    const b = Number(ipv4Match[2])
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    )
+  }
+  if (host.includes(':')) {
+    const noZone = host.split('%')[0] ?? ''
+    const lastColon = noZone.lastIndexOf(':')
+    const lastPart = noZone.slice(lastColon + 1)
+    let normalized = noZone
+    if (lastPart.includes('.')) {
+      const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lastPart)
+      if (!m) return true
+      const o = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]
+      if (o.some((n) => n > 255)) return true
+      normalized = `${noZone.slice(0, lastColon + 1)}${((o[0]! << 8) | o[1]!).toString(16)}:${((o[2]! << 8) | o[3]!).toString(16)}`
+    }
+    const halves = normalized.split('::')
+    if (halves.length > 2) return true
+    const parseHalf = (h: string): number[] | null => {
+      if (!h) return []
+      const res: number[] = []
+      for (const p of h.split(':')) {
+        if (!/^[0-9a-f]{1,4}$/i.test(p)) return null
+        res.push(Number.parseInt(p, 16))
+      }
+      return res
+    }
+    const head = parseHalf(halves[0]!)
+    const rest = halves.length === 2 ? parseHalf(halves[1]!) : []
+    if (!head || !rest) return true
+    const explicit = head.length + rest.length
+    const groups =
+      halves.length === 1
+        ? explicit === 8
+          ? head
+          : null
+        : explicit <= 7
+          ? [...head, ...new Array<number>(8 - explicit).fill(0), ...rest]
+          : null
+    if (!groups) return true
+    const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0] = groups
+    const isPrivateV4Hi = (hi: number) => {
+      const a = hi >> 8
+      const b = hi & 0xff
+      return (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 100 && b >= 64 && b <= 127) ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        a >= 224
+      )
+    }
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0 || g5 === 0xffff)) {
+      return g5 === 0 && g6 === 0 ? true : isPrivateV4Hi(g6)
+    }
+    if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      return isPrivateV4Hi(g6)
+    }
+    if (g0 === 0x2002) {
+      return isPrivateV4Hi(g1)
+    }
+    return (
+      (g0 & 0xfe00) === 0xfc00 ||
+      (g0 & 0xffc0) === 0xfe80 ||
+      (g0 & 0xffc0) === 0xfec0 ||
+      (g0 & 0xff00) === 0xff00
+    )
+  }
+  return false
+}
+
 function resolveSafePresetRegistryEndpointBase(rawBaseUrl?: string): string {
   const candidate = String(rawBaseUrl ?? '').trim()
   if (!candidate) {
@@ -4123,6 +4227,11 @@ function resolveSafePresetRegistryEndpointBase(rawBaseUrl?: string): string {
     !(parsed.protocol === 'http:' && isLoopback)
   ) {
     throw new Error('Eggy Preset Registry URL must use HTTPS.')
+  }
+  if (!isLoopback && isDisallowedPresetRegistryHost(host)) {
+    throw new Error(
+      'Eggy Preset Registry URL points to a disallowed private or rebinding host.'
+    )
   }
   return parsed.origin.replace(/\/+$/, '')
 }

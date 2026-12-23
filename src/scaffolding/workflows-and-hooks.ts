@@ -350,9 +350,8 @@ jobs:
                 if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
                   echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging release via 'npm stage publish'. Approve with 'eggy npm approve' (or run 'eggy npm trust' once to enable hands-free direct OIDC publishing forever)."
                   npm stage publish "$TARBALL_PATH" --access public
-                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
-                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Run 'eggy npm trust' once locally (zero browser /access setup) or configure NPM_TOKEN."
                 else
+                  echo "::error::npmjs.com publish failed (exit $NPM_PUB_STATUS). Run 'eggy npm trust' once locally to configure tokenless GitHub Actions OIDC Trusted Publishing or set NPM_TOKEN."
                   exit "$NPM_PUB_STATUS"
                 fi
               fi

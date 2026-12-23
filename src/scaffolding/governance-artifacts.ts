@@ -1565,8 +1565,9 @@ ${copilotPresetBullets}
     hotfixBranch,
     dependabotPoolBranch: effectiveDependabot.dependabotPoolBranch,
     requiredStatusChecks: ['validate', ...safeChecks.filter((c) => c !== 'validate')],
-    statusCheckIntegrationId: parsedPreviewAppId ?? GITHUB_ACTIONS_INTEGRATION_ID,
-    eggyAppId: parsedPreviewAppId
+    statusCheckIntegrationId: GITHUB_ACTIONS_INTEGRATION_ID,
+    eggyAppId: parsedPreviewAppId,
+    gitopsMode: cfg.workflowMode === 'app' ? 'app' : 'actions'
   })
 
   out.push({

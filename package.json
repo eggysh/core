@@ -84,6 +84,10 @@
     "./github-client": {
       "types": "./dist/github-client.d.ts",
       "default": "./dist/github-client.js"
+    },
+    "./mfa-webauthn": {
+      "types": "./dist/mfa-webauthn.d.ts",
+      "default": "./dist/mfa-webauthn.js"
     }
   },
   "files": [

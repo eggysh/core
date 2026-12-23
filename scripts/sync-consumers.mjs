@@ -174,6 +174,55 @@ if (existsSync(CLI_SRC)) {
   )
 }
 
+// 3. Cross-repo semantic parity guards (eggysh/gitops SHA pin, DEFAULT_COMMIT_TYPES, Object.hasOwn)
+const GITOPS_ACTION_DIR = join(WORKSPACE_PARENT, 'gitops', 'action')
+const corePinsContent = readFileSync(
+  join(CORE_SRC, 'scaffolding', 'action-pins-and-config.ts'),
+  'utf8'
+)
+const coreGitopsRefMatch = corePinsContent.match(
+  /eggyshGitops:\s*'(eggysh\/gitops@[0-9a-f]{40}\s*#\s*v[^']+)'/
+)
+const canonicalGitopsRef = coreGitopsRefMatch?.[1] ?? null
+
+if (canonicalGitopsRef && existsSync(join(CLI_SRC, 'templates.ts'))) {
+  const cliTemplates = readFileSync(join(CLI_SRC, 'templates.ts'), 'utf8')
+  if (!cliTemplates.includes(canonicalGitopsRef)) {
+    driftErrors.push(
+      `cli/src/templates.ts GITOPS_REF does not match @eggysh/core (${canonicalGitopsRef})`
+    )
+  }
+}
+
+if (existsSync(join(CLI_SRC, 'github.ts'))) {
+  const cliGithub = readFileSync(join(CLI_SRC, 'github.ts'), 'utf8')
+  if (!cliGithub.includes('Object.hasOwn(KNOWN_EGGY_GITHUB_APPS,')) {
+    driftErrors.push(
+      'cli/src/github.ts resolveKnownEggyAppId must use Object.hasOwn(KNOWN_EGGY_GITHUB_APPS, ...) to prevent prototype-key lookup.'
+    )
+  }
+}
+
+if (existsSync(join(GITOPS_ACTION_DIR, 'gitops.mjs'))) {
+  const coreGitopsSrc = readFileSync(join(CORE_SRC, 'enums', 'gitflow.ts'), 'utf8')
+  const actionGitopsSrc = readFileSync(join(GITOPS_ACTION_DIR, 'gitops.mjs'), 'utf8')
+  const extractTypes = (src) => {
+    const m = src.match(/DEFAULT_COMMIT_TYPES\s*=\s*(?:Object\.freeze\(\s*)?\[([^\]]+)\]/)
+    if (!m) return []
+    return m[1]
+      .split(',')
+      .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
+      .filter(Boolean)
+  }
+  const coreTypes = extractTypes(coreGitopsSrc)
+  const actionTypes = extractTypes(actionGitopsSrc)
+  if (coreTypes.length === 0 || coreTypes.join(',') !== actionTypes.join(',')) {
+    driftErrors.push(
+      `DEFAULT_COMMIT_TYPES drift between core/src/enums/gitflow.ts (${coreTypes.join(',')}) and gitops/action/gitops.mjs (${actionTypes.join(',')})`
+    )
+  }
+}
+
 if (driftErrors.length > 0) {
   console.error('Single Source of Truth consumer parity check failed:')
   for (const err of driftErrors) {

@@ -9,6 +9,7 @@ import {
 import { MFA_METHOD_KINDS, type MfaMethodKind } from './enums/index.ts'
 import { AppHttpError } from './errors.ts'
 import type { PublicPhoneSecurityStatus } from './messaging-types.ts'
+import { getPublicSuffixLabelCount } from './presets/public-suffix-list.ts'
 import { renderQrCodeSvg } from './qr-svg.ts'
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
@@ -982,8 +983,10 @@ export function buildWellKnownWebAuthnPayload(
       const parsed = new URL(trimmed)
       if (parsed.protocol !== 'https:' || parsed.hostname === 'localhost') continue
       if (seenOrigins.has(parsed.origin)) continue
-      const parts = parsed.hostname.toLowerCase().replace(/\.$/, '').split('.')
-      const approxEtldLabel = parts.length >= 2 ? parts.slice(-2).join('.') : parts[0]!
+      const parts = parsed.hostname.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean)
+      const psLabelCount = getPublicSuffixLabelCount(parts)
+      if (parts.length <= psLabelCount) continue
+      const approxEtldLabel = parts.slice(-(psLabelCount + 1)).join('.')
       if (!seenEtldLabels.has(approxEtldLabel) && seenEtldLabels.size >= 5) {
         continue
       }
@@ -1090,6 +1093,8 @@ export function provisionAuthMfaSecrets(options: {
     }
   }
 
+  const candidateParts = candidateDomain.split('.').filter(Boolean)
+  const candidatePublicSuffixCount = getPublicSuffixLabelCount(candidateParts)
   const isPublicCustomDomain =
     Boolean(candidateDomain) &&
     candidateDomain !== 'localhost' &&
@@ -1097,11 +1102,17 @@ export function provisionAuthMfaSecrets(options: {
     !candidateDomain.endsWith('.vercel.app') &&
     !/^\d+\.\d+\.\d+\.\d+$/.test(candidateDomain) &&
     !candidateDomain.includes(':') &&
-    /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(candidateDomain)
+    /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(candidateDomain) &&
+    candidateParts.length > candidatePublicSuffixCount
 
   const configuredRpId = (existing.WEBAUTHN_RP_ID || '').trim().toLowerCase().replace(/\.$/, '')
-  const resolvedRpId =
-    configuredRpId || (isPublicCustomDomain ? candidateDomain.replace(/^(?:www|app)\./, '') : '')
+  const strippedCandidate = candidateDomain.replace(/^(?:www|app)\./, '')
+  const strippedParts = strippedCandidate.split('.').filter(Boolean)
+  const safeDefaultRpId =
+    strippedParts.length > getPublicSuffixLabelCount(strippedParts)
+      ? strippedCandidate
+      : candidateDomain
+  const resolvedRpId = configuredRpId || (isPublicCustomDomain ? safeDefaultRpId : '')
 
   let relatedOrigins = (existing.WEBAUTHN_RELATED_ORIGINS || '').trim()
   if (!relatedOrigins && resolvedRpId && isPublicCustomDomain) {

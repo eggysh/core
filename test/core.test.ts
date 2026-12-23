@@ -2175,3 +2175,104 @@ test('Tier-3 Zero-Sync-Commit primitives: bot sync PR validation, body sanitizat
   assert.doesNotMatch(picked.message, /Closes #90/)
   assert.match(picked.message, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
 })
+
+test('security hardening: IPv6/NAT64/localhost SSRF, redis backend preset, PSL WebAuthn, SVG/QR sanitization, and rulesets preview check binding', async () => {
+  const { isDisallowedNonLoopbackHost, buildOidcRequestUrl } = await import('../src/oidc-client.ts')
+  const { validateBackendConfiguration } = await import('../src/backend-preset.ts')
+  const { buildWellKnownWebAuthnPayload, provisionAuthMfaSecrets } = await import(
+    '../src/mfa-webauthn.ts'
+  )
+  const { validateAndSanitizeMarketplaceIconUpload } = await import(
+    '../src/presets/preset-catalogs.ts'
+  )
+  const { renderQrCodeSvg } = await import('../src/qr-svg.ts')
+
+  // 1. Canonical IPv6 / NAT64 / .localhost / wildcard-DNS SSRF blocking
+  assert.equal(isDisallowedNonLoopbackHost('[::7f00:1]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('[::a9fe:a9fe]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('[64:ff9b::a9fe:a9fe]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('localhost.'), true)
+  assert.equal(isDisallowedNonLoopbackHost('sub.localhost'), true)
+  assert.equal(isDisallowedNonLoopbackHost('7f000001.nip.io'), true)
+  assert.equal(isDisallowedNonLoopbackHost('api.github.com'), false)
+  assert.throws(
+    () => buildOidcRequestUrl('https://[::a9fe:a9fe]/token', 'https://api.eggy.sh'),
+    /disallowed private or rebinding host/
+  )
+
+  // 2. Redis backend configuration parity with @eggysh/cli
+  const redisCfg = validateBackendConfiguration({
+    database: 'redis',
+    orm: 'upstash-sdk',
+    databaseProvider: 'upstash-redis',
+  })
+  assert.equal(redisCfg.database, 'redis')
+  assert.equal(redisCfg.orm, 'upstash-sdk')
+  assert.equal(redisCfg.databaseProvider, 'upstash-redis')
+
+  // 3. PSL-aware WebAuthn related origins & RP ID guard
+  const doc = buildWellKnownWebAuthnPayload({
+    WEBAUTHN_RELATED_ORIGINS: [
+      'https://a.example.co.uk',
+      'https://b.other.co.uk',
+      'https://c.third.co.uk',
+      'https://d.fourth.co.uk',
+      'https://e.fifth.co.uk',
+      'https://f.sixth.co.uk',
+    ].join(','),
+  })
+  assert.equal(doc.origins.length, 5)
+  const badPublicSuffix = provisionAuthMfaSecrets({ customDomain: 'co.uk' })
+  assert.equal(badPublicSuffix.WEBAUTHN_RP_ID, undefined)
+
+  // 4. SVG entity & active-tag rejection + QR SVG color allowlist
+  const entityBypass = validateAndSanitizeMarketplaceIconUpload({
+    fileName: 'icon.svg',
+    mimeType: 'image/svg+xml',
+    contentBase64: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><a href="&#106;avascript:alert(1)">x</a></svg>',
+      'utf8'
+    ).toString('base64'),
+  })
+  assert.equal(entityBypass.valid, false)
+  const useBypass = validateAndSanitizeMarketplaceIconUpload({
+    fileName: 'icon.svg',
+    mimeType: 'image/svg+xml',
+    contentBase64: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><use href="#x"/></svg>',
+      'utf8'
+    ).toString('base64'),
+  })
+  assert.equal(useBypass.valid, false)
+  const qr = renderQrCodeSvg('otpauth://totp/Eggy:user@eggy.sh?secret=JBSWY3DPEHPK3PXP', {
+    darkColor: '" onload="alert(1)',
+    lightColor: '#ffffff',
+  })
+  assert.doesNotMatch(qr, /onload=/)
+  assert.match(qr, /fill="#09090b"/)
+
+  // 5. rulesets.preview.json binds 'test' check to GitHub Actions (15368) in app mode
+  const appCfg = {
+    ...createDefaultUserConfiguration('fullstack'),
+    workflowMode: 'app' as const,
+    githubAppId: '6149935',
+  }
+  const previewArtifacts = generateAllConfigurationArtifacts(appCfg)
+  const rulesetsPreview = JSON.parse(
+    previewArtifacts.find((f) => f.path === 'rulesets.preview.json')?.content ?? '[]'
+  ) as Array<{
+    name?: string
+    rules?: Array<{
+      type?: string
+      parameters?: {
+        required_status_checks?: Array<{ context?: string; integration_id?: number }>
+      }
+    }>
+  }>
+  const devRuleset = rulesetsPreview.find((r) => r.name === 'Eggy dev Protection')
+  const statusChecks =
+    devRuleset?.rules?.find((r) => r.type === 'required_status_checks')?.parameters
+      ?.required_status_checks ?? []
+  const testCheck = statusChecks.find((c) => c.context === 'test')
+  assert.equal(testCheck?.integration_id, 15368)
+})

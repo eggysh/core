@@ -1263,13 +1263,26 @@ export function validateAndSanitizeMarketplaceIconUpload(
     return { valid: false, error: 'SVG icon must contain a valid root <svg> element.' }
   }
 
+  const decodedForScan = svgText
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex: string) => {
+      const cp = Number.parseInt(hex, 16)
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&#(\d+);?/g, (_, dec: string) => {
+      const cp = Number.parseInt(dec, 10)
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+    })
+    .replace(/&(?:colon|tab|newline);/gi, (ent) =>
+      ent.toLowerCase() === '&colon;' ? ':' : ' '
+    )
+
   const forbiddenPatterns: ReadonlyArray<{ rx: RegExp; reason: string }> = [
     { rx: /<!DOCTYPE/i, reason: 'SVG must not contain <!DOCTYPE> declarations (XXE protection).' },
     { rx: /<!ENTITY/i, reason: 'SVG must not contain <!ENTITY> declarations (XXE protection).' },
     { rx: /<\?xml-stylesheet/i, reason: 'SVG must not load external XML stylesheets.' },
     {
-      rx: /<\s*\/?\s*(?:script|foreignObject|iframe|embed|object|applet|audio|video|meta|link|base)\b/i,
-      reason: 'SVG contains forbidden active elements (<script>, <foreignObject>, <iframe>, or <embed>).',
+      rx: /<\s*\/?\s*(?:script|foreignObject|iframe|embed|object|applet|audio|video|meta|link|base|use|set|animate|animateTransform|animateMotion|feImage|handler|listener)\b/i,
+      reason: 'SVG contains forbidden active or external-reference elements (<script>, <foreignObject>, <iframe>, <use>, <animate*>, or <feImage>).',
     },
     { rx: /\bon[a-z0-9_-]+\s*=/i, reason: 'SVG must not contain inline JavaScript event handlers (on*=).' },
     {
@@ -1285,13 +1298,13 @@ export function validateAndSanitizeMarketplaceIconUpload(
       reason: 'SVG must be self-contained without external http(s):// references.',
     },
     {
-      rx: /url\(\s*["']?\s*(?:https?:)?\/\//i,
-      reason: 'SVG styles must not load external http(s):// URLs.',
+      rx: /@import\b|url\(\s*["']?\s*(?:https?:)?\/\//i,
+      reason: 'SVG styles must not load external http(s):// URLs or @import rules.',
     },
   ]
 
   for (const rule of forbiddenPatterns) {
-    if (rule.rx.test(svgText)) {
+    if (rule.rx.test(svgText) || rule.rx.test(decodedForScan)) {
       return { valid: false, error: rule.reason }
     }
   }
