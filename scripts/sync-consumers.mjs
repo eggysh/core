@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Zero-dependency Single Source of Truth synchronizer & SHA-256 byte-parity verifier.
  *
  * Keeps `@eggysh/core` as the canonical Single Source of Truth while preserving:

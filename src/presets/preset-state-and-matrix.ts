@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   ZERO_DOMAIN_FALLBACK_MODES,
   type BackendDatabase,

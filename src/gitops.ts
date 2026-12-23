@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Pure, browser- and server-safe GitOps validation, configurable branch topology matrix,
  * trusted GitHub Bot rules, SemVer 2.0, and Conventional Commits changelog generator.
  */

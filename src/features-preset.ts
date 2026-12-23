@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   AI_PROVIDERS,
   ANALYTICS_PROVIDERS,
@@ -1522,7 +1527,7 @@ export function buildFeaturesGuideMarkdown(params: {
       '### Upgrading Later When You Purchase a Custom Domain',
       '',
       '1. Add your domain in **Resend Dashboard -> Domains** and publish the generated `MX` / `TXT` (SPF + DKIM) and `_dmarc` DNS records.',
-      '2. Update `RESEND_FROM_EMAIL="Your Brand <noreply@yourdomain.com>"` (and optional `RESEND_INBOUND_FORWARD_TO="you@gmail.com"` to forward all inbound emails). No code changes are required.'
+      '2. Update `RESEND_FROM_EMAIL="Your Brand <noreply@example.com>"` (and optional `RESEND_INBOUND_FORWARD_TO="you@example.com"` to forward all inbound emails). No code changes are required.'
     )
   }
 

@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 export * from './enums/index.ts'
 export * from './errors.ts'
 export * from './oauth-providers.ts'

@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   EGGY_PRIMARY_PROJECT_TYPES,
   EGGY_PROJECT_TYPES,
@@ -825,8 +830,9 @@ Every scaffolded application (Landing Page, Auth Pages, Dashboard Shell, Profile
      - **Middle (\`<SidebarContent>\`):** Empty spacer while collapsed (keeping \`BellIcon\` pinned top and \`BotIcon\` pinned bottom); renders the active Notifications feed or Chatbox panel when expanded.
      - **Bottom (\`<SidebarFooter>\`):** **Chatbox / AI Assistant** trigger (\`BotIcon\` with \`text-primary\` + label + \`<Badge variant="outline">Soon</Badge>\` when chatbox is not yet ready), **mandatory even before the chatbox backend is ready** (clicking opens an interactive AI Chatbox preview / coming-soon card with \`Back to Notifications\`).
      - **Mobile / Portrait Trigger (\`<MobileRightActivityTrigger />\`):** Rendered at the far right of \`DashboardPageHeader\` (\`md:hidden\`) with \`BotIcon\` (\`text-primary\`) and unread count badge (\`99+\` cap) to open the Right Activity Sidebar drawer on narrow screens.
-4. **Dual-Surface Root UX (Brand -> Landing Page), Clean Left Sidebar Footer, & Strict \`shadcn\` \`variant="inset"\` Backdrop/Radius Integrity:**
-   - Clicking the top-left Brand Mark in the authenticated Dashboard Sidebar switches \`root_surface=landing\` and navigates to the Landing Page (\`/\`), while clicking \`"Open Dashboard"\` switches \`root_surface=dashboard\` and opens the primary workspace view directly.
+4. **Top-Left Brand Click -> Landing Page (\`100% Mandatory\`), Zero Redundant Sidebar \`Surfaces\` Menus, Clean Left Sidebar Footer, & Strict \`shadcn\` \`variant="inset"\` Backdrop/Radius Integrity:**
+   - **Top-Left Brand Always Navigates to Landing Page:** Clicking the top-left full-circle \`BrandMark\` + App/Surface Name in **ANY** left \`<SidebarHeader>\` OR **ANY** standalone/auth/legal/error \`<header>\` **MUST** navigate directly to the Landing Page (\`/surface?to=landing\` or \`resolveStudioLandingNavigationUrl\`, \`tooltip="Back to Landing Page"\`) — NEVER switch an internal tab or trap an authenticated user on the dashboard.
+   - **Zero Redundant Sibling-Surface / External Ecosystem Menus in Left \`<Sidebar>\`:** Left \`<SidebarContent>\` is strictly reserved for in-app navigation of the current surface. NEVER add a \`Surfaces\` or \`Ecosystem\` sibling-app link group (\`Studio\`, \`Docs\`, \`Support\`, \`Status\`) at the bottom of Left \`<SidebarContent>\` because \`<SiteLegalFooter />\` already renders sibling surface links on every page.
    - Sidebar bottom metadata displays \`v<version>\` aligned left and lowercase runtime stage (\`local\`, \`dev\`, \`stg\`, \`hot\`) aligned right without cards, badges, or dot separators — and hides the stage label completely in \`production\`.
    - **Strict \`Sidebar variant="inset"\` Overscroll Backdrop & Corner Radius:** Whenever an app renders \`<Sidebar variant="inset">\`, its root \`app/layout.tsx\` **MUST** declare \`has-data-[variant=inset]:bg-sidebar\` on **both** \`<html>\` and \`<body>\` so macOS/iOS elastic overscroll never exposes a contrasting black/white \`bg-background\` strip behind the inset shell. Never override \`<SidebarInset>\` with \`min-h-svh\`, \`min-h-screen\`, \`rounded-none\`, or \`m-0\` (preserve official \`shadcn\` \`md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:rounded-xl\`); keep \`md:rounded-t-xl\` on the sticky \`<header>\` inside \`<SidebarInset>\` and \`md:rounded-b-xl\` on \`<SiteLegalFooter variant="dashboard">\`.
 5. **${cfg.font === 'outfit' ? '100% Pure `shadcn/ui` Primitives + `Outfit` 1px Optical Baseline (`data-font-sans="outfit"`)' : `100% Pure Untouched \`shadcn/ui\` Default Controls (\`${cfg.font}\`)`}:**
@@ -843,7 +849,9 @@ Every scaffolded application (Landing Page, Auth Pages, Dashboard Shell, Profile
 8. **Horizontal-Scrollable \`<TabsList>\`, Portrait Sidebar Auto-Close & Instant Client-Side View Switching:**
    - Every horizontal \`<TabsList>\` **MUST** remain single-row and horizontally scrollable in portrait/mobile (\`max-w-full justify-start flex-nowrap overflow-x-auto overflow-y-hidden\` with \`shrink-0\` \`<TabsTrigger>\` items) so overflowing tabs never wrap or spill below the tab bar.
    - Clicking any sidebar menu item in portrait mode **MUST** automatically close (\`setOpenMobile(false)\`) or collapse (\`setOpen(false)\`) the sidebar once the target view finishes loading, and dashboard route transitions should switch views instantaneously on the client with a shared SWR snapshot cache (wiped on logout/401) while keeping \`page.tsx\` and \`layout.tsx\` as fast \`React.cache\` Server Component auth guards.
-9. **Multi-Column Form Row Control Alignment (\`min-h-5\` + \`min-w-0 content-start\`), Flex \`<Label>\` \`<span>\` Hygiene & \`@container\` Queries:**
+9. **Universal Width & Height Scrollability, Strict \`<CardHeader>\` + \`<CardAction>\`, Multi-Column Form Row Alignment (\`min-h-5\` + \`min-w-0 content-start\`), Flex \`<Label>\` \`<span>\` Hygiene & \`@container\` Queries:**
+   - **Universal Width & Height Scrollability (Zero Clipped Content):** Every flex/grid ancestor (\`<SidebarProvider>\`, \`<SidebarInset>\`, \`main\`/content wrapper, \`<CardContent>\`, \`<Tabs>\`, \`<TabsContent>\`, and every single-column \`grid\` using \`grid min-w-0 grid-cols-1\`) **MUST** declare \`min-w-0\` (\`minmax(0, 1fr)\`) so \`<Card>\` (\`overflow-hidden\`) NEVER clips wide children without scrolling. Wrap every \`<Table>\` in \`w-full min-w-0 max-w-full overflow-hidden rounded-xl border\` (so \`[data-slot="table-container"]\` scrolls horizontally cleanly) and every \`<pre>\`/\`<code>\` block in \`w-full min-w-0 max-w-full overflow-x-auto\`. Never apply \`flex-wrap\` to horizontal \`<TabsList>\`. Enforce vertical scrollability on every bounded overlay and split panel: \`max-h-[min(90svh,calc(100vh-2rem))] overflow-y-auto overflow-x-hidden\` on \`<DialogContent>\`, pinned \`<SheetHeader className="shrink-0 border-b">\` + \`min-h-0 flex-1 overflow-y-auto overflow-x-hidden\` body on \`<SheetContent>\` (using \`data-[side=right]:sm:max-w-*\` when widening right sheets), bounded \`max-height\` + \`overflow-y: auto\` on \`[data-slot="popover-content"]\` / \`[data-slot="dropdown-menu-content"]\` / \`[data-slot="select-content"]\`, and \`min-h-0 flex-1 overflow-y-auto\` on sidebar panels.
+   - **Strict \`shadcn\` \`<CardHeader>\` + \`<CardAction>\` Composition:** Whenever a card header displays a badge, counter, or action button on the right, render \`<CardTitle>\`, \`<CardDescription>\`, and \`<CardAction>\` as **direct children** of \`<CardHeader>\` (never override \`<CardHeader>\` with \`flex\` or wrap a flex \`<div>\` inside \`<CardHeader>\`).
    - In every multi-column form grid (\`grid-cols-*\` / \`@*:grid-cols-*\`), all sibling \`<Input>\`, \`<SelectTrigger>\`, and \`<InputGroup>\` controls on the same row **MUST** align horizontally at the exact same top Y-coordinate (\`|topA - topB| <= 1px\`). Because \`<Badge>\` has \`h-5\` (\`20px\`) while \`<Label>\` has \`text-sm leading-none\` (\`14px\`), whenever any column in a row renders a \`<Badge>\` (such as \`optional\` or \`Recommended\`) in its label header, **every sibling \`<Label>\` / \`<FieldLabel>\` and label-header wrapper in that row MUST declare \`min-h-5\`**, and every column wrapper MUST declare \`min-w-0 content-start\`.
    - Because \`<Label>\` and \`<FieldLabel>\` use \`flex items-center gap-2\`, never place mixed text/parentheses and inline tags (\`<code>\`, \`<InlineCode>\`, \`<strong>\`, \`<a>\`) directly as multiple flex children of \`<Label>\` — always wrap inline rich prose inside a single \`<span>...</span>\` child and place parenthetical option notes in the helper text beneath the label.
    - Always apply \`w-full min-w-0 *:data-[slot=select-value]:truncate\` on \`<SelectTrigger>\` with \`w-auto min-w-(--anchor-width)\` on \`<SelectContent>\`, bound \`<DialogContent>\` with \`max-h-[min(90svh,calc(100vh-2rem))] overflow-y-auto overflow-x-hidden\`, and prefer Tailwind v4 \`@container\` responsive breakpoints (\`@xl/main:grid-cols-*\`, \`@2xl/main:grid-cols-*\`) inside dashboard shells.
@@ -1006,7 +1014,7 @@ for (const pkgRel of pkgCandidates) {
 const appDirs = LOCKED_PRESET.monorepo
   ? ["apps/web/app", "apps/web/components"]
   : ["src/app", "src/components", "app", "components"];
-const rawControlRe = /<(button|input|select|textarea|label)(?=[\\s/>])/g;
+const rawControlRe = /<(button|input|select|textarea|label|table)(?=[\\s/>])/g;
 const hardcodedPaletteRe =
   /\\b(?:bg|text|border|ring|fill|stroke)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:\\d{2,3}|950)\\b/g;
 const rtlBloatRe =
@@ -1025,6 +1033,20 @@ for (const dirRel of appDirs) {
     const insetTagMatch = content.match(/<SidebarInset\\b[^>]*>/);
     if (insetTagMatch && /\\b(?:min-h-svh|min-h-screen|rounded-none|m-0)\\b/.test(insetTagMatch[0])) {
       fail(\`\${relPath}: <SidebarInset> must not set min-h-svh, min-h-screen, rounded-none, or m-0; preserve official shadcn inset margins and rounded-xl corners. See DESIGN_SYSTEM.md.\`);
+    }
+    if (insetTagMatch && !/\\bmin-w-0\\b/.test(insetTagMatch[0])) {
+      fail(\`\${relPath}: <SidebarInset> must include 'min-w-0' so wide tables and grids scroll instead of clipping. See DESIGN_SYSTEM.md.\`);
+    }
+    if (/<SidebarGroupLabel\\b[^>]*>\\s*(?:Surfaces|Ecosystem)\\s*<\\/SidebarGroupLabel>/.test(content)) {
+      fail(\`\${relPath}: redundant 'Surfaces' / 'Ecosystem' menu group in left <Sidebar> is forbidden because <SiteLegalFooter /> already renders sibling surface links. See DESIGN_SYSTEM.md.\`);
+    }
+    const tabsListTagRe = /<TabsList\\b[^>]*>/g;
+    let tlm;
+    while ((tlm = tabsListTagRe.exec(content)) !== null) {
+      if (/\\bflex-wrap\\b/.test(tlm[0]) && !/group-data-horizontal\\/tabs:h-auto/.test(tlm[0])) {
+        const line = content.slice(0, tlm.index).split("\\n").length;
+        fail(\`\${relPath}:\${line}: horizontal <TabsList> must stay single-row scrollable (never plain 'flex-wrap' which clips inside h-9 overflow-y-hidden). See DESIGN_SYSTEM.md.\`);
+      }
     }
     const rawMatch = content.match(rawControlRe);
     if (rawMatch) {
@@ -1070,8 +1092,9 @@ if (usesInsetSidebar) {
     const layoutFull = join(ROOT_DIR, layoutRel);
     if (!existsSync(layoutFull)) continue;
     const layoutSrc = readFileSync(layoutFull, "utf8");
-    if (!layoutSrc.includes("has-data-[variant=inset]:bg-sidebar")) {
-      fail(\`\${layoutRel}: root <html> and <body> must include 'has-data-[variant=inset]:bg-sidebar' whenever <Sidebar variant="inset"> is used so overscroll never exposes bg-background.\`);
+    const insetBgMatches = layoutSrc.match(/has-data-\\[variant=inset\\]:bg-sidebar/g) ?? [];
+    if (insetBgMatches.length < 2) {
+      fail(\`\${layoutRel}: root <html> and <body> must BOTH include 'has-data-[variant=inset]:bg-sidebar' whenever <Sidebar variant="inset"> is used so overscroll never exposes bg-background.\`);
     }
   }
 }
@@ -1112,11 +1135,14 @@ This document defines the **immutable Next.js App Router architecture, React 19 
 
 ---
 
-## 2. App Router & Server-Components-First Architecture
+## 2. App Router Thin RSC Shell + Client-Side First Interactive UI Architecture
 
 1. **App Router Exclusively (Zero Pages Router):** Place all routes inside \`${appDir}\`. Legacy \`pages/\` directories and imports from \`next/router\`, \`next/head\`, or \`next/document\` are **strictly forbidden** (use \`next/navigation\`, \`next/headers\`, and the typed Metadata API).
-2. **Server Components by Default:** Every \`layout.tsx\` and \`page.tsx\` inside \`${appDir}/**\` **MUST** remain a React Server Component (never place \`"use client"\` at the top of \`page.tsx\` or \`layout.tsx\`).
-3. **Leaf-Level Client Islands & Code Splitting:** Push \`"use client"\` down to the smallest interactive leaf components in \`components/*\`, pass serializable props across the server-to-client boundary, and lazy-load heavy below-the-fold client visualizations/editors with \`next/dynamic\`.
+2. **Thin Server Component Shells (\`layout.tsx\` & \`page.tsx\`):** Every \`layout.tsx\` and \`page.tsx\` inside \`${appDir}/**\` **MUST** remain a thin React Server Component (never place \`"use client"\` at the top of \`page.tsx\` or \`layout.tsx\`) focused strictly on typed Metadata/SEO, \`0ms\` \`React.cache\` cookie/session/VPN auth gates (\`?next=\` redirect), and serializable URL \`params\`/\`searchParams\` seed props.
+3. **Always Client-Side First for Non-SEO Interactive UI & Highest Performance:** All interactive UI that does not require server-side SEO rendering — dashboards, backoffice consoles, data tables, filters, tabs, forms, modals, sheets, and charts — **MUST** be Client-Side First (\`"use client"\`):
+   - Never block SSR TTFB by fetching multi-endpoint backend aggregations on the server for \`noindex\` dashboards or inactive tabs; stream the interactive shell immediately and fetch only the active tab/view on the client with SWR caching, hover/idle prefetching, \`AbortController\`, and targeted single-resource invalidation.
+   - Code-split heavy below-the-fold client visualizations, editors, and non-active panels with \`next/dynamic\` + official \`shadcn\` \`<Skeleton>\` fallbacks.
+   - Keep search/filter typing and tab switching at \`60fps\` using \`React.useDeferredValue\` and \`React.startTransition\`.
 
 ---
 
@@ -1313,9 +1339,17 @@ if (activeAppDirRel) {
     }
   }
 
-  const webScanRoot = join(ROOT_DIR, WEB_ROOT === "." ? activeAppDirRel : WEB_ROOT);
+  const webScanRoots =
+    WEB_ROOT === "."
+      ? ["src", "app", "components", "hooks", "lib"]
+          .map((rel) => join(ROOT_DIR, rel))
+          .filter((dir) => existsSync(dir))
+      : [join(ROOT_DIR, WEB_ROOT)];
+  const scannedFiles = Array.from(
+    new Set(webScanRoots.flatMap((root) => collectSourceFiles(root)))
+  );
   const legacyNextImportRe = /from\\s+["']next\\/(?:router|head|document)["']/;
-  for (const srcFile of collectSourceFiles(webScanRoot)) {
+  for (const srcFile of scannedFiles) {
     const relPath = relative(ROOT_DIR, srcFile);
     if (relPath.includes("components/ui/") || relPath.startsWith("packages/ui/")) {
       continue;
@@ -1327,7 +1361,7 @@ if (activeAppDirRel) {
     }
     if (hasTopDirective(src, "use client")) {
       if (
-        /from\\s+["'](?:@workspace\\/core\\/server|server-only|[^"']*-server(?:\\.[jt]s)?)["']/.test(
+        /^\\s*import\\s+(?!type\\b)[^"']*?from\\s+["'](?:@workspace\\/core\\/server|server-only|[^"']*-server(?:\\.[jt]s)?)["']/m.test(
           src
         )
       ) {

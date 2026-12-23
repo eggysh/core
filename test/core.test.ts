@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
@@ -1822,19 +1827,19 @@ test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP pus
   const pkcs8Pem = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
   const pkcs8B64 = Buffer.from(pkcs8Pem, 'utf8').toString('base64')
 
-  const parsedPem = parseEd25519SigningPrivateKey(pkcs8Pem, 'eggyshbot@eggy.sh')
-  const parsedB64 = parseEd25519SigningPrivateKey(pkcs8B64, 'eggyshbot@eggy.sh')
+  const parsedPem = parseEd25519SigningPrivateKey(pkcs8Pem, 'eggyshbot')
+  const parsedB64 = parseEd25519SigningPrivateKey(pkcs8B64, 'eggyshbot')
   assert.equal(parsedPem.opensshPublicKey, parsedB64.opensshPublicKey)
-  assert.equal(deriveOpensshEd25519PublicKey(pkcs8Pem, 'eggyshbot@eggy.sh'), parsedPem.opensshPublicKey)
+  assert.equal(deriveOpensshEd25519PublicKey(pkcs8Pem, 'eggyshbot'), parsedPem.opensshPublicKey)
 
   const signer = resolveCloudTagSignerConfig({
     EGGY_TAG_SIGNING_PRIVATE_KEY: pkcs8B64,
     EGGY_TAG_SIGNER_NAME: 'Eggysh Bot',
-    EGGY_TAG_SIGNER_EMAIL: '12345+eggyshbot@users.noreply.github.com',
+    EGGY_TAG_SIGNER_EMAIL: 'tagger@eggy.example',
   })
   assert.ok(signer)
   assert.equal(signer.signerName, 'Eggysh Bot')
-  assert.equal(signer.signerEmail, '12345+eggyshbot@users.noreply.github.com')
+  assert.equal(signer.signerEmail, 'tagger@eggy.example')
   assert.equal(resolveCloudTagSignerConfig({}), null)
 
   // Verify real Git stateless-rpc receive-pack + `git verify-tag` + OpenSSH key parser end-to-end
@@ -1844,10 +1849,10 @@ test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP pus
     const workDir = join(scratch, 'work')
     const sshKeyPath = join(scratch, 'id_ed25519')
     mkdirSync(workDir)
-    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'eggyshbot@eggy.sh', '-f', sshKeyPath])
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'eggyshbot', '-f', sshKeyPath])
     const opensshPriv = readFileSync(sshKeyPath, 'utf8')
     const opensshPubExpected = readFileSync(`${sshKeyPath}.pub`, 'utf8').trim()
-    const parsedOpenSsh = parseEd25519SigningPrivateKey(opensshPriv, 'eggyshbot@eggy.sh')
+    const parsedOpenSsh = parseEd25519SigningPrivateKey(opensshPriv, 'eggyshbot')
     assert.equal(parsedOpenSsh.opensshPublicKey, opensshPubExpected)
 
     const allowedSigners = join(scratch, 'allowed_signers')
@@ -2154,14 +2159,14 @@ test('Tier-3 Zero-Sync-Commit primitives: bot sync PR validation, body sanitizat
     '',
     'BREAKING CHANGE: requires Node 24',
     '',
-    'Co-authored-by: Rendra <rendra@eggy.sh>',
+    'Co-authored-by: Rendra <dev@eggy.example>',
   ].join('\n')
   const sanitized = sanitizeReplayedCommitBody(rawCommit)
   assert.ok(sanitized.startsWith('feat: docs ui (#95)'))
   assert.doesNotMatch(sanitized, /Closes #90|Fixes #91|issues:/i)
   assert.match(sanitized, /Three-pane Next\.js 16 documentation UI\./)
   assert.match(sanitized, /BREAKING CHANGE: requires Node 24/)
-  assert.match(sanitized, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
+  assert.match(sanitized, /Co-authored-by: Rendra <dev@eggy\.example>/)
 
   // 3. Meta comment codec round-trip & malformed rejection
   const shaA = 'a'.repeat(40)
@@ -2188,15 +2193,15 @@ test('Tier-3 Zero-Sync-Commit primitives: bot sync PR validation, body sanitizat
 
   // 4. Web UI 2-parent merge canonical header picker preserves highest SemVer precedence without chore: sync
   const picked = selectCanonicalWebUiResolvedCommitMessage([
-    { sha: shaB, message: 'chore: package metadata (#98)', author: { name: 'Dev', email: 'dev@eggy.sh' } },
-    { sha: shaC, message: 'feat: docs ui (#95)\n\nCloses #90', author: { name: 'Rendra', email: 'rendra@eggy.sh' } },
+    { sha: shaB, message: 'chore: package metadata (#98)', author: { name: 'Dev', email: 'dev@eggy.example' } },
+    { sha: shaC, message: 'feat: docs ui (#95)\n\nCloses #90', author: { name: 'Rendra', email: 'dev@eggy.example' } },
     { sha: shaA, message: 'docs: unify metadata (#100)' },
   ])
   assert.ok(picked.message.startsWith('feat: docs ui (#95)'))
   assert.match(picked.message, /chore: package metadata \(#98\)/)
   assert.match(picked.message, /docs: unify metadata \(#100\)/)
   assert.doesNotMatch(picked.message, /Closes #90/)
-  assert.match(picked.message, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
+  assert.match(picked.message, /Co-authored-by: Rendra <dev@eggy\.example>/)
 })
 
 test('security hardening: IPv6/NAT64/localhost SSRF, redis backend preset, PSL WebAuthn, SVG/QR sanitization, and rulesets preview check binding', async () => {
@@ -2271,7 +2276,7 @@ test('security hardening: IPv6/NAT64/localhost SSRF, redis backend preset, PSL W
     ).toString('base64'),
   })
   assert.equal(useBypass.valid, false)
-  const qr = renderQrCodeSvg('otpauth://totp/Eggy:user@eggy.sh?secret=JBSWY3DPEHPK3PXP', {
+  const qr = renderQrCodeSvg('otpauth://totp/Eggy:user@eggy.example?secret=JBSWY3DPEHPK3PXP', {
     darkColor: '" onload="alert(1)',
     lightColor: '#ffffff',
   })
@@ -2302,4 +2307,54 @@ test('security hardening: IPv6/NAT64/localhost SSRF, redis backend preset, PSL W
       ?.required_status_checks ?? []
   const testCheck = statusChecks.find((c) => c.context === 'test')
   assert.equal(testCheck?.integration_id, 15368)
+})
+
+test('scaffolding specs and verifiers enforce universal scrollability, top-left Brand->Landing, zero sidebar Surfaces menu, and Thin-RSC + Client-Side First architecture', () => {
+  const artifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('fullstack'),
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const designSystem = artifacts.find((f) => f.path === 'eggy/DESIGN_SYSTEM.md')?.content ?? ''
+  const nextJsSpec = artifacts.find((f) => f.path === 'eggy/NEXTJS_BEST_PRACTICES.md')?.content ?? ''
+  const uiBlocks =
+    artifacts.find((f) => f.path === 'eggy/scaffolding/fullstack-ui-blocks.tsx')?.content ?? ''
+  const verifyUi =
+    artifacts.find((f) => f.path === 'scripts/verify-design-system.mjs')?.content ?? ''
+  const verifyNext =
+    artifacts.find((f) => f.path === 'scripts/verify-nextjs-best-practices.mjs')?.content ?? ''
+
+  assert.match(designSystem, /Universal Width & Height Scrollability/)
+  assert.match(designSystem, /Top-Left Brand Always Navigates to Landing Page/)
+  assert.match(designSystem, /Zero Redundant Sibling-Surface/)
+  assert.match(designSystem, /<CardAction>/)
+  assert.match(nextJsSpec, /Thin RSC Shell \+ Client-Side First Interactive UI/)
+  assert.match(nextJsSpec, /React\.useDeferredValue/)
+  assert.match(uiBlocks, /landingHref = "\/surface\?to=landing"/)
+  assert.match(uiBlocks, /<CardAction>/)
+  assert.match(verifyUi, /SidebarGroupLabel/)
+  assert.match(verifyUi, /label\|table/)
+  assert.match(verifyNext, /\["src", "app", "components", "hooks", "lib"\]/)
+})
+
+test('generateAllConfigurationArtifacts stamps Eggy copyright (https://eggy.sh) and license on every user-generated file', () => {
+  const artifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('fullstack'),
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const checkedPaths = [
+    '.github/workflows/ci.yml',
+    '.githooks/pre-commit',
+    'scripts/verify-production-readiness.mjs',
+    'eggy/scaffolding/fullstack-ui-blocks.tsx',
+    'eggy/GITFLOW_STRICT.md',
+  ]
+  for (const rel of checkedPaths) {
+    const file = artifacts.find((f) => f.path === rel)
+    assert.ok(file, `Expected generated artifact '${rel}'`)
+    assert.match(file.content, /Copyright \(c\) \d{4} Eggy \(https:\/\/eggy\.sh\)/)
+    assert.match(file.content, /License:\s*MIT|@license\s+MIT/)
+  }
+  const eggyJson = artifacts.find((f) => f.path === '.github/eggy.json')
+  assert.ok(eggyJson)
+  assert.doesNotThrow(() => JSON.parse(eggyJson.content))
 })

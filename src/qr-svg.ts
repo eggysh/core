@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Zero-dependency first-party ISO/IEC 18004 QR Code SVG generator (Byte mode, ECC Level L, Versions 1..10).
  * Keeps TOTP `otpauth://` secrets 100% private (never sent to external QR rendering servers).
  */

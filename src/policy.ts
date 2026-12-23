@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import { AppHttpError, type VerifiedOidcClaims } from './errors.ts'
 
 export const POLICY_FILE_PATH = '.github/eggy-token-policy.json'

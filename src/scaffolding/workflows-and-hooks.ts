@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import { validateBackendConfiguration } from '../backend-preset.ts'
 import {
   validateStackFeatureConfiguration,

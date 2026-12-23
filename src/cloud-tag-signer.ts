@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   createHash,
   createPrivateKey,
@@ -149,7 +154,7 @@ function parseOpensshEd25519PrivateKey(armored: string): KeyObject {
 
 export function parseEd25519SigningPrivateKey(
   rawInput: string,
-  comment = 'eggyshbot@eggy.sh'
+  comment = 'eggyshbot'
 ): {
   privateKey: KeyObject
   publicKey: KeyObject
@@ -206,7 +211,7 @@ export function parseEd25519SigningPrivateKey(
     throw new AppHttpError(500, 'Derived Ed25519 public key has invalid byte length.')
   }
   const pubWire = Buffer.concat([sshWireString('ssh-ed25519'), sshWireString(rawPublicKey)])
-  const safeComment = String(comment || 'eggyshbot@eggy.sh')
+  const safeComment = String(comment || 'eggyshbot')
     .replace(/[\r\n\s]+/g, '')
     .trim()
   const opensshPublicKey = safeComment
@@ -218,7 +223,7 @@ export function parseEd25519SigningPrivateKey(
 
 export function deriveOpensshEd25519PublicKey(
   rawPrivateKey: string,
-  comment = 'eggyshbot@eggy.sh'
+  comment = 'eggyshbot'
 ): string {
   return parseEd25519SigningPrivateKey(rawPrivateKey, comment).opensshPublicKey
 }

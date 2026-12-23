@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Client-safe & isomorphic types, ITU-T E.164 phone validators, country dial-code
  * intelligence, anti-AIT (SMS Pumping) high-risk prefix rules, and Geo-Smart
  * routing helpers for Eggy Studio and `eggy create` Full-Stack Scaffolding.

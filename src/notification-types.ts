@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Browser-safe types & constants for Eggy Unified Notifications
  * (Web Dashboard Right Sidebar, W3C Web Push, Ably/Pusher Realtime, & Eggy Desktop v0.2.0).
  *

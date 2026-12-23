@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   DESKTOP_DAEMON_ACTIONS,
   DESKTOP_NOTIFICATION_KINDS,

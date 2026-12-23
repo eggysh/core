@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Repository security hardening, Branch & Tag Rulesets payload builder, and
  * server-usable governance provisioner (consolidated from `eggy-cli`).
  */

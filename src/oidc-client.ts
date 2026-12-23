@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Client-side GitHub Actions OIDC exchange & installation token revocation helpers
  * (migrated and consolidated from `eggy-token-setup`).
  */

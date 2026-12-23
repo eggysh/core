@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   buildBackendArchitectureMarkdown,
   buildBackendCoolifyComposeYaml,
@@ -35,6 +40,7 @@ import {
   buildProvisionOAuthScriptMjs,
   buildThirdPartyStackMarkdown,
   buildUnitAndUiTestBlueprintTs,
+  stampEggyGeneratedFileHeader,
 } from '../blueprints/index.ts'
 import {
   buildCloudProvisioningScript,
@@ -1384,12 +1390,12 @@ changelog:
     ]
     if (validShadcn) {
       ruleItems.push(
-        `${ruleItems.length + 1}. **Immutable UI Design System & Shell Standards (\`eggy/DESIGN_SYSTEM.md\` — \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`).** Every UI change MUST strictly obey \`eggy/DESIGN_SYSTEM.md\` (zero env/stage badges or switchers in any header; zero app-name double naming in header breadcrumbs when a left sidebar already displays the app name; standardized \`SiteLegalFooter\` across every route including error/not-found boundaries; and a default-collapsed \`defaultOpen={false}\` Right Activity Sidebar for Notifications + Chatbox on every authenticated workspace/backoffice shell) and pass \`node scripts/verify-design-system.mjs\`.`
+        `${ruleItems.length + 1}. **Immutable UI Design System, Universal Scrollability & Shell Standards (\`eggy/DESIGN_SYSTEM.md\` — \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`).** Every UI change MUST strictly obey \`eggy/DESIGN_SYSTEM.md\` (universal width/height scrollability via \`min-w-0 grid-cols-1\` + horizontal-scroll \`<Table>\`/\`<TabsList>\`/\`<pre>\` + vertical-scroll overlays, direct \`<CardAction>\` inside \`<CardHeader>\`, top-left Brand click -> Landing Page, zero redundant \`Surfaces\`/\`Ecosystem\` groups in Left \`<Sidebar>\`, zero env/stage badges or switchers in any header, zero app-name double naming in header breadcrumbs, standardized \`SiteLegalFooter\` across every route including error/not-found boundaries, and a default-collapsed \`defaultOpen={false}\` Right Activity Sidebar for Notifications + Chatbox on every authenticated workspace/backoffice shell) and pass \`node scripts/verify-design-system.mjs\`.`
       )
     }
     if (hasNextJs) {
       ruleItems.push(
-        `${ruleItems.length + 1}. **Immutable Next.js App Router Best Practices (\`eggy/NEXTJS_BEST_PRACTICES.md\`).** Preserve official \`shadcn\` primitives untouched while ensuring every custom Next.js route, layout, hook, Server Action, and component strictly obeys \`eggy/NEXTJS_BEST_PRACTICES.md\` and passes \`node scripts/verify-nextjs-best-practices.mjs\`.`
+        `${ruleItems.length + 1}. **Immutable Next.js App Router Thin-RSC + Client-Side First Best Practices (\`eggy/NEXTJS_BEST_PRACTICES.md\`).** Preserve official \`shadcn\` primitives untouched; keep \`layout.tsx\`/\`page.tsx\` as thin Server Components (Metadata/SEO, \`0ms\` cookie/session/VPN gates) while building non-SEO interactive dashboards, tables, tabs, forms, and modals Client-Side First (\`"use client"\`, \`next/dynamic\`, per-tab client SWR fetching, \`useDeferredValue\`), and pass \`node scripts/verify-nextjs-best-practices.mjs\`.`
       )
     }
     if (validBackend) {
@@ -1464,7 +1470,7 @@ ${ruleItems.join('\n')}
 
 # Web Application UI Rule (\`apps/web\`)
 
-All pages, layouts, charts, and components in \`apps/web\` MUST strictly follow \`eggy/DESIGN_SYSTEM.md\` (official \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`, \`pointer: ${validShadcn.pointer}\`, zero env/stage badges in headers, zero app-name double naming in header breadcrumbs, standardized \`SiteLegalFooter\` across all routes, and a default-collapsed Right Activity Sidebar for Notifications & Chatbox on workspace/backoffice shells)${webAgentsNextTail} Whenever a completed prompt modifies any file, finish by running \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\`) from the repository root without pushing (\`1 prompt completed = 1 new local commit\`).
+All pages, layouts, charts, and components in \`apps/web\` MUST strictly follow \`eggy/DESIGN_SYSTEM.md\` (official \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`, \`pointer: ${validShadcn.pointer}\`, universal width/height scrollability with \`min-w-0 grid-cols-1\` & direct \`<CardAction>\`, top-left Brand -> Landing Page, zero redundant \`Surfaces\` menus in Left \`<Sidebar>\`, zero env/stage badges in headers, zero app-name double naming in header breadcrumbs, standardized \`SiteLegalFooter\` across all routes, and a default-collapsed Right Activity Sidebar for Notifications & Chatbox on workspace/backoffice shells)${webAgentsNextTail} Whenever a completed prompt modifies any file, finish by running \`eggy commit --check\` (or \`npx --yes @eggysh/cli commit --check\`) from the repository root without pushing (\`1 prompt completed = 1 new local commit\`).
 `
       })
 
@@ -1584,5 +1590,8 @@ ${copilotPresetBullets}
     content: buildServerEnvTemplate(cfg)
   })
 
-  return out
+  return out.map((item) => ({
+    ...item,
+    content: stampEggyGeneratedFileHeader(item.path, item.content, { license: 'MIT' }),
+  }))
 }

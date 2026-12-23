@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   CLOUD_CREATE_STAGE_STATUSES,
   GIT_GRAPH_LANE_IDS,

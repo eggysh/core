@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Client-safe 3rd-Party Integrations Catalog for Eggy Studio (/integrations),
  * Operations Studio (/ops), Eggy Configurator (/), and CLI (`eggy vercel`).
  *
@@ -925,7 +930,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       {
         key: 'JIRA_USER_EMAIL',
         label: 'Atlassian Account Email',
-        placeholder: 'dev@your-org.com',
+        placeholder: 'dev@example.com',
         secret: false,
         required: true,
       },
@@ -1115,7 +1120,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       {
         key: 'RESEND_REPLY_TO_EMAIL',
         label: 'Reply-To Email (Optional)',
-        placeholder: 'support@mydomain.com',
+        placeholder: 'support@example.com',
         secret: false,
         required: false,
       },
@@ -2291,8 +2296,8 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       },
       {
         key: 'VAPID_SUBJECT',
-        label: 'VAPID Contact Subject (mailto: or https://)',
-        placeholder: 'mailto:security@eggy.sh',
+        label: 'VAPID Contact Subject (https:// or mailto:)',
+        placeholder: 'https://eggy.sh',
         secret: false,
         required: false,
         autoProvisioned: true,
