@@ -281,7 +281,7 @@ export function resolveCloudTagSignerConfig(
 ): CloudTagSignerConfig | null {
   const rawKey = (env.EGGY_TAG_SIGNING_PRIVATE_KEY ?? '').trim()
   const rawEmail = (env.EGGY_TAG_SIGNER_EMAIL ?? '').trim()
-  const rawName = (env.EGGY_TAG_SIGNER_NAME ?? 'Eggysh Bot').trim() || 'Eggysh Bot'
+  const rawName = (env.EGGY_TAG_SIGNER_NAME ?? 'Eggy Bot').trim() || 'Eggy Bot'
 
   if (!rawKey && !rawEmail) {
     return null
