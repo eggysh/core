@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Repository security hardening, Branch & Tag Rulesets payload builder, and
  * server-usable governance provisioner (consolidated from `eggy-cli`).
  */
@@ -55,7 +60,7 @@ export type EggyStageEnvironmentKey = keyof typeof EGGY_STAGE_ENVIRONMENTS
 export function resolveEggyAppSlugForUrl(rawUrl?: string | null): KnownEggyGitHubAppSlug {
   const trimmed = String(rawUrl ?? '').trim()
   if (!trimmed) return 'eggysh'
-  let hostname = ''
+  let hostname: string
   try {
     hostname = new URL(trimmed).hostname.toLowerCase()
   } catch {

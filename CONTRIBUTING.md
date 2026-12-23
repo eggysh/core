@@ -17,11 +17,12 @@ This repository follows Eggy's automated GitFlow branch and release workflow enf
 1. **Open an Issue** ([.github/ISSUE_TEMPLATE.md](./.github/ISSUE_TEMPLATE.md)):
    - Work issue: `<type>: <summary>` (e.g., `chore: update md files`, `feat: add cloud tag signer`) — automatically creates `<type>/<slug>` from `dev`.
    - Release issue: `release: v<major>.<minor>.<patch>` (strictly greater than the latest existing release, created via `eggy release`).
-2. **Verify Locally**:
+2. **Verify Locally (5 Strict Mandatory Eggy Task Rules)**:
+   Every task must maintain **100% unit test coverage (zero untested code)** plus integration and E2E tests, update `README.md` when user-facing/documented behavior changes, pass ESLint (`--max-warnings=0`), and pass zero-risk security checks:
    ```sh
    pnpm install
    pnpm verify
-   # (runs production readiness, SSoT consumer parity, typecheck, build, and tests)
+   # (runs security check, production readiness, SSoT consumer parity, ESLint, typecheck, build, and unit/integration/E2E tests)
    ```
 3. **Open a Pull Request** ([.github/PULL_REQUEST_TEMPLATE.md](./.github/PULL_REQUEST_TEMPLATE.md)):
    - **1 Issue = 1 Branch = 1 PR** with identical title (individual commits inside a task branch may use distinct Conventional Commit messages via `eggy commit`; `issues:` and `commits:` are populated automatically by `eggysh/gitops`, and merging closes the linked Issue and deletes the branch).
@@ -31,4 +32,4 @@ This repository follows Eggy's automated GitFlow branch and release workflow enf
 
 ## Maintainer
 
-[@mnrendra](https://github.com/mnrendra)
+[Muhammad Rendra](https://github.com/mnrendra)

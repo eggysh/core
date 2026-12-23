@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import type { PublicUserProfile } from './auth-types.ts'
 import {
   DEVICE_CLIENT_TYPES,
@@ -65,6 +70,8 @@ export interface WorkspaceSubscriptionSummary {
   seatLimit: number
   privateReposAllowed: boolean
   currentPeriodEnd: string | null
+  externalCustomerId?: string | null
+  externalSubscriptionId?: string | null
 }
 
 export interface WebhookAuditEntry {

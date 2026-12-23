@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
@@ -18,7 +23,11 @@ import * as EnumsModule from '../src/enums/index.ts'
 import {
   buildDependabotRollingPrBody,
   buildDesignSystemMarkdown,
+  buildEggyAiAutopilotMarkdown,
+  buildEggyDirectoryReadme,
   buildEggyDocsUrl,
+  buildEggyGitflowStrictMarkdown,
+  buildEggyTaskMandatoryChecklistMarkdown,
   buildPreCommitHookContent,
   buildDependabotPoolIssueBody,
   buildStandardVercelGitDeploymentEnabled,
@@ -31,10 +40,14 @@ import {
   DEPENDABOT_ROLLING_PR_MARKER,
   EGGY_DOCS_DOMAINS,
   EGGY_LOCAL_DOCS_ORIGIN,
+  EGGY_MANDATORY_TASK_RULES,
+  EGGY_TASK_DOD_MARKER,
+  ensureEggyTaskIssueBodyWithMandatoryChecklist,
   evaluateDependabotPromoteSafetyGuard,
   isDependabotPrSafeMinorOrPatch,
   isDependabotPromoteScheduleDue,
   isDependabotSecurityPrTargetingMain,
+  isOfficialEggyFirstPartyDependabotUpdate,
   isSafeDependabotAutoMergeFilePath,
   isTrustedBotPullRequest,
   normalizeBrokerUrl,
@@ -135,7 +148,7 @@ test('@eggysh/core preset codecs, signed rulesets, eggysh/gitops workflow refs, 
   assert.match(reencoded, /^e[0-9A-Za-z]{8}$/)
   assert.equal(decodeEggyCreatePresetToken(reencoded).architecture, decodedLegacyPreset.architecture)
 
-  assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@0{40}/)
+  assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@0{40} # v0\.3\.0$/)
 
   const cfg = createDefaultUserConfiguration('fullstack')
   cfg.owner = 'eggysh'
@@ -408,6 +421,81 @@ test('dependabot virtual draft pool config, security PR retarget guard, grouped 
   assert.equal(dependabotFile.includes('open-pull-requests-limit: 5'), true)
   assert.equal(dependabotFile.includes('day: monday'), true)
   assert.equal(dependabotFile.includes('- "dependencies"'), true)
+  assert.match(dependabotFile, /cooldown:\n\s+default-days: 7\n\s+exclude:\n\s+- "eggysh\/\*"/)
+  assert.match(dependabotFile, /cooldown:\n\s+default-days: 7\n\s+exclude:\n\s+- "@eggysh\/\*"/)
+  assert.match(dependabotFile, /groups:\n\s+eggysh:\n\s+patterns:\n\s+- "eggysh\/\*"/)
+  assert.match(dependabotFile, /groups:\n\s+eggysh:\n\s+patterns:\n\s+- "@eggysh\/\*"/)
+
+  // Official Eggy first-party stable Dependabot classifier & zero-soak promotion guard
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump eggysh/gitops from 0.1.2 to 0.3.0',
+    }),
+    true
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump @eggysh/cli from 0.3.0 to 1.0.0',
+    }),
+    true
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump the eggysh group across 1 directory with 2 updates',
+      body: 'Updates `@eggysh/core` from 0.2.0 to 0.3.0\nUpdates `@eggysh/cli` from 0.2.0 to 0.3.0',
+    }),
+    true
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump @eggysh/core from 0.3.0 to 0.4.0-rc.1',
+    }),
+    false
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps): bump the eggysh group with 2 updates',
+      body: 'Updates `@eggysh/core` from 0.2.0 to 0.3.0\nUpdates `hono` from 0.1.0 to 0.2.0',
+    }),
+    false
+  )
+  assert.equal(
+    isOfficialEggyFirstPartyDependabotUpdate({
+      title: 'chore(deps)!: bump @eggysh/core from 0.3.0 to 1.0.0',
+    }),
+    false
+  )
+  const eggyFastTrackGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [
+      {
+        filename: '.github/workflows/pr.yml',
+        patch: '+      - uses: eggysh/gitops@587828086e617cb3d7e6e7f704deca8ca405d4ab # v0.3.0',
+      },
+    ],
+    commitMessages: ['chore(deps): bump eggysh/gitops from 0.1.2 to 0.3.0'],
+    latestPoolCommitAt: new Date().toISOString(),
+    nowUtc: new Date(),
+    policy: resolveDependabotPromoteConfig({ mode: 'auto-merge', poolSoakHours: 24 }),
+  })
+  assert.equal(eggyFastTrackGuard.isEggyFirstPartyOnly, true)
+  assert.equal(eggyFastTrackGuard.safeForAutoMerge, true)
+  assert.deepEqual(eggyFastTrackGuard.reasons, [])
+
+  const eggyUnpinnedBlocked = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [
+      {
+        filename: '.github/workflows/pr.yml',
+        patch: '+      - uses: eggysh/gitops@v0.3.0',
+      },
+    ],
+    commitMessages: ['chore(deps): bump eggysh/gitops from 0.1.2 to 0.3.0'],
+    latestPoolCommitAt: new Date().toISOString(),
+    nowUtc: new Date(),
+    policy: resolveDependabotPromoteConfig({ mode: 'auto-merge', poolSoakHours: 24 }),
+  })
+  assert.equal(eggyUnpinnedBlocked.isEggyFirstPartyOnly, true)
+  assert.equal(eggyUnpinnedBlocked.safeForAutoMerge, false)
+  assert.ok(eggyUnpinnedBlocked.reasons.includes('unpinned-workflow-action:.github/workflows/pr.yml'))
 
   const vercelDeployment = buildStandardVercelGitDeploymentEnabled()
   assert.equal(vercelDeployment['dependabot/**'], false)
@@ -1668,7 +1756,7 @@ test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app
     })
     const releaseYml =
       disabledPkgArtifacts.find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
-    assert.equal(/\n  package:\n/.test(releaseYml), false, `${wfMode} must omit package job when publishPackage is false`)
+    assert.equal(/\n {2}package:\n/.test(releaseYml), false, `${wfMode} must omit package job when publishPackage is false`)
   }
 })
 
@@ -1792,6 +1880,68 @@ test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI desi
   assert.match(designMd, /3-Pane Documentation Surface Architecture/)
   assert.match(designMd, /Left Nav \(Main Documentation Navigation\)/)
   assert.match(designMd, /Right Nav \(Sub-Navigation & Smooth Scroll Up \/ Down\)/)
+  assert.match(designMd, /Zero Environment \/ Stage Indicators in Any Header/)
+  assert.match(designMd, /Zero Double Naming in Dashboard Header Left/)
+  assert.match(designMd, /Mandatory Collapsible Right Activity Sidebar/)
+  assert.match(designMd, /Universal Standardized `SiteLegalFooter`/)
+  assert.equal(designMd.includes('non-production stage `<Badge />`'), false)
+  assert.equal(designMd.includes('environment switcher `<DropdownMenu />`'), false)
+
+  const blueprintFiles = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('fullstack'),
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const uiBlocks = blueprintFiles.find((f) => f.path === 'eggy/scaffolding/fullstack-ui-blocks.tsx')?.content ?? ''
+  const fullstackMd = blueprintFiles.find((f) => f.path === 'eggy/FULLSTACK_APP_BLUEPRINT.md')?.content ?? ''
+  const agentsMd = blueprintFiles.find((f) => f.path === 'AGENTS.md')?.content ?? ''
+  assert.match(uiBlocks, /export function DashboardPageHeader\(/)
+  assert.match(uiBlocks, /export function RightActivitySidebarBoundary\(/)
+  assert.match(uiBlocks, /export function MobileRightActivityTrigger\(/)
+  assert.match(uiBlocks, /export function FeedbackActionLink\(/)
+  assert.match(uiBlocks, /export function SiteLegalFooter\(/)
+  assert.match(uiBlocks, /mb-\(--eggy-cookie-clearance,0px\)/)
+  assert.match(uiBlocks, /Backoffice \(\{backofficeRole\}\)/)
+  assert.match(uiBlocks, />\s*Docs\s*<\/a>/)
+  assert.match(uiBlocks, />\s*Support\s*<\/a>/)
+  assert.match(uiBlocks, />\s*Status\s*<\/a>/)
+  assert.equal(uiBlocks.includes('>Studio<'), false)
+  assert.equal(uiBlocks.includes('support.eggy.sh'), false)
+  assert.equal(uiBlocks.includes('Eggy team'), false)
+  assert.match(uiBlocks, /defaultOpen=\{false\}/)
+
+  const backofficeFiles = new Map(
+    BlueprintsModule.buildRunnableBackofficeAppFiles({
+      repoName: 'acme-app',
+      brandName: 'Acme App',
+      description: 'Acme App backoffice',
+      shadcn: createDefaultShadcnConfiguration(),
+      prodOrigin: 'https://acme.example.com',
+      backofficeOrigin: 'https://backoffice.acme.example.com',
+    })
+  )
+  const boFooter = backofficeFiles.get('apps/backoffice/components/site-legal-footer.tsx') ?? ''
+  const boFeedbackDialog = backofficeFiles.get('apps/backoffice/components/feedback-action-dialog.tsx') ?? ''
+  const boFeedbackApi = backofficeFiles.get('apps/backoffice/app/api/feedback/route.ts') ?? ''
+  assert.match(boFooter, />\s*Docs\s*<\/a>/)
+  assert.match(boFooter, />\s*Support\s*<\/a>/)
+  assert.match(boFooter, />\s*Status\s*<\/a>/)
+  assert.match(boFooter, /Terms of Service/)
+  assert.match(boFooter, /Privacy Policy/)
+  assert.match(boFooter, /<FeedbackActionLink/)
+  assert.match(boFooter, />\s*Cookie\s*<\/a>/)
+  assert.equal(boFooter.includes('>Studio<'), false)
+  assert.match(boFeedbackDialog, /export function FeedbackActionLink\(/)
+  assert.match(boFeedbackApi, /export async function POST\(/)
+  assert.match(uiBlocks, /side="right"/)
+  assert.match(uiBlocks, /freshRecoveryCodes/)
+  assert.match(uiBlocks, /hasSavedRecoveryCodes/)
+  assert.match(uiBlocks, /Download \.txt/)
+  assert.match(uiBlocks, /disabled=\{!hasSavedRecoveryCodes \|\| anyPasskeyBusy\}/)
+  assert.match(uiBlocks, /I&apos;ve Saved My Backup Codes/)
+  assert.match(fullstackMd, /Zero Env Badges in Headers/)
+  assert.match(fullstackMd, /Zero Double Naming in Dashboard Header Left/)
+  assert.match(fullstackMd, /Mandatory Collapsed-by-Default Right Activity Sidebar/)
+  assert.match(agentsMd, /default-collapsed `defaultOpen=\{false\}` Right Activity Sidebar/)
 })
 
 test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP push', async () => {
@@ -1799,19 +1949,19 @@ test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP pus
   const pkcs8Pem = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
   const pkcs8B64 = Buffer.from(pkcs8Pem, 'utf8').toString('base64')
 
-  const parsedPem = parseEd25519SigningPrivateKey(pkcs8Pem, 'eggyshbot@eggy.sh')
-  const parsedB64 = parseEd25519SigningPrivateKey(pkcs8B64, 'eggyshbot@eggy.sh')
+  const parsedPem = parseEd25519SigningPrivateKey(pkcs8Pem, 'eggyshbot')
+  const parsedB64 = parseEd25519SigningPrivateKey(pkcs8B64, 'eggyshbot')
   assert.equal(parsedPem.opensshPublicKey, parsedB64.opensshPublicKey)
-  assert.equal(deriveOpensshEd25519PublicKey(pkcs8Pem, 'eggyshbot@eggy.sh'), parsedPem.opensshPublicKey)
+  assert.equal(deriveOpensshEd25519PublicKey(pkcs8Pem, 'eggyshbot'), parsedPem.opensshPublicKey)
 
   const signer = resolveCloudTagSignerConfig({
     EGGY_TAG_SIGNING_PRIVATE_KEY: pkcs8B64,
     EGGY_TAG_SIGNER_NAME: 'Eggy Bot',
-    EGGY_TAG_SIGNER_EMAIL: '12345+eggyshbot@users.noreply.github.com',
+    EGGY_TAG_SIGNER_EMAIL: 'tagger@eggy.example',
   })
   assert.ok(signer)
   assert.equal(signer.signerName, 'Eggy Bot')
-  assert.equal(signer.signerEmail, '12345+eggyshbot@users.noreply.github.com')
+  assert.equal(signer.signerEmail, 'tagger@eggy.example')
   assert.equal(resolveCloudTagSignerConfig({}), null)
 
   const defaultDist = PresetsModule.createDefaultDistributionConfig()
@@ -1830,10 +1980,10 @@ test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP pus
     const workDir = join(scratch, 'work')
     const sshKeyPath = join(scratch, 'id_ed25519')
     mkdirSync(workDir)
-    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'eggyshbot@eggy.sh', '-f', sshKeyPath])
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'eggyshbot', '-f', sshKeyPath])
     const opensshPriv = readFileSync(sshKeyPath, 'utf8')
     const opensshPubExpected = readFileSync(`${sshKeyPath}.pub`, 'utf8').trim()
-    const parsedOpenSsh = parseEd25519SigningPrivateKey(opensshPriv, 'eggyshbot@eggy.sh')
+    const parsedOpenSsh = parseEd25519SigningPrivateKey(opensshPriv, 'eggyshbot')
     assert.equal(parsedOpenSsh.opensshPublicKey, opensshPubExpected)
 
     const allowedSigners = join(scratch, 'allowed_signers')
@@ -2140,14 +2290,14 @@ test('Tier-3 Zero-Sync-Commit primitives: bot sync PR validation, body sanitizat
     '',
     'BREAKING CHANGE: requires Node 24',
     '',
-    'Co-authored-by: Rendra <rendra@eggy.sh>',
+    'Co-authored-by: Rendra <dev@eggy.example>',
   ].join('\n')
   const sanitized = sanitizeReplayedCommitBody(rawCommit)
   assert.ok(sanitized.startsWith('feat: docs ui (#95)'))
   assert.doesNotMatch(sanitized, /Closes #90|Fixes #91|issues:/i)
   assert.match(sanitized, /Three-pane Next\.js 16 documentation UI\./)
   assert.match(sanitized, /BREAKING CHANGE: requires Node 24/)
-  assert.match(sanitized, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
+  assert.match(sanitized, /Co-authored-by: Rendra <dev@eggy\.example>/)
 
   // 3. Meta comment codec round-trip & malformed rejection
   const shaA = 'a'.repeat(40)
@@ -2174,13 +2324,636 @@ test('Tier-3 Zero-Sync-Commit primitives: bot sync PR validation, body sanitizat
 
   // 4. Web UI 2-parent merge canonical header picker preserves highest SemVer precedence without chore: sync
   const picked = selectCanonicalWebUiResolvedCommitMessage([
-    { sha: shaB, message: 'chore: package metadata (#98)', author: { name: 'Dev', email: 'dev@eggy.sh' } },
-    { sha: shaC, message: 'feat: docs ui (#95)\n\nCloses #90', author: { name: 'Rendra', email: 'rendra@eggy.sh' } },
+    { sha: shaB, message: 'chore: package metadata (#98)', author: { name: 'Dev', email: 'dev@eggy.example' } },
+    { sha: shaC, message: 'feat: docs ui (#95)\n\nCloses #90', author: { name: 'Rendra', email: 'dev@eggy.example' } },
     { sha: shaA, message: 'docs: unify metadata (#100)' },
   ])
   assert.ok(picked.message.startsWith('feat: docs ui (#95)'))
   assert.match(picked.message, /chore: package metadata \(#98\)/)
   assert.match(picked.message, /docs: unify metadata \(#100\)/)
   assert.doesNotMatch(picked.message, /Closes #90/)
-  assert.match(picked.message, /Co-authored-by: Rendra <rendra@eggy\.sh>/)
+  assert.match(picked.message, /Co-authored-by: Rendra <dev@eggy\.example>/)
+})
+
+test('security hardening: IPv6/NAT64/localhost SSRF, redis backend preset, PSL WebAuthn, SVG/QR sanitization, and rulesets preview check binding', async () => {
+  const { isDisallowedNonLoopbackHost, buildOidcRequestUrl } = await import('../src/oidc-client.ts')
+  const { validateBackendConfiguration } = await import('../src/backend-preset.ts')
+  const { buildWellKnownWebAuthnPayload, provisionAuthMfaSecrets } = await import(
+    '../src/mfa-webauthn.ts'
+  )
+  const { validateAndSanitizeMarketplaceIconUpload } = await import(
+    '../src/presets/preset-catalogs.ts'
+  )
+  const { renderQrCodeSvg } = await import('../src/qr-svg.ts')
+
+  // 1. Canonical IPv6 / NAT64 / .localhost / wildcard-DNS SSRF blocking
+  assert.equal(isDisallowedNonLoopbackHost('[::7f00:1]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('[::a9fe:a9fe]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('[64:ff9b::a9fe:a9fe]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('localhost.'), true)
+  assert.equal(isDisallowedNonLoopbackHost('sub.localhost'), true)
+  assert.equal(isDisallowedNonLoopbackHost('7f000001.nip.io'), true)
+  assert.equal(isDisallowedNonLoopbackHost('api.github.com'), false)
+  assert.throws(
+    () => buildOidcRequestUrl('https://[::a9fe:a9fe]/token', 'https://api.eggy.sh'),
+    /disallowed private or rebinding host/
+  )
+
+  // 2. Redis backend configuration parity with @eggysh/cli
+  const redisCompat = PresetsModule.getCompatibleBackendDatabaseOptions('redis')
+  assert.equal(redisCompat.defaultProvider, 'upstash-redis')
+  assert.ok(redisCompat.providers.includes('redis-cloud'))
+  assert.ok(redisCompat.orms.includes('upstash-sdk'))
+  const redisCfg = validateBackendConfiguration({
+    database: 'redis',
+    orm: 'upstash-sdk',
+    databaseProvider: 'upstash-redis',
+  })
+  assert.equal(redisCfg.database, 'redis')
+  assert.equal(redisCfg.orm, 'upstash-sdk')
+  assert.equal(redisCfg.databaseProvider, 'upstash-redis')
+
+  // 3. PSL-aware WebAuthn related origins & RP ID guard
+  const doc = buildWellKnownWebAuthnPayload({
+    WEBAUTHN_RELATED_ORIGINS: [
+      'https://a.example.co.uk',
+      'https://b.other.co.uk',
+      'https://c.third.co.uk',
+      'https://d.fourth.co.uk',
+      'https://e.fifth.co.uk',
+      'https://f.sixth.co.uk',
+    ].join(','),
+  })
+  assert.equal(doc.origins.length, 5)
+  const badPublicSuffix = provisionAuthMfaSecrets({ customDomain: 'co.uk' })
+  assert.equal(badPublicSuffix.WEBAUTHN_RP_ID, undefined)
+
+  // 4. SVG entity & active-tag rejection + QR SVG color allowlist
+  const entityBypass = validateAndSanitizeMarketplaceIconUpload({
+    fileName: 'icon.svg',
+    mimeType: 'image/svg+xml',
+    contentBase64: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><a href="&#106;avascript:alert(1)">x</a></svg>',
+      'utf8'
+    ).toString('base64'),
+  })
+  assert.equal(entityBypass.valid, false)
+  const useBypass = validateAndSanitizeMarketplaceIconUpload({
+    fileName: 'icon.svg',
+    mimeType: 'image/svg+xml',
+    contentBase64: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><use href="#x"/></svg>',
+      'utf8'
+    ).toString('base64'),
+  })
+  assert.equal(useBypass.valid, false)
+  const qr = renderQrCodeSvg('otpauth://totp/Eggy:user@eggy.example?secret=JBSWY3DPEHPK3PXP', {
+    darkColor: '" onload="alert(1)',
+    lightColor: '#ffffff',
+  })
+  assert.doesNotMatch(qr, /onload=/)
+  assert.match(qr, /fill="#09090b"/)
+
+  // 5. rulesets.preview.json binds 'test' check to GitHub Actions (15368) in app mode
+  const appCfg = {
+    ...createDefaultUserConfiguration('fullstack'),
+    workflowMode: 'app' as const,
+    githubAppId: '6149935',
+  }
+  const previewArtifacts = generateAllConfigurationArtifacts(appCfg)
+  const rulesetsPreview = JSON.parse(
+    previewArtifacts.find((f) => f.path === 'rulesets.preview.json')?.content ?? '[]'
+  ) as Array<{
+    name?: string
+    rules?: Array<{
+      type?: string
+      parameters?: {
+        required_status_checks?: Array<{ context?: string; integration_id?: number }>
+      }
+    }>
+  }>
+  const devRuleset = rulesetsPreview.find((r) => r.name === 'Eggy dev Protection')
+  const statusChecks =
+    devRuleset?.rules?.find((r) => r.type === 'required_status_checks')?.parameters
+      ?.required_status_checks ?? []
+  const testCheck = statusChecks.find((c) => c.context === 'test')
+  assert.equal(testCheck?.integration_id, 15368)
+})
+
+test('scaffolding specs and verifiers enforce universal scrollability, top-left Brand->Landing, zero sidebar Surfaces menu, and Thin-RSC + Client-Side First architecture', () => {
+  const artifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('fullstack'),
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const designSystem = artifacts.find((f) => f.path === 'eggy/DESIGN_SYSTEM.md')?.content ?? ''
+  const nextJsSpec = artifacts.find((f) => f.path === 'eggy/NEXTJS_BEST_PRACTICES.md')?.content ?? ''
+  const uiBlocks =
+    artifacts.find((f) => f.path === 'eggy/scaffolding/fullstack-ui-blocks.tsx')?.content ?? ''
+  const verifyUi =
+    artifacts.find((f) => f.path === 'scripts/verify-design-system.mjs')?.content ?? ''
+  const verifyNext =
+    artifacts.find((f) => f.path === 'scripts/verify-nextjs-best-practices.mjs')?.content ?? ''
+
+  assert.match(designSystem, /Universal Width & Height Scrollability/)
+  assert.match(designSystem, /Top-Left Brand Always Navigates to Landing Page/)
+  assert.match(designSystem, /Zero Redundant Sibling-Surface/)
+  assert.match(designSystem, /<CardAction>/)
+  assert.match(nextJsSpec, /Thin RSC Shell \+ Client-Side First Interactive UI/)
+  assert.match(nextJsSpec, /React\.useDeferredValue/)
+  assert.match(uiBlocks, /landingHref = "\/surface\?to=landing"/)
+  assert.match(uiBlocks, /<CardAction>/)
+  assert.match(verifyUi, /SidebarGroupLabel/)
+  assert.match(verifyUi, /label\|table/)
+  assert.match(verifyNext, /\["src", "app", "components", "hooks", "lib"\]/)
+})
+
+test('generateAllConfigurationArtifacts stamps Eggy copyright (https://eggy.sh) and license on every user-generated file', () => {
+  const artifacts = generateAllConfigurationArtifacts({
+    ...createDefaultUserConfiguration('fullstack'),
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const checkedPaths = [
+    '.github/workflows/ci.yml',
+    '.githooks/pre-commit',
+    'scripts/verify-production-readiness.mjs',
+    'eggy/scaffolding/fullstack-ui-blocks.tsx',
+    'eggy/GITFLOW_STRICT.md',
+  ]
+  for (const rel of checkedPaths) {
+    const file = artifacts.find((f) => f.path === rel)
+    assert.ok(file, `Expected generated artifact '${rel}'`)
+    assert.match(file.content, /Copyright \(c\) \d{4} Eggy \(https:\/\/eggy\.sh\)/)
+    assert.match(file.content, /License:\s*MIT|@license\s+MIT/)
+  }
+  const eggyJson = artifacts.find((f) => f.path === '.github/eggy.json')
+  assert.ok(eggyJson)
+  assert.doesNotThrow(() => JSON.parse(eggyJson.content))
+})
+
+test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-primary, Google outline, & Email+Password secondary default login', async () => {
+  const {
+    BACKOFFICE_DEFAULT_LOGIN_METHODS,
+    buildBackofficeBlueprintMarkdown,
+    buildBackofficeOwnerBootstrapScriptMjs,
+    buildBackofficeOwnerSetupLoginUrl,
+    buildBackofficeScaffoldingBlocksTsx,
+    buildRunnableBackofficeAppFiles,
+    generateBackofficeBootstrapPassword,
+    parseBackofficeOwnerSetupHash,
+  } = await import('../src/blueprints/backoffice-scaffold.ts')
+
+  assert.deepEqual(BACKOFFICE_DEFAULT_LOGIN_METHODS, ['passkey', 'google', 'email-password'])
+
+  const generatedPw = generateBackofficeBootstrapPassword()
+  assert.equal(generatedPw.length, 24)
+  assert.match(generatedPw, /^[A-HJ-NP-Za-km-z2-9]{24}$/)
+  assert.match(generatedPw, /[A-Z]/)
+  assert.match(generatedPw, /[a-z]/)
+  assert.match(generatedPw, /[2-9]/)
+  assert.throws(() => generateBackofficeBootstrapPassword(8))
+
+  const setupUrl = buildBackofficeOwnerSetupLoginUrl(
+    'https://backoffice.acme.example/',
+    'owner@acme.example',
+    generatedPw
+  )
+  assert.ok(setupUrl.startsWith('https://backoffice.acme.example/login#'))
+  assert.equal(setupUrl.includes('?'), false, 'Setup credentials must only live in RFC 3986 #fragment')
+  const parsedHash = parseBackofficeOwnerSetupHash(setupUrl.slice(setupUrl.indexOf('#')))
+  assert.deepEqual(parsedHash, {
+    email: 'owner@acme.example',
+    tempPassword: generatedPw,
+  })
+  assert.equal(parseBackofficeOwnerSetupHash('#email=owner@acme.example&pw=abc'), null)
+  assert.equal(parseBackofficeOwnerSetupHash('#bo_setup=1&email=invalid&pw=Abcdefgh1234'), null)
+  assert.equal(parseBackofficeOwnerSetupHash('#bo_setup=1&email=owner@acme.example&pw=short'), null)
+
+  const bootstrapScript = buildBackofficeOwnerBootstrapScriptMjs({
+    brandName: 'Acme Cloud',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(bootstrapScript, /Acme Cloud Backoffice/)
+  assert.match(bootstrapScript, /mustChangePassword: true/)
+  assert.match(bootstrapScript, /\.env\.backoffice-owner\.local/)
+  assert.match(bootstrapScript, /generateSecurePassword\(24\)/)
+  assert.match(bootstrapScript, /user-select:all/)
+  assert.match(bootstrapScript, /Copy Password &amp; Auto-Fill Login/)
+  assert.match(bootstrapScript, /params\.set\('bo_setup', '1'\)/)
+  assert.match(bootstrapScript, /Priority:\s*'urgent'/)
+  assert.match(bootstrapScript, /'X-MSMail-Priority':\s*'High'/)
+  assert.match(bootstrapScript, /'X-Entity-Ref-ID'/)
+
+  const { buildTotpOtpAuthUri } = await import('../src/mfa-webauthn.ts')
+  const totpUri = buildTotpOtpAuthUri({
+    secret: 'JBSWY3DPEHPK3PXP',
+    accountName: 'ops@eggy.example',
+    issuer: 'Eggy Backoffice',
+  })
+  assert.match(totpUri, /^otpauth:\/\/totp\/Eggy%20Backoffice:ops%40eggy\.example\?/)
+  assert.match(totpUri, /issuer=Eggy%20Backoffice/)
+  assert.equal(totpUri.includes('+'), false, 'TOTP issuer must use %20 instead of + for Google Authenticator')
+
+  const bpMd = buildBackofficeBlueprintMarkdown({
+    brandName: 'Acme Cloud',
+    repoName: 'acme-cloud',
+    presetCode: 'b44FiwNyC',
+    defaultTheme: 'dark',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(bpMd, /Passkey[\s\S]*variant="default"/)
+  assert.match(bpMd, /Google[\s\S]*variant="outline"/)
+  assert.match(bpMd, /Email \/ Username \+ Password[\s\S]*variant="secondary"/)
+  assert.match(bpMd, /evaluateBackofficeVpnAccess/)
+  assert.match(bpMd, /Acme Cloud Backoffice/)
+  assert.match(bpMd, /pnpm backoffice:bootstrap-owner/)
+
+  const blocks = buildBackofficeScaffoldingBlocksTsx({ brandName: 'Acme Cloud' })
+  assert.match(blocks, /variant="default"[\s\S]{0,350}Sign in with a Passkey/)
+  assert.match(blocks, /variant="outline"[\s\S]{0,350}Continue with Google/)
+  assert.match(blocks, /type="submit"[\s\S]{0,160}variant="secondary"[\s\S]{0,240}Continue to Backoffice/)
+
+  const files = buildRunnableBackofficeAppFiles({
+    repoName: 'acme-cloud',
+    brandName: 'Acme Cloud',
+    description: 'Acme SaaS',
+    prodOrigin: 'https://acme.example',
+    backofficeOrigin: 'https://backoffice.acme.example',
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const byPath = new Map(files)
+  assert.ok(byPath.has('scripts/bootstrap-backoffice-owner.mjs'))
+  assert.ok(byPath.has('apps/backoffice/proxy.ts'))
+  assert.ok(byPath.has('apps/backoffice/lib/vpn-access.ts'))
+  assert.ok(byPath.has('apps/backoffice/lib/owner-onboarding-handoff.ts'))
+  assert.ok(byPath.has('apps/backoffice/components/backoffice-login-shell.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/backoffice-console-shell.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/views/users-tab.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/views/security-tab.tsx'))
+  assert.ok(byPath.has('apps/backoffice/test/backoffice.test.mjs'))
+
+  const secTsx = byPath.get('apps/backoffice/components/views/security-tab.tsx')!
+  const s1 = secTsx.indexOf('Step 1 · Change Generated Initial Password')
+  const s2 = secTsx.indexOf('Step 2 · 3-Channel Phone OTP')
+  const s3 = secTsx.indexOf('Step 3 · 2FA / MFA Authenticator')
+  const s4 = secTsx.indexOf('Step 4 · Setup Passkey')
+  assert.ok(s1 > 0 && s2 > s1 && s3 > s2 && s4 > s3)
+  assert.match(secTsx, /24-hour Customer Service Window/)
+  assert.match(secTsx, /hasSavedRecoveryCodes/)
+  assert.match(secTsx, /disabled=\{!hasSavedRecoveryCodes\}/)
+  assert.match(secTsx, /I&apos;ve Saved My Backup Codes/)
+  assert.match(secTsx, /variant=\{item\.done \? 'secondary' : 'outline'\}/)
+  assert.match(secTsx, /variant=\{active \? 'outline' : 'default'\}/)
+  assert.match(secTsx, /\/ 4 Complete/)
+  assert.match(secTsx, /Active \(10\/10 codes\)/)
+  assert.match(secTsx, /Registered/)
+  assert.equal(secTsx.includes('ch.toUpperCase()'), false)
+  assert.equal(bootstrapScript.includes('text-transform:uppercase'), false)
+
+  const loginTsx = byPath.get('apps/backoffice/components/backoffice-login-shell.tsx')!
+  assert.match(loginTsx, /const anyAuthBusy = submitting \|\| passkeySubmitting \|\| oauthRedirecting/)
+  assert.match(loginTsx, /const anyMfaBusy = submitting \|\| passkeySubmitting \|\| sendingPhoneOtp/)
+  assert.equal(loginTsx.includes('channel.toUpperCase()'), false)
+  const pkIdx = loginTsx.indexOf('Sign in with a Passkey')
+  const gIdx = loginTsx.indexOf('Continue with Google')
+  const pwIdx = loginTsx.indexOf('Continue to Backoffice')
+  assert.ok(pkIdx > 0 && gIdx > pkIdx && pwIdx > gIdx)
+  assert.match(loginTsx, /variant="default"[\s\S]{0,350}Sign in with a Passkey/)
+  assert.match(loginTsx, /variant="outline"[\s\S]{0,350}Continue with Google/)
+  assert.match(loginTsx, /type="submit"[\s\S]{0,160}variant="secondary"[\s\S]{0,240}Continue to Backoffice/)
+
+  const layoutTsx = byPath.get('apps/backoffice/app/layout.tsx')!
+  assert.equal((layoutTsx.match(/has-data-\[variant=inset\]:bg-sidebar/g) ?? []).length, 2)
+
+  const consoleTsx = byPath.get('apps/backoffice/components/backoffice-console-shell.tsx')!
+  assert.equal(
+    consoleTsx.includes("{ id: 'security', label: 'Account Security'"),
+    false,
+    'Scaffolded Backoffice left sidebar NAV_ITEMS must not duplicate Account Security'
+  )
+  assert.match(consoleTsx, /activeTab === 'security'\s*\?\s*'Account Security'/)
+  assert.match(consoleTsx, /resolvedAvatarUrl/)
+  assert.match(consoleTsx, /<SidebarFooter[\s\S]*Account Security/)
+  assert.match(consoleTsx, /<SidebarFooter[\s\S]*<img[\s\S]*src=\{resolvedAvatarUrl\}/)
+  assert.ok(byPath.has('apps/backoffice/components/views/staff-tab.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/views/emails-tab.tsx'))
+  assert.ok(byPath.has('apps/backoffice/components/views/alerts-tab.tsx'))
+  assert.match(consoleTsx, /id: 'staff', label: 'Staff & Access'/)
+  assert.match(consoleTsx, /id: 'emails', label: 'Emails & Resend'/)
+  assert.match(consoleTsx, /id: 'alerts', label: '3rd-Party Alerts'/)
+
+  for (const [rel, content] of files) {
+    if (rel.endsWith('.tsx')) {
+      assert.doesNotMatch(
+        content,
+        /<(button|input|select|textarea|label|table)(?=[\s/>])/,
+        `Scaffolded ${rel} must not use raw HTML controls`
+      )
+      assert.doesNotMatch(
+        content,
+        /<SidebarGroupLabel[^>]*>\s*(?:Surfaces|Ecosystem)\s*<\/SidebarGroupLabel>/,
+        `Scaffolded ${rel} must not render redundant Surfaces/Ecosystem group`
+      )
+    }
+  }
+})
+
+test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, overflow guard, & scaffolded .md specs', () => {
+  assert.equal(EGGY_MANDATORY_TASK_RULES.length, 5)
+  assert.deepEqual(
+    EGGY_MANDATORY_TASK_RULES.map((r) => r.id),
+    [
+      'unit-and-layered-tests-authored',
+      'readme-synchronized',
+      'all-test-suites-executed',
+      'code-lint-executed',
+      'security-check-executed',
+    ]
+  )
+
+  const checklist = buildEggyTaskMandatoryChecklistMarkdown({
+    taskType: 'feat',
+    branchName: 'feat/add-webhooks',
+    baseBranch: 'dev',
+  })
+  assert.ok(checklist.startsWith(EGGY_TASK_DOD_MARKER))
+  assert.match(checklist, /unit tests/i)
+  assert.match(checklist, /integration tests/i)
+  assert.match(checklist, /component tests/i)
+  assert.match(checklist, /E2E tests/i)
+  assert.match(checklist, /README\.md/)
+  assert.match(checklist, /eslint/i)
+  assert.match(checklist, /security checks/i)
+  assert.match(checklist, /`feat\/add-webhooks`/)
+
+  // Empty description produces the checklist directly
+  const fromEmpty = ensureEggyTaskIssueBodyWithMandatoryChecklist('', {
+    taskType: 'feat',
+    branchName: 'feat/empty-desc',
+    baseBranch: 'dev',
+  })
+  assert.ok(fromEmpty.startsWith(EGGY_TASK_DOD_MARKER))
+
+  // Custom description is preserved above the checklist, and re-running is strictly idempotent
+  const withDesc = ensureEggyTaskIssueBodyWithMandatoryChecklist('Implement OAuth PKCE flow.', {
+    taskType: 'feat',
+    branchName: 'feat/oauth-pkce',
+    baseBranch: 'dev',
+  })
+  assert.ok(withDesc.startsWith('Implement OAuth PKCE flow.\n\n<!-- eggy-task-dod: v1 -->'))
+  assert.equal(ensureEggyTaskIssueBodyWithMandatoryChecklist(withDesc), withDesc)
+
+  // Overflow protection never exceeds GitHub's 65,536-character Issue body limit
+  const hugeDesc = 'x'.repeat(65_500)
+  assert.equal(ensureEggyTaskIssueBodyWithMandatoryChecklist(hugeDesc), hugeDesc)
+
+  // Scaffolded user .md files (`eggy/README.md`, `eggy/GITFLOW_STRICT.md`, `eggy/AI_AUTOPILOT.md`, `AGENTS.md`, `.github/copilot-instructions.md`) carry all 5 rules
+  const cfg = {
+    ...createDefaultUserConfiguration('fullstack'),
+    owner: 'acme',
+    repoName: 'demo-app',
+  }
+  const artifacts = generateAllConfigurationArtifacts(cfg)
+  for (const rel of [
+    'eggy/README.md',
+    'eggy/GITFLOW_STRICT.md',
+    'eggy/AI_AUTOPILOT.md',
+    'AGENTS.md',
+    '.github/copilot-instructions.md',
+  ]) {
+    const doc = artifacts.find((f) => f.path === rel)
+    assert.ok(doc, `Expected generated markdown artifact '${rel}'`)
+    assert.match(doc.content, /unit/i, `${rel} must mention unit tests`)
+    assert.match(doc.content, /integration/i, `${rel} must mention integration tests`)
+    assert.match(doc.content, /component/i, `${rel} must mention component tests`)
+    assert.match(doc.content, /E2E/i, `${rel} must mention E2E tests`)
+    assert.match(doc.content, /README\.md/, `${rel} must mention README.md updates`)
+    assert.match(doc.content, /eslint/i, `${rel} must mention ESLint default lint check`)
+    assert.match(doc.content, /security/i, `${rel} must mention security checks`)
+  }
+
+  const standaloneGitflow = buildEggyGitflowStrictMarkdown({
+    repoName: 'demo-app',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    hotfixBranch: 'hotfix/v*',
+  })
+  assert.match(standaloneGitflow, /5 Strict Mandatory (?:Eggy )?Task Rules/i)
+  const standaloneAutopilot = buildEggyAiAutopilotMarkdown({
+    repoName: 'demo-app',
+    owner: 'acme',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    projectType: 'fullstack',
+    hasShadcn: true,
+    hasNextJs: true,
+    hasBackend: true,
+    auth: cfg.auth!,
+    email: cfg.email!,
+    monitoring: cfg.monitoring!,
+    stack: cfg.stack!,
+  })
+  assert.match(standaloneAutopilot, /pnpm lint/)
+  assert.match(standaloneAutopilot, /5 Strict Mandatory Task Rules/i)
+  const standaloneReadme = buildEggyDirectoryReadme({
+    repoName: 'demo-app',
+    owner: 'acme',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    projectType: 'fullstack',
+    hasShadcn: true,
+    hasNextJs: true,
+    hasBackend: true,
+    auth: cfg.auth!,
+    email: cfg.email!,
+    monitoring: cfg.monitoring!,
+    stack: cfg.stack!,
+  })
+  assert.match(standaloneReadme, /5 Strict Mandatory Task Rules/i)
+})
+
+test('@eggysh/core legal scaffolding fidelity: stampEggyGeneratedFileHeader & renderSpdxLicenseContent', async () => {
+  const {
+    renderSpdxLicenseContent,
+    resolveProjectLicenseLabel,
+    stampEggyGeneratedFileHeader,
+  } = await import('../src/blueprints/generated-header.ts')
+
+  // 1. Proprietary ('none') must map to UNLICENSED, never coerced to MIT
+  assert.equal(resolveProjectLicenseLabel('none'), 'UNLICENSED')
+  assert.equal(resolveProjectLicenseLabel('UNLICENSED'), 'UNLICENSED')
+  assert.equal(resolveProjectLicenseLabel('Apache-2.0'), 'Apache-2.0')
+
+  const propCode = stampEggyGeneratedFileHeader('src/index.ts', 'export const ok = true\n', {
+    license: 'none',
+    year: 2026,
+  })
+  assert.match(propCode, /Scaffolded with Eggy \(https:\/\/eggy\.sh\)/)
+  assert.match(propCode, /Blueprint engine Copyright \(c\) 2026 Eggy \(https:\/\/eggy\.sh\) \(MIT License\)\./)
+  assert.match(propCode, /Project source code belongs to the repository owner\./)
+  assert.match(propCode, /@license UNLICENSED/)
+  assert.equal(propCode.includes('@license MIT'), false)
+
+  // 2. Customer LICENSE files are never mutated with Eggy copyright lines
+  const rawCustomerLicense = 'Custom License Body\nCopyright (c) 2026 Acme Corp\n'
+  assert.equal(
+    stampEggyGeneratedFileHeader('LICENSE', rawCustomerLicense, { license: 'Apache-2.0' }),
+    rawCustomerLicense
+  )
+
+  // 3. All 7 SPDX licenses render full SPDX declarations; 'none' renders empty string
+  assert.equal(renderSpdxLicenseContent({ license: 'none', copyrightHolder: 'Acme Corp' }), '')
+  for (const spdx of ['MIT', 'Apache-2.0', 'GPL-3.0', 'MPL-2.0', 'BSD-3-Clause', 'ISC', 'Unlicense']) {
+    const rendered = renderSpdxLicenseContent({
+      license: spdx,
+      copyrightHolder: 'Acme Corp',
+      year: 2026,
+    })
+    assert.ok(rendered.includes('SPDX-License-Identifier:'), `${spdx} must include SPDX-License-Identifier`)
+    assert.ok(rendered.includes('Copyright (c) 2026 Acme Corp'), `${spdx} must attribute customer holder`)
+    assert.match(
+      rendered,
+      /(?:^|\s)https:\/\/spdx\.org\/licenses\/[A-Za-z0-9.-]+/m,
+      `${spdx} must include canonical SPDX URI`
+    )
+    assert.equal(rendered.includes('Copyright (c) 2026 Eggy'), false, `${spdx} must never inject Eggy copyright`)
+  }
+})
+
+test('@eggysh/core fullstack Backoffice default, preset round-trip & HTML Owner bootstrap email', async () => {
+  const {
+    architectureContainsFullstack,
+    createDefaultEggyCreatePresetState,
+    DEFAULT_EGGY_PRESET_TOKEN,
+    decodeEggyCreatePresetToken,
+    encodeEggyCreatePresetToken,
+  } = await import('../src/presets/index.ts')
+  const { buildBackofficeOwnerBootstrapScriptMjs } = await import(
+    '../src/blueprints/backoffice-scaffold.ts'
+  )
+
+  assert.equal(architectureContainsFullstack('fullstack'), true)
+  assert.equal(
+    architectureContainsFullstack('custom', { webFrontend: true, backendApi: true }),
+    true
+  )
+  assert.equal(architectureContainsFullstack('frontend'), false)
+  assert.equal(architectureContainsFullstack('backend'), false)
+  assert.equal(
+    architectureContainsFullstack('custom', { webFrontend: true, backendApi: false }),
+    false
+  )
+
+  const defState = createDefaultEggyCreatePresetState()
+  assert.equal(defState.surfaces.backoffice, true)
+  assert.equal(defState.domainConfig.enableBackoffice, true)
+  assert.equal(encodeEggyCreatePresetToken(defState), DEFAULT_EGGY_PRESET_TOKEN)
+
+  const decodedDefault = decodeEggyCreatePresetToken(DEFAULT_EGGY_PRESET_TOKEN)
+  assert.equal(decodedDefault.surfaces.backoffice, true)
+  assert.equal(decodedDefault.domainConfig.enableBackoffice, true)
+
+  const disabled = createDefaultEggyCreatePresetState()
+  disabled.surfaces.backoffice = false
+  disabled.domainConfig.enableBackoffice = false
+  const disabledToken = encodeEggyCreatePresetToken(disabled)
+  assert.notEqual(disabledToken, DEFAULT_EGGY_PRESET_TOKEN)
+  const decodedDisabled = decodeEggyCreatePresetToken(disabledToken)
+  assert.equal(decodedDisabled.surfaces.backoffice, false)
+  assert.equal(decodedDisabled.domainConfig.enableBackoffice, false)
+
+  // Legacy V5 saved token still decodes accurately
+  assert.equal(decodeEggyCreatePresetToken('e1dceIwKV').surfaces.backoffice, true)
+
+  const scriptSrc = buildBackofficeOwnerBootstrapScriptMjs({
+    brandName: 'Acme App',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(scriptSrc, /html:\s*buildOwnerEmailHtml\(\)/)
+  assert.match(scriptSrc, /First-Time Owner Access/)
+  assert.match(scriptSrc, /Acme App Backoffice/)
+  assert.match(scriptSrc, /const saltBuf = randomBytes\(16\)/)
+  assert.match(scriptSrc, /scryptSync\(password, saltBuf, 64/)
+
+  const { getIntegrationProviderSpec } = await import('../src/integrations-catalog.ts')
+  const waProvider = getIntegrationProviderSpec('whatsapp-cloud')
+  assert.ok(waProvider, 'Expected whatsapp-cloud integration catalog entry')
+  const tplField = waProvider.fields.find((f) => f.key === 'WHATSAPP_OTP_TEMPLATE_NAME')
+  const modeField = waProvider.fields.find((f) => f.key === 'WHATSAPP_OTP_DELIVERY_MODE')
+  assert.ok(tplField?.helperText && /131042/.test(tplField.helperText))
+  assert.ok(modeField && modeField.placeholder === 'auto')
+
+  const { buildFeaturesEnvLines } = await import('../src/features-preset.ts')
+  const fullstackCfg = createDefaultUserConfiguration('fullstack')
+  const envLines = buildFeaturesEnvLines(
+    fullstackCfg.auth!,
+    fullstackCfg.email!,
+    'acme-app',
+    fullstackCfg.monitoring,
+    fullstackCfg.stack
+  ).join('\n')
+  assert.match(envLines, /WHATSAPP_OTP_DELIVERY_MODE=auto/)
+
+  // Scaffolded Backoffice data tables enforce responsive min-w-[...] horizontal scroll guards
+  const { buildRunnableBackofficeAppFiles } = await import('../src/blueprints/backoffice-scaffold.ts')
+  const { createDefaultShadcnConfiguration } = await import('../src/shadcn-preset.ts')
+  const scaffoldFiles = new Map(
+    buildRunnableBackofficeAppFiles({
+      repoName: 'acme-app',
+      brandName: 'Acme App',
+      description: 'Acme Backoffice',
+      prodOrigin: 'https://acme.example',
+      shadcn: createDefaultShadcnConfiguration(),
+    })
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/users-tab.tsx') ?? '',
+    /<Table className="min-w-\[820px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/workspaces-tab.tsx') ?? '',
+    /<Table className="min-w-\[680px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/tickets-tab.tsx') ?? '',
+    /<Table className="min-w-\[640px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/audit-tab.tsx') ?? '',
+    /<Table className="min-w-\[600px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/views/cookies-tab.tsx') ?? '',
+    /<Table className="min-w-\[700px\]">/
+  )
+  assert.match(
+    scaffoldFiles.get('apps/backoffice/components/backoffice-console-shell.tsx') ?? '',
+    /id: 'cookies', label: 'Cookies & Consent'/
+  )
+  const boTypesSrc = scaffoldFiles.get('apps/backoffice/lib/backoffice-types.ts') ?? ''
+  assert.match(boTypesSrc, /users:\s*\[\]/)
+  assert.match(boTypesSrc, /tickets:\s*\[\]/)
+  assert.match(boTypesSrc, /incidents:\s*\[\]/)
+  assert.match(boTypesSrc, /cookies:\s*\[\]/)
+})
+
+test('email notification preferences default to GDPR/CASL-compliant opt-in for broadcasts', async () => {
+  const {
+    DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES,
+    DEFAULT_USER_NOTIFICATION_PREFERENCES,
+    EMAIL_SUBSCRIPTION_TOPICS,
+    OPTIONAL_EMAIL_PREFERENCE_KEYS,
+  } = await import('../src/notification-types.ts')
+
+  assert.deepEqual([...EMAIL_SUBSCRIPTION_TOPICS], ['releases', 'status'])
+  assert.equal(OPTIONAL_EMAIL_PREFERENCE_KEYS.length, 5)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.securityAndBillingLocked, true)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.loginAlertsEnabled, true)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.workspaceActivityEnabled, true)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.supportUpdatesEnabled, true)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.releaseUpdatesEnabled, false)
+  assert.equal(DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES.statusAlertsEnabled, false)
+  assert.deepEqual(
+    DEFAULT_USER_NOTIFICATION_PREFERENCES.emailPreferences,
+    DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES
+  )
 })

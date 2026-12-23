@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Pure, browser- and server-safe GitOps validation, configurable branch topology matrix,
  * trusted GitHub Bot rules, SemVer 2.0, and Conventional Commits changelog generator.
  */
@@ -720,6 +725,14 @@ const MAJOR_BUMP_ARROW_RE =
   /\bv?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?[ \t]{0,4}(?:->|→)[ \t]{0,4}v?([0-9]{1,8})(?:\.[0-9]{1,8})?(?:\.[0-9]{1,8})?/i
 const STRICT_SEMVER_VERSION_RE =
   /^v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?(?:-[0-9A-Za-z.-]{1,40})?$/i
+const STABLE_SEMVER_VERSION_RE =
+  /^v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?$/i
+const OFFICIAL_EGGY_SINGLE_BUMP_RE =
+  /\bbump[ \t]{1,8}`?(eggysh\/[a-z0-9._-]+|@eggysh\/[a-z0-9._-]+)`?[ \t]{1,8}from[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})/i
+const OFFICIAL_EGGY_GROUP_TITLE_RE =
+  /\bbump[ \t]{1,8}the[ \t]{1,8}`?eggysh`?[ \t]{1,8}group\b/i
+const OFFICIAL_EGGY_UPDATES_LINE_RE =
+  /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}`?(eggysh\/[a-z0-9._-]+|@eggysh\/[a-z0-9._-]+)`?[ \t]{1,8}from[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})/i
 const CANDIDATE_BUMP_RANGE_RE =
   /\bfrom[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})/gi
 const DEPENDABOT_UPDATE_LINE_RE = /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}\S/i
@@ -814,6 +827,104 @@ export function isDependabotPrSafeMinorOrPatch(input: {
     }
   }
   return true
+}
+
+function isStableNonDowngradeEggySemverPair(rawFrom: string, rawTo: string): boolean {
+  const cleanFrom = trimVersionTokenEdgePunctuation(rawFrom)
+  const cleanTo = trimVersionTokenEdgePunctuation(rawTo)
+  const parsedFrom = STRICT_SEMVER_VERSION_RE.exec(cleanFrom)
+  const parsedTo = STABLE_SEMVER_VERSION_RE.exec(cleanTo)
+  if (!parsedFrom || !parsedTo) return false
+  const fromMajor = Number(parsedFrom[1])
+  const fromMinor = Number(parsedFrom[2])
+  const fromPatch = Number(parsedFrom[3] ?? '0')
+  const toMajor = Number(parsedTo[1])
+  const toMinor = Number(parsedTo[2])
+  const toPatch = Number(parsedTo[3] ?? '0')
+  if (
+    !Number.isSafeInteger(fromMajor) ||
+    !Number.isSafeInteger(fromMinor) ||
+    !Number.isSafeInteger(fromPatch) ||
+    !Number.isSafeInteger(toMajor) ||
+    !Number.isSafeInteger(toMinor) ||
+    !Number.isSafeInteger(toPatch)
+  ) {
+    return false
+  }
+  if (toMajor !== fromMajor) return toMajor > fromMajor
+  if (toMinor !== fromMinor) return toMinor > fromMinor
+  return toPatch >= fromPatch
+}
+
+/**
+ * Fail-closed classifier for first-party official Eggy (`https://github.com/eggysh`) Dependabot updates.
+ * Returns `true` ONLY when 100% of every bumped dependency belongs exclusively to `eggysh/*` or `@eggysh/*`
+ * targeting an official stable SemVer release (no `-alpha`/`-beta`/`-rc` pre-release targets, no breaking `!`,
+ * and zero mixed third-party dependencies).
+ */
+export function isOfficialEggyFirstPartyDependabotUpdate(input: {
+  title?: string
+  headRef?: string
+  body?: string
+}): boolean {
+  const title = String(input.title ?? '').trim()
+  const body = String(input.body ?? '').trim()
+  if (!title) return false
+
+  const combined = `${title}\n${body}`
+  if (
+    /\bbreaking\b/i.test(title) ||
+    /^[a-z][a-z0-9-]*(?:\([^)]+\))?!:/m.test(combined) ||
+    /\bBREAKING CHANGE\b/.test(combined)
+  ) {
+    return false
+  }
+
+  const updateLines: string[] = []
+  if (body) {
+    for (const rawLine of body.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (
+        DEPENDABOT_UPDATE_LINE_RE.test(line) &&
+        !DEPENDABOT_GROUP_UPDATE_LINE_RE.test(line)
+      ) {
+        updateLines.push(line)
+      }
+    }
+  }
+
+  const singleMatch = OFFICIAL_EGGY_SINGLE_BUMP_RE.exec(title)
+  if (singleMatch) {
+    if (!isStableNonDowngradeEggySemverPair(singleMatch[2] ?? '', singleMatch[3] ?? '')) {
+      return false
+    }
+    for (const line of updateLines) {
+      const lineMatch = OFFICIAL_EGGY_UPDATES_LINE_RE.exec(line)
+      if (
+        !lineMatch ||
+        !isStableNonDowngradeEggySemverPair(lineMatch[2] ?? '', lineMatch[3] ?? '')
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+
+  if (OFFICIAL_EGGY_GROUP_TITLE_RE.test(title)) {
+    if (updateLines.length === 0) return false
+    for (const line of updateLines) {
+      const lineMatch = OFFICIAL_EGGY_UPDATES_LINE_RE.exec(line)
+      if (
+        !lineMatch ||
+        !isStableNonDowngradeEggySemverPair(lineMatch[2] ?? '', lineMatch[3] ?? '')
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+
+  return false
 }
 
 export function buildBranchMatrix(options: {
@@ -1202,6 +1313,13 @@ function isDependabotCommitMessageSafeMinorOrPatch(message: string): boolean {
   return isDependabotPrSafeMinorOrPatch({ title, body })
 }
 
+function isDependabotCommitMessageOfficialEggyFirstParty(message: string): boolean {
+  const newlineIdx = message.indexOf('\n')
+  const title = newlineIdx === -1 ? message : message.slice(0, newlineIdx)
+  const body = newlineIdx === -1 ? '' : message.slice(newlineIdx + 1)
+  return isOfficialEggyFirstPartyDependabotUpdate({ title, body })
+}
+
 function hasMajorVersionBumpMessage(message: string): boolean {
   if (/^[a-z][a-z0-9-]*(?:\([^)]+\))?!:/m.test(message) || /\bBREAKING CHANGE\b/.test(message)) {
     return true
@@ -1232,6 +1350,7 @@ export function evaluateDependabotPromoteSafetyGuard(input: {
 }): {
   safeForAutoMerge: boolean
   hasSecurityAlert: boolean
+  isEggyFirstPartyOnly: boolean
   dormant: boolean
   reasons: string[]
 } {
@@ -1282,8 +1401,12 @@ export function evaluateDependabotPromoteSafetyGuard(input: {
     }
   }
 
-  if (input.policy.autoMergeOnlyMinorPatch) {
-    const messages = input.commitMessages.map((msg) => String(msg ?? '').trim())
+  const messages = input.commitMessages.map((msg) => String(msg ?? '').trim()).filter(Boolean)
+  const isEggyFirstPartyOnly =
+    messages.length > 0 &&
+    messages.every((msg) => isDependabotCommitMessageOfficialEggyFirstParty(msg))
+
+  if (input.policy.autoMergeOnlyMinorPatch && !isEggyFirstPartyOnly) {
     if (messages.some((msg) => hasMajorVersionBumpMessage(msg))) {
       reasons.push('major-version-bump-detected')
     } else if (
@@ -1296,7 +1419,7 @@ export function evaluateDependabotPromoteSafetyGuard(input: {
     }
   }
 
-  if (input.policy.poolSoakHours > 0 && input.latestPoolCommitAt) {
+  if (input.policy.poolSoakHours > 0 && !isEggyFirstPartyOnly && input.latestPoolCommitAt) {
     const parsedPoolDate = Date.parse(input.latestPoolCommitAt)
     if (Number.isFinite(parsedPoolDate)) {
       const elapsedHours = (nowUtc.getTime() - parsedPoolDate) / (60 * 60 * 1000)
@@ -1325,6 +1448,7 @@ export function evaluateDependabotPromoteSafetyGuard(input: {
   return {
     safeForAutoMerge: reasons.length === 0,
     hasSecurityAlert,
+    isEggyFirstPartyOnly,
     dormant,
     reasons,
   }
@@ -1342,6 +1466,7 @@ export function buildDependabotRollingPrBody(input: {
   guard: {
     safeForAutoMerge: boolean
     hasSecurityAlert: boolean
+    isEggyFirstPartyOnly?: boolean
     dormant: boolean
     reasons: string[]
   }
@@ -1368,6 +1493,14 @@ export function buildDependabotRollingPrBody(input: {
       '',
       '> [!WARNING]',
       '> **Security Advisory Fast-Track:** One or more pooled commits address a security advisory/CVE. Review the diff and merge promptly.'
+    )
+  }
+
+  if (input.guard.isEggyFirstPartyOnly) {
+    summaryLines.push(
+      '',
+      '> [!TIP]',
+      '> **Official Eggy First-Party Fast-Track:** All pooled commits originate exclusively from official `eggysh/*` / `@eggysh/*` stable releases (zero cooldown, zero pool soak delay).'
     )
   }
 

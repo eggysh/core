@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Canonical 14 Social Login & Identity Providers supported across Eggy Studio,
  * User Profile integrations, and `eggy create` Full-Stack Scaffolding.
  *

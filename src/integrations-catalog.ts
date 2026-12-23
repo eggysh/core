@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Client-safe 3rd-Party Integrations Catalog for Eggy Studio (/integrations),
  * Operations Studio (/ops), Eggy Configurator (/), and CLI (`eggy vercel`).
  *
@@ -925,7 +930,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       {
         key: 'JIRA_USER_EMAIL',
         label: 'Atlassian Account Email',
-        placeholder: 'dev@your-org.com',
+        placeholder: 'dev@example.com',
         secret: false,
         required: true,
       },
@@ -1115,7 +1120,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       {
         key: 'RESEND_REPLY_TO_EMAIL',
         label: 'Reply-To Email (Optional)',
-        placeholder: 'support@mydomain.com',
+        placeholder: 'support@example.com',
         secret: false,
         required: false,
       },
@@ -1822,6 +1827,17 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
         placeholder: 'eggy_otp_code',
         secret: false,
         required: false,
+        helperText:
+          'Meta AUTHENTICATION templates require an active WABA-linked payment method in WhatsApp Manager -> Billing (otherwise Meta returns 200 OK and drops asynchronously with 131042). Leave blank or use WHATSAPP_OTP_DELIVERY_MODE=auto|service_window for $0 free 24-hour Customer Service Window delivery (send "Hi" once via Open Official WhatsApp).',
+      },
+      {
+        key: 'WHATSAPP_OTP_DELIVERY_MODE',
+        label: 'WhatsApp OTP Delivery Mode (Optional — auto | service_window | template)',
+        placeholder: 'auto',
+        secret: false,
+        required: false,
+        helperText:
+          'auto detects unverified/$0 WABAs and uses free 24h service-window text; set service_window to always use $0 24h chat text or template to force paid AUTHENTICATION templates.',
       },
     ],
   },
@@ -1985,7 +2001,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       {
         key: 'AWS_SMS_ACCESS_KEY_ID',
         label: 'IAM Access Key ID',
-        placeholder: 'AKIAIOSFODNN7EXAMPLE',
+        placeholder: 'AWS Access Key ID (20-char AKIA...)',
         secret: false,
         required: true,
         tokenUrl: 'https://console.aws.amazon.com/iam/home#/security_credentials',
@@ -2291,8 +2307,8 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       },
       {
         key: 'VAPID_SUBJECT',
-        label: 'VAPID Contact Subject (mailto: or https://)',
-        placeholder: 'mailto:security@eggy.sh',
+        label: 'VAPID Contact Subject (https:// or mailto:)',
+        placeholder: 'https://eggy.sh',
         secret: false,
         required: false,
         autoProvisioned: true,
@@ -2438,7 +2454,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
       {
         key: 'ASC_PRIVATE_KEY_P8',
         label: 'App Store Connect Private Key (.p8 PEM)',
-        placeholder: '-----BEGIN PRIVATE KEY----- ...',
+        placeholder: 'PEM-encoded PKCS#8 private key',
         secret: true,
         required: true,
       },
