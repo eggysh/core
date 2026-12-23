@@ -69,6 +69,10 @@ function extractHostnameCandidate(raw: string): string {
   }
   const slashIdx = trimmed.indexOf('/')
   const hostPort = slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx)
+  if (hostPort.startsWith('[')) {
+    const closeBracket = hostPort.indexOf(']')
+    return closeBracket === -1 ? hostPort : hostPort.slice(0, closeBracket + 1)
+  }
   const colonIdx = hostPort.indexOf(':')
   return colonIdx === -1 ? hostPort : hostPort.slice(0, colonIdx)
 }
@@ -77,8 +81,9 @@ function extractHostnameCandidate(raw: string): string {
  * Resolves an Eggy runtime stage token, Git branch ref, hostname, or URL to a canonical docs stage.
  */
 export function resolveEggyDocsStage(stageOrHostOrUrl?: string): EggyDocsStage {
-  const raw = String(stageOrHostOrUrl ?? '').trim().toLowerCase()
-  if (!raw) return 'PROD'
+  const rawInput = String(stageOrHostOrUrl ?? '').trim().toLowerCase()
+  if (!rawInput) return 'PROD'
+  const raw = rawInput.startsWith('refs/heads/') ? rawInput.slice('refs/heads/'.length) : rawInput
 
   if (raw === 'local' || raw === 'localhost' || raw === '127.0.0.1' || raw === '[::1]') {
     return 'LOCAL'

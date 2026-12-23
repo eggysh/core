@@ -40,7 +40,9 @@ Eggy core library powering project setup, workflow rules, code security, and aut
 
 ## Single Source of Truth Consumer Sync
 
-`@eggysh/core` synchronizes shared source files byte-for-byte (verified via SHA-256) into `@eggysh/platform` (`packages/core/src/*`) and `@eggysh/cli` (`src/{enums,blueprints}/*`, `src/eggy-blueprint.ts`, `src/presets/public-suffix-list.ts`):
+`@eggysh/core` synchronizes shared source files byte-for-byte (verified via SHA-256) into `@eggysh/platform` (`packages/core/src/*`) and `@eggysh/cli` (`src/{enums,blueprints}/*`, `src/eggy-blueprint.ts`, `src/presets/public-suffix-list.ts`).
+
+**Prerequisites:** Run these commands from a sibling workspace layout where `../platform/packages/core/src` and `../cli/src` exist relative to the `@eggysh/core` checkout (the script skips missing sibling directories).
 
 ```sh
 # Synchronize @eggysh/core -> @eggysh/platform & @eggysh/cli
