@@ -2957,3 +2957,38 @@ test('email notification preferences default to GDPR/CASL-compliant opt-in for b
     DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES
   )
 })
+
+test('CodeQL linear sanitizers & unbiased cryptographic helpers behave deterministically', async () => {
+  const { generateRecoveryCodes } = await import('../src/mfa-webauthn.ts')
+  const { maskIntegrationFieldValue } = await import('../src/integrations-catalog.ts')
+  const { normalizeTelegramBotUsername } = await import('../src/messaging-types.ts')
+  const { buildOAuthCallbackUrl } = await import('../src/oauth-providers.ts')
+  const { resolveSelfHostedInstanceOrganization } = await import('../src/org-team-types.ts')
+  const { normalizeSuggestedRepoSlug } = await import('../src/presets/preset-state-and-matrix.ts')
+  const {
+    isPlaceholderDomainInput,
+    normalizeUserRootDomainInput,
+    createDefaultVercelHostingConfiguration,
+  } = await import('../src/scaffolding/action-pins-and-config.ts')
+
+  const codes = generateRecoveryCodes(10)
+  assert.equal(codes.length, 10)
+  for (const code of codes) {
+    assert.match(code, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/)
+  }
+
+  assert.equal(
+    maskIntegrationFieldValue('postgresql://admin:s3cr3tPass@db.internal:5432/app', true),
+    'postgresql://admin:••••••••@db.internal:5432/app'
+  )
+  assert.equal(normalizeTelegramBotUsername('https://t.me/@EggySecurityBot?start=abc'), 'EggySecurityBot')
+  assert.equal(buildOAuthCallbackUrl('https://eggy.sh///', 'google'), 'https://eggy.sh/auth/google/callback')
+  assert.equal(
+    resolveSelfHostedInstanceOrganization({ EGGY_SELF_HOSTED_ORG: '---Acme---Corp---' })?.slug,
+    'acme-corp'
+  )
+  assert.equal(normalizeSuggestedRepoSlug('___My---App...'), 'my-app')
+  assert.equal(isPlaceholderDomainInput('https://sub.example.com:8443/path'), true)
+  assert.equal(normalizeUserRootDomainInput('https://www.acme.dev///'), 'acme.dev')
+  assert.equal(createDefaultVercelHostingConfiguration('---My App---').projectName, 'my-app')
+})

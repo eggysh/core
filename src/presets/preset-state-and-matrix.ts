@@ -534,13 +534,38 @@ export function isValidGitHubRepoName(raw: string): boolean {
  * Normalizes a free-text repository name draft into a clean GitHub-safe slug suggestion.
  */
 export function normalizeSuggestedRepoSlug(raw: string): string {
-  return String(raw ?? '')
+  const mapped = String(raw ?? '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[._-]+|[._-]+$/g, '')
-    .replace(/-{2,}/g, '-')
-    .slice(0, 100)
+  let start = 0
+  while (
+    start < mapped.length &&
+    (mapped[start] === '.' || mapped[start] === '_' || mapped[start] === '-')
+  ) {
+    start += 1
+  }
+  let end = mapped.length
+  while (
+    end > start &&
+    (mapped[end - 1] === '.' || mapped[end - 1] === '_' || mapped[end - 1] === '-')
+  ) {
+    end -= 1
+  }
+  const trimmed = mapped.slice(start, end)
+  let collapsed = ''
+  let prevDash = false
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!
+    if (ch === '-') {
+      if (!prevDash) collapsed += '-'
+      prevDash = true
+    } else {
+      collapsed += ch
+      prevDash = false
+    }
+  }
+  return collapsed.slice(0, 100)
 }
 
 /**
