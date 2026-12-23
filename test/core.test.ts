@@ -2667,4 +2667,6 @@ test('@eggysh/core fullstack Backoffice default, preset round-trip & HTML Owner 
   assert.match(scriptSrc, /html:\s*buildOwnerEmailHtml\(\)/)
   assert.match(scriptSrc, /First-Time Owner Access/)
   assert.match(scriptSrc, /Acme App Backoffice/)
+  assert.match(scriptSrc, /const saltBuf = randomBytes\(16\)/)
+  assert.match(scriptSrc, /scryptSync\(password, saltBuf, 64/)
 })
