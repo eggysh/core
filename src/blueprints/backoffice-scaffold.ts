@@ -7362,15 +7362,14 @@ test('Backoffice enforces Passkey-primary + Google + Email/Password default logi
   assert.ok(securitySrc.includes("variant={active ? 'outline' : 'default'}"), 'Verify via must be primary only when unverified')
   assert.ok(securitySrc.includes("variant={item.done ? 'secondary' : 'outline'}"), 'Completed onboarding badges must be non-primary')
 
-  const usersSrc = readFileSync(join(BO_DIR, 'components/views/users-tab.tsx'), 'utf8')
   assert.equal(usersSrc.includes("'FREE'"), false, 'UsersTab must use natural Free casing, not all-caps FREE')
   assert.ok(usersSrc.includes('Cookie Consent'), 'UsersTab detail sheet must expose user Cookie Consent status')
 
   const typesSrc = readFileSync(join(BO_DIR, 'lib/backoffice-types.ts'), 'utf8')
-  assert.match(typesSrc, /users:\s*\[\]/)
-  assert.match(typesSrc, /tickets:\s*\[\]/)
-  assert.match(typesSrc, /incidents:\s*\[\]/)
-  assert.match(typesSrc, /cookies:\s*\[\]/)
+  assert.ok(typesSrc.includes('users: []'))
+  assert.ok(typesSrc.includes('tickets: []'))
+  assert.ok(typesSrc.includes('incidents: []'))
+  assert.ok(typesSrc.includes('cookies: []'))
 })
 `,
     ],

@@ -1148,7 +1148,7 @@ changelog:
         path: 'eggy/scaffolding/fullstack-ui-blocks.tsx',
         category: 'config',
         description:
-          'Copy-pasteable shadcn/ui React 19 blocks: DoubleSubmitGuard, StickyPageHeader, SiteLegalFooter, HistoryBackButton, Google/Apple/Microsoft OAuth + Passkeys, & 6-Digit Auto-Verify MFA.',
+          'Copy-pasteable shadcn/ui React 19 blocks: DoubleSubmitGuard, StickyPageHeader, SiteLegalFooter (Docs/Support/Status/Terms/Privacy/Feedback/Cookie, no Studio), FeedbackActionLink, CookieConsentDialog, HistoryBackButton, Google/Apple/Microsoft OAuth + Passkeys, & 6-Digit Auto-Verify MFA.',
         content: buildFullstackUiBlocksTsx(blueprintParams)
       })
       out.push({
