@@ -1806,13 +1806,22 @@ test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP pus
 
   const signer = resolveCloudTagSignerConfig({
     EGGY_TAG_SIGNING_PRIVATE_KEY: pkcs8B64,
-    EGGY_TAG_SIGNER_NAME: 'Eggysh Bot',
+    EGGY_TAG_SIGNER_NAME: 'Eggy Bot',
     EGGY_TAG_SIGNER_EMAIL: '12345+eggyshbot@users.noreply.github.com',
   })
   assert.ok(signer)
-  assert.equal(signer.signerName, 'Eggysh Bot')
+  assert.equal(signer.signerName, 'Eggy Bot')
   assert.equal(signer.signerEmail, '12345+eggyshbot@users.noreply.github.com')
   assert.equal(resolveCloudTagSignerConfig({}), null)
+
+  const defaultDist = PresetsModule.createDefaultDistributionConfig()
+  assert.equal(defaultDist.githubMarketplace.actionBrandingIcon, 'send')
+  assert.equal(defaultDist.githubMarketplace.actionBrandingColor, 'red')
+  const defaultActionYaml = DistributionModule.buildGitHubActionYaml({
+    repoName: 'demo',
+    owner: 'eggysh',
+  })
+  assert.match(defaultActionYaml, /^branding:\s*\r?\n\s+icon: "send"\r?\n\s+color: "red"/m)
 
   // Verify real Git stateless-rpc receive-pack + `git verify-tag` + OpenSSH key parser end-to-end
   const scratch = mkdtempSync(join(tmpdir(), 'eggy-cloud-signer-'))
