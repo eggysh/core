@@ -147,7 +147,7 @@ test('@eggysh/core preset codecs, signed rulesets, eggysh/gitops workflow refs, 
   assert.match(reencoded, /^e[0-9A-Za-z]{8}$/)
   assert.equal(decodeEggyCreatePresetToken(reencoded).architecture, decodedLegacyPreset.architecture)
 
-  assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@0{40}/)
+  assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@0{40} # v0\.3\.0$/)
 
   const cfg = createDefaultUserConfiguration('fullstack')
   cfg.owner = 'eggysh'
@@ -420,6 +420,8 @@ test('dependabot virtual draft pool config, security PR retarget guard, grouped 
   assert.equal(dependabotFile.includes('open-pull-requests-limit: 5'), true)
   assert.equal(dependabotFile.includes('day: monday'), true)
   assert.equal(dependabotFile.includes('- "dependencies"'), true)
+  assert.match(dependabotFile, /cooldown:\n\s+default-days: 7\n\s+exclude:\n\s+- "eggysh\/\*"/)
+  assert.match(dependabotFile, /cooldown:\n\s+default-days: 7\n\s+exclude:\n\s+- "@eggysh\/\*"/)
 
   const vercelDeployment = buildStandardVercelGitDeploymentEnabled()
   assert.equal(vercelDeployment['dependabot/**'], false)

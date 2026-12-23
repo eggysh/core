@@ -154,6 +154,10 @@ if (existsSync(workflowsDir)) {
   if (!existsSync(legalSpec)) {
     fail("Missing required internal governance spec: eggy/LEGAL_COMPLIANCE.md");
   }
+  const latestVersionSpec = join(ROOT_DIR, "eggy/EGGYSH_LATEST_VERSION_POLICY.md");
+  if (!existsSync(latestVersionSpec)) {
+    fail("Missing required internal governance spec: eggy/EGGYSH_LATEST_VERSION_POLICY.md");
+  }
   for (const [docRel, marker] of [
     ["AGENTS.md", "eggy/COPYRIGHT_AND_AUTHOR.md"],
     ["CLAUDE.md", "@eggy/COPYRIGHT_AND_AUTHOR.md"],
@@ -163,10 +167,41 @@ if (existsSync(workflowsDir)) {
     ["CLAUDE.md", "@eggy/LEGAL_COMPLIANCE.md"],
     ["GEMINI.md", "@eggy/LEGAL_COMPLIANCE.md"],
     [".github/copilot-instructions.md", "eggy/LEGAL_COMPLIANCE.md"],
+    ["AGENTS.md", "eggy/EGGYSH_LATEST_VERSION_POLICY.md"],
+    ["CLAUDE.md", "@eggy/EGGYSH_LATEST_VERSION_POLICY.md"],
+    ["GEMINI.md", "@eggy/EGGYSH_LATEST_VERSION_POLICY.md"],
+    [".github/copilot-instructions.md", "eggy/EGGYSH_LATEST_VERSION_POLICY.md"],
   ]) {
     const docFull = join(ROOT_DIR, docRel);
     if (existsSync(docFull) && !readFileSync(docFull, "utf8").includes(marker)) {
       fail(`${docRel}: must reference '${marker}'.`);
+    }
+  }
+
+  const dependabotFull = join(ROOT_DIR, ".github/dependabot.yml");
+  if (existsSync(dependabotFull)) {
+    const depTxt = readFileSync(dependabotFull, "utf8");
+    if (!/cooldown:[\s\S]*?exclude:/m.test(depTxt) || !depTxt.includes('"eggysh/*"') || !depTxt.includes('"@eggysh/*"')) {
+      fail('.github/dependabot.yml: must exclude "eggysh/*" and "@eggysh/*" from cooldown (see eggy/EGGYSH_LATEST_VERSION_POLICY.md).');
+    }
+  }
+
+  const pinsPath = join(ROOT_DIR, "src/scaffolding/action-pins-and-config.ts");
+  if (existsSync(pinsPath) && existsSync(workflowsDir)) {
+    const pinsTxt = readFileSync(pinsPath, "utf8");
+    const pinMatch = pinsTxt.match(/eggyshGitops:\s*'(eggysh\/gitops@[0-9a-f]{40}\s*#\s*v[^']+)'/);
+    const expectedGitopsRef = pinMatch?.[1] ?? null;
+    if (expectedGitopsRef) {
+      const usesGitopsLineRe = /uses:\s*(eggysh\/gitops@[^\r\n]+)/g;
+      for (const wfName of readdirSync(workflowsDir).filter((n) => n.endsWith(".yml") || n.endsWith(".yaml"))) {
+        const wfTxt = readFileSync(join(workflowsDir, wfName), "utf8");
+        let m;
+        while ((m = usesGitopsLineRe.exec(wfTxt)) !== null) {
+          if (m[1].trim() !== expectedGitopsRef) {
+            fail(`.github/workflows/${wfName}: eggysh/gitops ref '${m[1].trim()}' must match latest canonical '${expectedGitopsRef}' (see eggy/EGGYSH_LATEST_VERSION_POLICY.md).`);
+          }
+        }
+      }
     }
   }
 

@@ -17,6 +17,7 @@
  *   node scripts/sync-consumers.mjs --check  # verifies 100% SHA-256 parity without writing
  */
 
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
@@ -179,8 +180,9 @@ if (existsSync(CLI_SRC)) {
   )
 }
 
-// 3. Cross-repo semantic parity guards (eggysh/gitops SHA pin, DEFAULT_COMMIT_TYPES, Object.hasOwn)
-const GITOPS_ACTION_DIR = join(WORKSPACE_PARENT, 'gitops', 'action')
+// 3. Cross-repo semantic parity guards (eggysh/gitops latest tag SHA pin, policy spec sync, DEFAULT_COMMIT_TYPES, Object.hasOwn)
+const GITOPS_ROOT = join(WORKSPACE_PARENT, 'gitops')
+const GITOPS_ACTION_DIR = join(GITOPS_ROOT, 'action')
 const corePinsContent = readFileSync(
   join(CORE_SRC, 'scaffolding', 'action-pins-and-config.ts'),
   'utf8'
@@ -190,11 +192,114 @@ const coreGitopsRefMatch = corePinsContent.match(
 )
 const canonicalGitopsRef = coreGitopsRefMatch?.[1] ?? null
 
+function resolveLatestGitopsReleaseRef(gitopsRoot) {
+  if (!existsSync(join(gitopsRoot, '.git'))) return null
+  try {
+    const rawTags = execFileSync('git', ['-C', gitopsRoot, 'tag', '--list', 'v*.*.*'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const parsed = rawTags
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .map((tag) => {
+        const m = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag)
+        if (!m) return null
+        return {
+          tag,
+          major: Number(m[1]),
+          minor: Number(m[2]),
+          patch: Number(m[3]),
+        }
+      })
+      .filter(Boolean)
+      .sort(
+        (a, b) =>
+          b.major - a.major || b.minor - a.minor || b.patch - a.patch
+      )
+    const latest = parsed[0]
+    if (!latest) return null
+    const sha = execFileSync('git', ['-C', gitopsRoot, 'rev-list', '-n', '1', latest.tag], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    if (!/^[0-9a-f]{40}$/.test(sha)) return null
+    return `eggysh/gitops@${sha} # ${latest.tag}`
+  } catch {
+    return null
+  }
+}
+
+const latestGitopsReleaseRef = resolveLatestGitopsReleaseRef(GITOPS_ROOT)
+if (canonicalGitopsRef && latestGitopsReleaseRef && canonicalGitopsRef !== latestGitopsReleaseRef) {
+  driftErrors.push(
+    `core/src/scaffolding/action-pins-and-config.ts eggyshGitops (${canonicalGitopsRef}) does not match latest eggysh/gitops tag (${latestGitopsReleaseRef})`
+  )
+}
+
 if (canonicalGitopsRef && existsSync(join(CLI_SRC, 'templates.ts'))) {
   const cliTemplates = readFileSync(join(CLI_SRC, 'templates.ts'), 'utf8')
   if (!cliTemplates.includes(canonicalGitopsRef)) {
     driftErrors.push(
       `cli/src/templates.ts GITOPS_REF does not match @eggysh/core (${canonicalGitopsRef})`
+    )
+  }
+}
+
+if (canonicalGitopsRef) {
+  const siblingGitopsPinTargets = [
+    ['core', '.github/workflows/issue.yml'],
+    ['core', '.github/workflows/pr.yml'],
+    ['core', '.github/workflows/release.yml'],
+    ['cli', '.github/workflows/issue.yml'],
+    ['cli', '.github/workflows/pr.yml'],
+    ['cli', '.github/workflows/release.yml'],
+    ['platform', '.github/workflows/issue.yml'],
+    ['platform', '.github/workflows/pr.yml'],
+    ['platform', '.github/workflows/release.yml'],
+    ['docs', '.github/workflows/issue.yml'],
+    ['docs', '.github/workflows/pr.yml'],
+    ['docs', '.github/workflows/release.yml'],
+    ['docs', 'content/guides/gitops.md'],
+    ['gitops', 'templates/workflows/issue.yml'],
+    ['gitops', 'templates/workflows/pr.yml'],
+    ['gitops', 'templates/workflows/release.yml'],
+    ['gitops', 'README.md'],
+  ]
+  const usesGitopsLineRe = /uses:\s*(eggysh\/gitops@[^\r\n]+)/g
+  for (const [repoName, relFile] of siblingGitopsPinTargets) {
+    const fullPath = join(WORKSPACE_PARENT, repoName, relFile)
+    if (!existsSync(fullPath)) continue
+    const content = readFileSync(fullPath, 'utf8')
+    let match
+    let matchedCount = 0
+    while ((match = usesGitopsLineRe.exec(content)) !== null) {
+      matchedCount += 1
+      const observed = match[1].trim()
+      if (observed !== canonicalGitopsRef) {
+        driftErrors.push(
+          `${repoName}/${relFile} uses '${observed}' instead of latest canonical '${canonicalGitopsRef}' (see EGGYSH_LATEST_VERSION_POLICY.md)`
+        )
+      }
+    }
+    if (matchedCount === 0) {
+      driftErrors.push(
+        `${repoName}/${relFile} is missing an expected 'uses: ${canonicalGitopsRef}' reference`
+      )
+    }
+  }
+}
+
+const workspaceLatestPolicyPath = join(WORKSPACE_PARENT, 'EGGYSH_LATEST_VERSION_POLICY.md')
+if (existsSync(workspaceLatestPolicyPath)) {
+  const policyContent = readFileSync(workspaceLatestPolicyPath, 'utf8')
+  for (const repoName of ['gitops', 'core', 'cli', 'platform', 'docs']) {
+    const repoDir = join(WORKSPACE_PARENT, repoName)
+    if (!existsSync(repoDir)) continue
+    syncOrVerifyFile(
+      join(repoDir, 'eggy', 'EGGYSH_LATEST_VERSION_POLICY.md'),
+      policyContent,
+      `${repoName}/eggy/EGGYSH_LATEST_VERSION_POLICY.md`
     )
   }
 }
