@@ -3680,14 +3680,26 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   assert.ok(patchReq)
   assert.deepEqual(JSON.parse(patchReq.body || '{}'), { target: ['development'] })
 
-  // Generated scaffold secret-env-policy.ts must guard Coolify payloads against secret-shaped values under public keys
+  // Anthropic & OpenAI provider keys must be classified as sensitive even under explicit/forced plain keys
+  const { resolveVercelEnvType } = await import('../src/blueprints/secret-env-policy.ts')
+  const syntheticAntKey = `${'sk'}-${'ant'}-${'a'.repeat(24)}`
+  const syntheticProjKey = `${'sk'}-${'proj'}-${'b'.repeat(24)}`
+  assert.equal(isSecretOrSensitiveEnvKey('ANTHROPIC_NOTES', syntheticAntKey), true)
+  assert.equal(resolveVercelEnvType('CUSTOM_PLAIN', { value: syntheticProjKey, forcePlain: true }), 'sensitive')
+
+  // Generated scaffold secret-env-policy.ts must guard Coolify & Netlify payloads against secret-shaped values under public keys
   const { buildSecretEnvPolicyScaffoldTs } = await import('../src/blueprints/secret-env-policy.ts')
+  const scaffoldSource = buildSecretEnvPolicyScaffoldTs()
+  assert.match(scaffoldSource, /sk-\(\?:ant\|proj\|svcacct\)-/)
   const scaffoldDir = mkdtempSync(join(tmpdir(), 'eggy-core-secret-policy-'))
   try {
     const modPath = join(scaffoldDir, 'secret-env-policy.ts')
-    writeFileSync(modPath, buildSecretEnvPolicyScaffoldTs(), 'utf8')
+    writeFileSync(modPath, scaffoldSource, 'utf8')
     const scMod = (await import(pathToFileURL(modPath).href)) as {
       buildCoolifyEnvVarPayload: (k: string, v: string) => { is_build_time: boolean; is_shown_once: boolean }
+      buildNetlifyEnvVarPayload: (k: string, v: string) => { is_secret: boolean; scopes: readonly string[] }
+      isSecretOrSensitiveEnvKey: (k: string, v?: string) => boolean
+      resolveVercelEnvType: (k: string, opts?: { value?: string; forcePlain?: boolean }) => string
     }
     assert.equal(
       scMod.buildCoolifyEnvVarPayload('NEXT_PUBLIC_APP_URL', 'https://acme.example').is_build_time,
@@ -3696,7 +3708,35 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.throws(() =>
       scMod.buildCoolifyEnvVarPayload('NEXT_PUBLIC_CONFIG', 'postgres://u:p@db.example:5432/app')
     )
+    assert.equal(
+      scMod.buildNetlifyEnvVarPayload('NEXT_PUBLIC_APP_URL', 'https://acme.example').is_secret,
+      false
+    )
+    assert.throws(() =>
+      scMod.buildNetlifyEnvVarPayload('NEXT_PUBLIC_FOO', `${'ghp'}_${'z'.repeat(24)}`)
+    )
+    assert.equal(scMod.isSecretOrSensitiveEnvKey('CUSTOM_PLAIN', syntheticAntKey), true)
+    assert.equal(scMod.resolveVercelEnvType('CUSTOM_PLAIN', { value: syntheticProjKey, forcePlain: true }), 'sensitive')
   } finally {
     rmSync(scaffoldDir, { recursive: true, force: true })
   }
+
+  // Generated backoffice scaffold must harden Lua staff guards, atomic legacy migration, and TOCTOU password binding
+  const boFiles = new Map(
+    buildRunnableBackofficeAppFiles({
+      repoName: 'acme-app',
+      brandName: 'Acme',
+      description: 'Acme Backoffice',
+      prodOrigin: 'https://acme.example',
+      shadcn: createDefaultShadcnConfiguration(),
+    })
+  )
+  const sessionServer = boFiles.get('apps/backoffice/lib/backoffice-session-server.ts') || ''
+  assert.match(sessionServer, /pcall\(cjson\.decode, raw\)/)
+  assert.match(sessionServer, /ERR_CANNOT_REMOVE_LAST_STAFF/)
+  assert.match(sessionServer, /STAFF_MIGRATE_LEGACY_LUA/)
+  assert.match(sessionServer, /ALREADY_MIGRATED/)
+  assert.match(sessionServer, /const requestedId = \(account \?\? staffAccounts\[0\]\)\?\.id/)
+  const authRoute = boFiles.get('apps/backoffice/app/api/auth/[action]/route.ts') || ''
+  assert.match(authRoute, /updateStaffPassword\(newPassword, targetStaff\)/)
 })
