@@ -3396,6 +3396,7 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     }
   }
   assert.match(files.get('apps/backoffice/proxy.ts')!, /evaluateBackofficeVpnAccessAsync/)
+  assert.match(files.get('apps/backoffice/app/page.tsx')!, /await evaluateBackofficeVpnAccessAsync/)
   assert.match(files.get('apps/backoffice/app/privacy/page.tsx')!, /anonymized \/24 IPv4 and \/48 IPv6/)
   assert.match(
     files.get('apps/backoffice/app/api/auth/[action]/route.ts')!,
@@ -3487,8 +3488,43 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
       VERCEL: '1',
       BACKOFFICE_REQUIRE_VPN: '1',
       BACKOFFICE_SUPERADMIN_EMAILS: 'owner@acme.example',
+      BACKOFFICE_TAILSCALE_ALLOW_PUBLIC_ENDPOINTS: '1',
       BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET: fakeOAuthSecret,
     }
+
+    // Omitting explicit BACKOFFICE_TAILSCALE_ALLOW_PUBLIC_ENDPOINTS=1 fails closed
+    const optInMissing = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: { 'x-vercel-forwarded-for': '140.213.15.35', 'sec-ch-ua-platform': '"macOS"' },
+      },
+      {
+        NODE_ENV: 'production',
+        VERCEL: '1',
+        BACKOFFICE_REQUIRE_VPN: '1',
+        BACKOFFICE_SUPERADMIN_EMAILS: 'owner@acme.example',
+        BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET: fakeOAuthSecret,
+      },
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 1_999_000 }
+    )
+    assert.equal(optInMissing.allowed, false)
+
+    // Unverified forwarding header without VERCEL/TRUST_PROXY fails closed
+    const unverifiedIngress = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: { 'x-forwarded-for': '140.213.15.35', 'sec-ch-ua-platform': '"macOS"' },
+      },
+      {
+        NODE_ENV: 'production',
+        BACKOFFICE_REQUIRE_VPN: '1',
+        BACKOFFICE_SUPERADMIN_EMAILS: 'owner@acme.example',
+        BACKOFFICE_TAILSCALE_ALLOW_PUBLIC_ENDPOINTS: '1',
+        BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET: fakeOAuthSecret,
+      },
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 1_999_500 }
+    )
+    assert.equal(unverifiedIngress.allowed, false)
 
     const tier1 = await vpnMod.evaluateBackofficeVpnAccessAsync(
       {
@@ -3578,4 +3614,53 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }
+
+  // Verify secret-env-policy rejects client-prefixed secret names & preserves unrequested Vercel targets via PATCH
+  const {
+    assertNoClientExposedSecret,
+    classifyEnvVariable,
+    isPublicClientEnvKey,
+    isSecretOrSensitiveEnvKey,
+    upsertVercelEnvVarPrivate,
+  } = await import('../src/blueprints/secret-env-policy.ts')
+  assert.equal(isPublicClientEnvKey('NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY'), false)
+  assert.equal(isSecretOrSensitiveEnvKey('NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY'), true)
+  assert.equal(classifyEnvVariable('NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY').isSecret, true)
+  assert.throws(() => assertNoClientExposedSecret('NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY'))
+  assert.equal(isPublicClientEnvKey('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY'), true)
+
+  const patchBodies: Array<{ url: string; method: string; body?: string }> = []
+  const patchResult = await upsertVercelEnvVarPrivate({
+    token: 'vtok_test',
+    projectRef: 'prj_test',
+    key: 'AUTH_SECRET',
+    value: 's'.repeat(40),
+    targets: ['production', 'preview'],
+    reconcileExisting: true,
+    fetchFn: async (url, init) => {
+      const m = String(init?.method || 'GET').toUpperCase()
+      patchBodies.push({ url: String(url), method: m, body: init?.body ? String(init.body) : undefined })
+      if (m === 'GET') {
+        return new Response(
+          JSON.stringify({
+            envs: [
+              {
+                id: 'env_combined_1',
+                key: 'AUTH_SECRET',
+                type: 'sensitive',
+                target: ['production', 'preview', 'development'],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    },
+  })
+  assert.equal(patchResult.ok, true)
+  assert.equal(patchBodies.some((r) => r.method === 'DELETE'), false)
+  const patchReq = patchBodies.find((r) => r.method === 'PATCH')
+  assert.ok(patchReq)
+  assert.deepEqual(JSON.parse(patchReq.body || '{}'), { target: ['development'] })
 })
