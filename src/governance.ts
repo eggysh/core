@@ -659,10 +659,15 @@ export async function applyRepositoryGovernance(
   await gh.rest(`/repos/${gh.repository}/automated-security-fixes`, { method: 'PUT' })
 
   const handleRulesetPlanRestriction = async (): Promise<GovernanceProvisionResult> => {
-    await gh.rest(`/repos/${gh.repository}`, {
+    const rbRes = await gh.rest(`/repos/${gh.repository}`, {
       method: 'PATCH',
       body: { delete_branch_on_merge: false }
     })
+    if (!rbRes.ok) {
+      warnings.push(
+        `Failed to roll back 'delete_branch_on_merge: false' on '${gh.repository}' (HTTP ${rbRes.status}). Disable automatic head-branch deletion in GitHub Settings before merging into '${options.devBranch}'.`
+      )
+    }
     const protectionWarning = formatUnprotectedRepositoryWarning({
       repository: gh.repository,
       mode: options.mode,
@@ -865,10 +870,15 @@ export async function applyRepositoryGovernance(
   const devRulesetProtected =
     createdRulesets.includes(devRulesetName) || skippedExistingRulesets.includes(devRulesetName)
   if (!devRulesetProtected) {
-    await gh.rest(`/repos/${gh.repository}`, {
+    const rbRes = await gh.rest(`/repos/${gh.repository}`, {
       method: 'PATCH',
       body: { delete_branch_on_merge: false }
     })
+    if (!rbRes.ok) {
+      warnings.push(
+        `Failed to roll back 'delete_branch_on_merge: false' on '${gh.repository}' (HTTP ${rbRes.status}). Disable automatic head-branch deletion in GitHub Settings before merging into '${options.devBranch}'.`
+      )
+    }
   }
 
   const rulesetsApplied = createdRulesets.length + skippedExistingRulesets.length === payloads.length
