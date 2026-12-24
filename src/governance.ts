@@ -663,12 +663,13 @@ export async function applyRepositoryGovernance(
       method: 'PATCH',
       body: { delete_branch_on_merge: false }
     })
-    if (!rbRes.ok) {
-      warnings.push(
-        `Failed to roll back 'delete_branch_on_merge: false' on '${gh.repository}' (HTTP ${rbRes.status}). Disable automatic head-branch deletion in GitHub Settings before merging into '${options.devBranch}'.`
-      )
+    const rollbackFailedMsg = !rbRes.ok
+      ? `Failed to roll back 'delete_branch_on_merge: false' on '${gh.repository}' (HTTP ${rbRes.status}). Automatic head-branch deletion may still be enabled — disable it in GitHub Settings before merging into '${options.devBranch}'.`
+      : null
+    if (rollbackFailedMsg) {
+      warnings.push(rollbackFailedMsg)
     }
-    const protectionWarning = formatUnprotectedRepositoryWarning({
+    const baseProtectionWarning = formatUnprotectedRepositoryWarning({
       repository: gh.repository,
       mode: options.mode,
       mainBranch: options.mainBranch,
@@ -676,10 +677,13 @@ export async function applyRepositoryGovernance(
       isPrivate: !isPublic,
       planRestricted: true
     })
+    const protectionWarning = rollbackFailedMsg
+      ? `${baseProtectionWarning} ${rollbackFailedMsg}`
+      : baseProtectionWarning
     warnings.push(protectionWarning)
     return {
       devBranchReady,
-      settingsHardened,
+      settingsHardened: rollbackFailedMsg ? false : settingsHardened,
       rulesetsApplied: false,
       rulesetsSkippedDueToPlan: true,
       protectionWarning,
@@ -869,20 +873,20 @@ export async function applyRepositoryGovernance(
   const devRulesetName = `Eggy ${options.devBranch} Protection`
   const devRulesetProtected =
     createdRulesets.includes(devRulesetName) || skippedExistingRulesets.includes(devRulesetName)
+  let rollbackFailedNotice: string | null = null
   if (!devRulesetProtected) {
     const rbRes = await gh.rest(`/repos/${gh.repository}`, {
       method: 'PATCH',
       body: { delete_branch_on_merge: false }
     })
     if (!rbRes.ok) {
-      warnings.push(
-        `Failed to roll back 'delete_branch_on_merge: false' on '${gh.repository}' (HTTP ${rbRes.status}). Disable automatic head-branch deletion in GitHub Settings before merging into '${options.devBranch}'.`
-      )
+      rollbackFailedNotice = `Failed to roll back 'delete_branch_on_merge: false' on '${gh.repository}' (HTTP ${rbRes.status}). Automatic head-branch deletion may still be enabled — disable it in GitHub Settings before merging into '${options.devBranch}'.`
+      warnings.push(rollbackFailedNotice)
     }
   }
 
   const rulesetsApplied = createdRulesets.length + skippedExistingRulesets.length === payloads.length
-  const protectionWarning = rulesetsApplied
+  const baseWarning = rulesetsApplied
     ? null
     : formatUnprotectedRepositoryWarning({
         repository: gh.repository,
@@ -891,13 +895,17 @@ export async function applyRepositoryGovernance(
         devBranch: options.devBranch,
         isPrivate: !isPublic
       })
+  const protectionWarning =
+    baseWarning && rollbackFailedNotice
+      ? `${baseWarning} ${rollbackFailedNotice}`
+      : (baseWarning ?? rollbackFailedNotice)
   if (protectionWarning && !warnings.includes(protectionWarning)) {
     warnings.push(protectionWarning)
   }
 
   return {
     devBranchReady,
-    settingsHardened,
+    settingsHardened: rollbackFailedNotice ? false : settingsHardened,
     rulesetsApplied,
     rulesetsSkippedDueToPlan: false,
     protectionWarning,

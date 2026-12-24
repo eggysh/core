@@ -909,7 +909,7 @@ jobs:
             if [ "\${IS_PRIVATE_REPO:-}" = "true" ]; then
               MSG="UNPROTECTED PRIVATE REPOSITORY: Branches (\${UNPROTECTED}) on '\${REPO_FULL_NAME}' are NOT protected on GitHub. Deployment proceeds under Eggy software guards — upgrade your GitHub account (Pro/Team) or make the repo public, then run 'eggy init' or '/eggy setup' to lock Branch & Tag Rulesets."
             else
-              MSG="UNPROTECTED REPOSITORY: Branches (\${UNPROTECTED}) on '\${REPO_FULL_NAME}' are NOT protected on GitHub. Rulesets are \$0 free on public repos — run 'eggy init' or '/eggy setup' to enable protection."
+              MSG="UNPROTECTED REPOSITORY: Branches (\${UNPROTECTED}) on '\${REPO_FULL_NAME}' are NOT protected on GitHub. Rulesets are \\$0 free on public repos — run 'eggy init' or '/eggy setup' to enable protection."
             fi
             echo "::warning title=Unprotected GitHub Repository (Deploy Proceeding)::\${MSG}"
             if [ -n "\${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -1180,7 +1180,7 @@ jobs:
             if [ "\${IS_PRIVATE_REPO:-}" = "true" ]; then
               MSG="UNPROTECTED PRIVATE REPOSITORY: Branches (\${UNPROTECTED}) on '\${REPO_FULL_NAME}' are NOT protected on GitHub. Deployment proceeds under Eggy software guards — upgrade your GitHub account (Pro/Team) or make the repo public, then run 'eggy init' or '/eggy setup' to lock Branch & Tag Rulesets."
             else
-              MSG="UNPROTECTED REPOSITORY: Branches (\${UNPROTECTED}) on '\${REPO_FULL_NAME}' are NOT protected on GitHub. Rulesets are \$0 free on public repos — run 'eggy init' or '/eggy setup' to enable protection."
+              MSG="UNPROTECTED REPOSITORY: Branches (\${UNPROTECTED}) on '\${REPO_FULL_NAME}' are NOT protected on GitHub. Rulesets are \\$0 free on public repos — run 'eggy init' or '/eggy setup' to enable protection."
             fi
             echo "::warning title=Unprotected GitHub Repository (Deploy Proceeding)::\${MSG}"
             if [ -n "\${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -1688,7 +1688,7 @@ jobs:
             if [ "\${IS_PRIVATE_REPO:-}" = "true" ]; then
               MSG="UNPROTECTED PRIVATE REPOSITORY: Branch '\${MAIN_BRANCH}' on '\${REPO_FULL_NAME}' is NOT protected on GitHub. Deployment proceeds under Eggy software guards — upgrade your GitHub account (Pro/Team) or make the repo public, then run 'eggy init' or '/eggy setup' to lock Branch & Tag Rulesets."
             else
-              MSG="UNPROTECTED REPOSITORY: Branch '\${MAIN_BRANCH}' on '\${REPO_FULL_NAME}' is NOT protected on GitHub. Rulesets are \$0 free on public repos — run 'eggy init' or '/eggy setup' to enable protection."
+              MSG="UNPROTECTED REPOSITORY: Branch '\${MAIN_BRANCH}' on '\${REPO_FULL_NAME}' is NOT protected on GitHub. Rulesets are \\$0 free on public repos — run 'eggy init' or '/eggy setup' to enable protection."
             fi
             echo "::warning title=Unprotected GitHub Repository (Deploy Proceeding)::\${MSG}"
             if [ -n "\${GITHUB_STEP_SUMMARY:-}" ]; then
