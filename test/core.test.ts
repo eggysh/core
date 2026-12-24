@@ -67,7 +67,10 @@ import {
   buildBranchMatrix,
   buildRulesetPayloads,
   applyRepositoryGovernance,
+  formatUnprotectedRepositoryWarning,
   formatUnsupportedPrivateRepoRulesetsMessage,
+  isGitHubDraftPrPlanRestrictionError,
+  isGitHubRulesetPlanRestrictionError,
   UnsupportedPrivateRepoRulesetsError,
   KNOWN_EGGY_GITHUB_APPS,
   EGGY_STAGE_ENVIRONMENTS,
@@ -1537,7 +1540,7 @@ test('validatePullRequest enforces 1:1 Issue/PR title <-> work branch slug & res
   assert.equal(resolveEggyAppSlugForUrl('https://eggy.sh'), 'eggysh')
 })
 
-test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app bypass_actors, and protects pool update rule', async () => {
+test('applyRepositoryGovernance degrades gracefully on Free-plan 403 with rollback and warnings, filters multi-app bypass_actors, and protects pool update rule', async () => {
   // 1. Dependabot pool ruleset includes `update` restriction when Eggy App bypass actors exist
   const poolWithBypass = buildRulesetPayloads({
     mode: 'personal',
@@ -1620,7 +1623,7 @@ test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app
   assert.deepEqual(finalActorsByPath.get('/repos/eggysh/demo/rulesets/3'), [6149935, 6300614])
   assert.deepEqual(finalActorsByPath.get('/repos/eggysh/demo/rulesets/6'), [6149935, 6300614])
 
-  // 3. Free-plan private repo HTTP 403 triggers safety rollback (`delete_branch_on_merge: false`) AND fails closed
+  // 3. Free-plan private repo HTTP 403 triggers safety rollback (`delete_branch_on_merge: false`) AND degrades gracefully with prominent upgrade warning
   for (const [mode, expectedPlan] of [
     ['personal', /GitHub Pro/],
     ['organization', /GitHub Team\/Enterprise/]
@@ -1652,21 +1655,51 @@ test('applyRepositoryGovernance fails closed on Free-plan 403, filters multi-app
         return { ok: true, status: 200, data: {} as T }
       }
     }
-    await assert.rejects(
-      () =>
-        applyRepositoryGovernance(blockedGh, {
-          mode,
-          mainBranch: 'main',
-          devBranch: 'dev'
-        }),
-      (err: unknown) => {
-        assert.ok(err instanceof UnsupportedPrivateRepoRulesetsError)
-        assert.match(err.message, expectedPlan)
-        return true
-      }
-    )
+    const res = await applyRepositoryGovernance(blockedGh, {
+      mode,
+      mainBranch: 'main',
+      devBranch: 'dev'
+    })
+    assert.equal(res.devBranchReady, true)
+    assert.equal(res.settingsHardened, true)
+    assert.equal(res.rulesetsApplied, false)
+    assert.equal(res.rulesetsSkippedDueToPlan, true)
+    assert.ok(typeof res.protectionWarning === 'string')
+    assert.match(res.protectionWarning, /UNPROTECTED PRIVATE REPOSITORY WARNING/)
+    assert.match(res.protectionWarning, expectedPlan)
+    assert.ok(res.warnings.some((w) => w.includes('UNPROTECTED PRIVATE REPOSITORY WARNING')))
     assert.deepEqual(patchBodies[patchBodies.length - 1], { delete_branch_on_merge: false })
   }
+
+  assert.equal(
+    isGitHubRulesetPlanRestrictionError(403, 'Upgrade to GitHub Pro or make this repository public to enable this feature.'),
+    true
+  )
+  assert.equal(isGitHubRulesetPlanRestrictionError(403, 'Must have admin rights to Repository.'), false)
+  assert.equal(
+    isGitHubDraftPrPlanRestrictionError(422, 'Draft pull requests are not supported in private repositories on your current plan.'),
+    true
+  )
+  assert.equal(isGitHubDraftPrPlanRestrictionError(403, 'Resource not accessible by integration'), false)
+
+  assert.match(
+    formatUnprotectedRepositoryWarning({
+      repository: 'eggysh/public-demo',
+      mode: 'personal',
+      mainBranch: 'main',
+      devBranch: 'dev',
+      isPrivate: false
+    }),
+    /100% free \(\$0\) on public repositories/
+  )
+  assert.ok(
+    new UnsupportedPrivateRepoRulesetsError({
+      repository: 'eggysh/platform',
+      mode: 'organization',
+      mainBranch: 'main',
+      devBranch: 'dev'
+    }).code === 'UNSUPPORTED_PRIVATE_REPO_RULESETS'
+  )
 
   assert.match(
     formatUnsupportedPrivateRepoRulesetsMessage({
@@ -2991,4 +3024,47 @@ test('CodeQL linear sanitizers & unbiased cryptographic helpers behave determini
   assert.equal(isPlaceholderDomainInput('https://sub.example.com:8443/path'), true)
   assert.equal(normalizeUserRootDomainInput('https://www.acme.dev///'), 'acme.dev')
   assert.equal(createDefaultVercelHostingConfiguration('---My App---').projectName, 'my-app')
+})
+
+test('scaffolded deploy & release workflows guard private-repo actions/attest and emit unprotected repo warnings', async () => {
+  const {
+    buildBackendCoolifyDeployWorkflowYaml,
+    buildBackendVercelDeployWorkflowYaml,
+    buildBackendMauDeployWorkflowYaml,
+    createDefaultBackendConfiguration
+  } = await import('../src/backend-preset.ts')
+  const { buildWorkflowFiles, createDefaultUserConfiguration } = await import('../src/scaffolding.ts')
+  const { buildEggyGitflowStrictMarkdown } = await import('../src/blueprints/autopilot-and-tests.ts')
+
+  const vercelWf = buildBackendVercelDeployWorkflowYaml('main', 'dev')
+  const coolifyWf = buildBackendCoolifyDeployWorkflowYaml('main', 'dev')
+  const mauWf = buildBackendMauDeployWorkflowYaml(createDefaultBackendConfiguration(), 'main')
+  for (const wf of [vercelWf, coolifyWf, mauWf]) {
+    assert.match(wf, /Warn When Deploying Unprotected GitHub Repository/)
+    assert.match(wf, /::warning title=Unprotected GitHub Repository \(Deploy Proceeding\)::/)
+    assert.match(wf, /GITHUB_STEP_SUMMARY/)
+  }
+
+  const scaffolded = buildWorkflowFiles({
+    ...createDefaultUserConfiguration('npm-library'),
+    owner: 'eggysh',
+    repoName: 'private-pkg',
+    workflowMode: 'unified-action',
+    projectType: 'npm-library',
+    publishGithubPackages: true
+  })
+  const releaseWf = scaffolded.find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
+  assert.match(releaseWf, /github\.event\.repository\.private == false \|\| vars\.ENABLE_ATTESTATIONS == 'true'/)
+
+  const strictMd = buildEggyGitflowStrictMarkdown({
+    repoName: 'private-pkg',
+    mainBranch: 'main',
+    devBranch: 'dev'
+  })
+  assert.match(strictMd, /Unprotected Repository Compatibility/)
+  assert.match(strictMd, /delete_branch_on_merge: false/)
+  assert.match(strictMd, /Pre-Release Clean Remote Gate & 2-Stage Dependabot Pool SOP/)
+  assert.match(strictMd, /eggy deps pool --all/)
+  assert.match(strictMd, /eggy deps check/)
+  assert.match(strictMd, /eggy deps promote --pool/)
 })

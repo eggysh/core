@@ -135,6 +135,51 @@ export function resolveEnvironmentBypassAppIds(
   return ids
 }
 
+export function isGitHubRulesetPlanRestrictionError(status: number, message: unknown): boolean {
+  if (status !== 403) return false
+  const text = String(message ?? '')
+  return /upgrade to github|make this repository public|rulesets?\b.*not (?:available|supported)|not (?:available|supported).*(?:current )?plan|enable this feature/i.test(
+    text
+  )
+}
+
+export function isGitHubDraftPrPlanRestrictionError(status: number, message: unknown): boolean {
+  if (status !== 403 && status !== 422 && status !== 200) return false
+  const text = String(message ?? '')
+  return /draft pull requests?\b.*not (?:supported|available)|not supported.*current plan|upgrade to github|make this repository public/i.test(
+    text
+  )
+}
+
+export function formatUnprotectedRepositoryWarning(params: {
+  repository: string
+  mode: GovernanceAccountMode
+  mainBranch: string
+  devBranch: string
+  isPrivate?: boolean
+  unprotectedBranches?: readonly string[]
+  planRestricted?: boolean
+}): string {
+  const owner = params.repository.split('/')[0] || params.repository
+  const branchList = (
+    params.unprotectedBranches && params.unprotectedBranches.length > 0
+      ? params.unprotectedBranches
+      : [params.mainBranch, params.devBranch]
+  )
+    .map((b) => `'${b}'`)
+    .join(', ')
+
+  if (params.isPrivate !== false || params.planRestricted) {
+    const upgradeTarget =
+      params.mode === 'organization'
+        ? `Upgrade organization '${owner}' to GitHub Team/Enterprise`
+        : `Upgrade '${owner}' to GitHub Pro`
+    return `UNPROTECTED PRIVATE REPOSITORY WARNING: '${params.repository}' is proceeding without GitHub Branch & Tag Rulesets on ${branchList} (GitHub Free blocks Rulesets on private repositories). Eggy software GitFlow guards & local .githooks remain active and auto-delete-branch-on-merge is disabled to protect '${params.devBranch}', but server-side GitHub branch protection is NOT active. ${upgradeTarget} (or make '${params.repository}' public) and run 'eggy init' (or comment '/eggy setup') to lock zero-bypass protection.`
+  }
+
+  return `UNPROTECTED REPOSITORY WARNING: '${params.repository}' is proceeding while required branch(es) (${branchList}) are unprotected on GitHub. GitHub Branch & Tag Rulesets are 100% free ($0) on public repositories — run 'eggy init' (or comment '/eggy setup') to lock zero-bypass branch & tag protection.`
+}
+
 export function formatUnsupportedPrivateRepoRulesetsMessage(params: {
   repository: string
   mode: GovernanceAccountMode
@@ -505,6 +550,8 @@ export interface GovernanceProvisionResult {
   devBranchReady: boolean
   settingsHardened: boolean
   rulesetsApplied: boolean
+  rulesetsSkippedDueToPlan?: boolean
+  protectionWarning?: string | null
   createdRulesets: string[]
   skippedExistingRulesets: string[]
   warnings: string[]
@@ -611,6 +658,41 @@ export async function applyRepositoryGovernance(
   await gh.rest(`/repos/${gh.repository}/vulnerability-alerts`, { method: 'PUT' })
   await gh.rest(`/repos/${gh.repository}/automated-security-fixes`, { method: 'PUT' })
 
+  const handleRulesetPlanRestriction = async (): Promise<GovernanceProvisionResult> => {
+    const rbRes = await gh.rest(`/repos/${gh.repository}`, {
+      method: 'PATCH',
+      body: { delete_branch_on_merge: false }
+    })
+    const rollbackFailedMsg = !rbRes.ok
+      ? `Failed to roll back 'delete_branch_on_merge: false' on '${gh.repository}' (HTTP ${rbRes.status}). Automatic head-branch deletion may still be enabled — disable it in GitHub Settings before merging into '${options.devBranch}'.`
+      : null
+    if (rollbackFailedMsg) {
+      warnings.push(rollbackFailedMsg)
+    }
+    const baseProtectionWarning = formatUnprotectedRepositoryWarning({
+      repository: gh.repository,
+      mode: options.mode,
+      mainBranch: options.mainBranch,
+      devBranch: options.devBranch,
+      isPrivate: !isPublic,
+      planRestricted: true
+    })
+    const protectionWarning = rollbackFailedMsg
+      ? `${baseProtectionWarning} ${rollbackFailedMsg}`
+      : baseProtectionWarning
+    warnings.push(protectionWarning)
+    return {
+      devBranchReady,
+      settingsHardened: rollbackFailedMsg ? false : settingsHardened,
+      rulesetsApplied: false,
+      rulesetsSkippedDueToPlan: true,
+      protectionWarning,
+      createdRulesets,
+      skippedExistingRulesets,
+      warnings
+    }
+  }
+
   // 3. Idempotently apply Rulesets (and upgrade existing `Eggy <dev> Protection` when `eggyAppId` is provided)
   const existingRes = await gh.rest<Array<{ id?: unknown; name?: unknown }> | { message?: unknown }>(
     `/repos/${gh.repository}/rulesets?per_page=100`
@@ -619,20 +701,8 @@ export async function applyRepositoryGovernance(
     existingRes.data && !Array.isArray(existingRes.data) && typeof existingRes.data.message === 'string'
       ? existingRes.data.message
       : ''
-  if (
-    existingRes.status === 403 &&
-    /upgrade to github pro|make this repository public/i.test(existingErrMsg)
-  ) {
-    await gh.rest(`/repos/${gh.repository}`, {
-      method: 'PATCH',
-      body: { delete_branch_on_merge: false }
-    })
-    throw new UnsupportedPrivateRepoRulesetsError({
-      repository: gh.repository,
-      mode: options.mode,
-      mainBranch: options.mainBranch,
-      devBranch: options.devBranch
-    })
+  if (isGitHubRulesetPlanRestrictionError(existingRes.status, existingErrMsg)) {
+    return handleRulesetPlanRestriction()
   }
   const existingByName = new Map<string, number | null>()
   if (Array.isArray(existingRes.data)) {
@@ -772,20 +842,8 @@ export async function applyRepositoryGovernance(
           ruleset
         )
         const updateErrMsg = typeof updateRes.data?.message === 'string' ? updateRes.data.message : ''
-        if (
-          updateRes.status === 403 &&
-          /upgrade to github pro|make this repository public/i.test(updateErrMsg)
-        ) {
-          await gh.rest(`/repos/${gh.repository}`, {
-            method: 'PATCH',
-            body: { delete_branch_on_merge: false }
-          })
-          throw new UnsupportedPrivateRepoRulesetsError({
-            repository: gh.repository,
-            mode: options.mode,
-            mainBranch: options.mainBranch,
-            devBranch: options.devBranch
-          })
+        if (isGitHubRulesetPlanRestrictionError(updateRes.status, updateErrMsg)) {
+          return handleRulesetPlanRestriction()
         }
         if (!updateRes.ok) {
           warnings.push(
@@ -801,20 +859,8 @@ export async function applyRepositoryGovernance(
     const createRes = await sendRulesetWithBypassFallback(`/repos/${gh.repository}/rulesets`, 'POST', ruleset)
 
     const errMsg = typeof createRes.data?.message === 'string' ? createRes.data.message : ''
-    if (
-      createRes.status === 403 &&
-      /upgrade to github pro|make this repository public/i.test(errMsg)
-    ) {
-      await gh.rest(`/repos/${gh.repository}`, {
-        method: 'PATCH',
-        body: { delete_branch_on_merge: false }
-      })
-      throw new UnsupportedPrivateRepoRulesetsError({
-        repository: gh.repository,
-        mode: options.mode,
-        mainBranch: options.mainBranch,
-        devBranch: options.devBranch
-      })
+    if (isGitHubRulesetPlanRestrictionError(createRes.status, errMsg)) {
+      return handleRulesetPlanRestriction()
     }
 
     if (createRes.ok) {
@@ -824,10 +870,45 @@ export async function applyRepositoryGovernance(
     }
   }
 
+  const devRulesetName = `Eggy ${options.devBranch} Protection`
+  const devRulesetProtected =
+    createdRulesets.includes(devRulesetName) || skippedExistingRulesets.includes(devRulesetName)
+  let rollbackFailedNotice: string | null = null
+  if (!devRulesetProtected) {
+    const rbRes = await gh.rest(`/repos/${gh.repository}`, {
+      method: 'PATCH',
+      body: { delete_branch_on_merge: false }
+    })
+    if (!rbRes.ok) {
+      rollbackFailedNotice = `Failed to roll back 'delete_branch_on_merge: false' on '${gh.repository}' (HTTP ${rbRes.status}). Automatic head-branch deletion may still be enabled — disable it in GitHub Settings before merging into '${options.devBranch}'.`
+      warnings.push(rollbackFailedNotice)
+    }
+  }
+
+  const rulesetsApplied = createdRulesets.length + skippedExistingRulesets.length === payloads.length
+  const baseWarning = rulesetsApplied
+    ? null
+    : formatUnprotectedRepositoryWarning({
+        repository: gh.repository,
+        mode: options.mode,
+        mainBranch: options.mainBranch,
+        devBranch: options.devBranch,
+        isPrivate: !isPublic
+      })
+  const protectionWarning =
+    baseWarning && rollbackFailedNotice
+      ? `${baseWarning} ${rollbackFailedNotice}`
+      : (baseWarning ?? rollbackFailedNotice)
+  if (protectionWarning && !warnings.includes(protectionWarning)) {
+    warnings.push(protectionWarning)
+  }
+
   return {
     devBranchReady,
-    settingsHardened,
-    rulesetsApplied: createdRulesets.length + skippedExistingRulesets.length === payloads.length,
+    settingsHardened: rollbackFailedNotice ? false : settingsHardened,
+    rulesetsApplied,
+    rulesetsSkippedDueToPlan: false,
+    protectionWarning,
     createdRulesets,
     skippedExistingRulesets,
     warnings

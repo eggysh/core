@@ -574,6 +574,8 @@ export interface GitGraphSnapshot {
   activeLockPrNumber: number | null
   activeStagingBranch: string | null
   activeHotfixBranch?: string | null
+  unprotectedBranches?: string[]
+  protectionWarning?: string | null
   commitLimit?: number
   hasMoreCommits?: boolean
   branches: GitGraphBranchSummary[]
@@ -646,6 +648,8 @@ export interface ReleasePipelineSnapshot {
   devAheadOfStagedCount?: number
   devDeltaHasNonFixCommits?: boolean
   releaseFreezeReason?: string | null
+  unprotectedBranches?: string[]
+  protectionWarning?: string | null
   recentReleases: PublishedReleaseSummary[]
   cliCommands: {
     stageRelease: string
@@ -709,6 +713,7 @@ export interface ReleaseLifecycleResponse {
   }
   cliCommand: string
   localBashCommands: string
+  warnings?: string[]
   summary: string
 }
 
