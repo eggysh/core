@@ -1207,10 +1207,16 @@ export function buildFeaturesEnvLines(
     }
     if (stack.messaging === 'slack') {
       if (lines.length > 0) lines.push('')
-      lines.push('# Slack Bot & Incoming Webhooks + Signing Secret')
+      lines.push('# Turnkey Slack Operations Hub (run: SLACK_BOT_TOKEN=xoxb-... npx @eggysh/cli@latest slack)')
       lines.push('SLACK_BOT_TOKEN=')
+      lines.push('SLACK_OWNER_USER_ID=')
+      lines.push('SLACK_CHANNEL_MAP_JSON=')
       lines.push('SLACK_SIGNING_SECRET=')
       lines.push('SLACK_WEBHOOK_URL=')
+      lines.push('VERCEL_WEBHOOK_SECRET=')
+      lines.push('SENTRY_WEBHOOK_SECRET=')
+      lines.push('BETTERSTACK_WEBHOOK_SECRET=')
+      lines.push('EGGY_SLACK_BRIDGE_SECRET=')
     } else if (stack.messaging === 'discord') {
       if (lines.length > 0) lines.push('')
       lines.push('# Discord Bot API v10 & Webhooks')
@@ -1643,6 +1649,11 @@ export function buildFeaturesGuideMarkdown(params: {
     } else if (resolvedTelegram === 'telegram-gateway') {
       extraBullets.push(
         '- **Telegram Gateway API (Official Direct Phone-Number OTP — Free Self-Test, No Monthly Fixed Cost):** Open [Telegram Gateway API Settings](https://gateway.telegram.org/account/api), paste **only** `TELEGRAM_GATEWAY_TOKEN`, and run `node scripts/provision-messaging.mjs` to deliver 6-digit verification codes directly to any E.164 phone number inside Telegram (combine with [@BotFather](https://t.me/BotFather) `TELEGRAM_BOT_TOKEN` so users can also connect your branded bot for instant alerts!).'
+      )
+    }
+    if (s.messaging === 'slack') {
+      extraBullets.push(
+        '- **Slack Operations Hub (`eggy slack` — Zero-PII, Zero-OTP 24-Channel Provisioner):** Pick a clean brand workspace URL without `-org` (`https://<brand>.slack.com`), create your workspace-internal Slack App from `slack/<repo>-ops-app-manifest.json` at `https://api.slack.com/apps?new_app=1` (with `incoming-webhook` enabled and zero `(local)` suffix), and run `SLACK_BOT_TOKEN=xoxb-... npx @eggysh/cli@latest slack --test-ping`. Eggy automatically creates all 24 clean unprefixed channels (`#executive`, `#github`, `#ci`, `#releases`, `#vercel`, ...) or 8 with `--preset compact` protected by the 3-Tier Smart Collision Guard (`--on-conflict prefix-conflict|reuse|prefix-all`, `--rename-legacy-prefix`), auto-mounts `/api/webhooks/slack-bridge/[provider]`, `/api/slack/status`, and `/api/cron/integrations-watchdog`, registers GitHub/Resend/Vercel webhooks, and syncs secrets privately as `type: "sensitive"` per `eggy/SECRET_ENV_POLICY.md`.'
       )
     }
     if (extraBullets.length > 0) {

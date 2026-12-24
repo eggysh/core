@@ -3074,6 +3074,7 @@ test('Universal private secret policy enforces sensitive/secret mode across all 
     assertNoClientExposedSecret,
     buildCloudflareEnvVarBinding,
     buildCoolifyEnvVarPayload,
+    buildDeepsecInitCommandArgs,
     buildExpoEasEnvCreateArgs,
     buildGitHubActionsEnvCommandArgs,
     buildNetlifyEnvVarPayload,
@@ -3202,4 +3203,80 @@ test('Universal private secret policy enforces sensitive/secret mode across all 
   assert.match(verifySec, /CLIENT_EXPOSED_SECRET_RE/)
   assert.match(verifySec, /VERCEL_ENCRYPTED_TYPE_RE/)
   assert.match(verifySec, /GH_PLAIN_VARIABLE_SECRET_RE/)
+
+  // Opt-in Slack Operations Hub scaffolding in .env.example & user .md guides
+  const slackCfg = createDefaultUserConfiguration('fullstack')
+  assert.ok(slackCfg.stack)
+  slackCfg.stack = { ...slackCfg.stack, messaging: 'slack' }
+  const slackArtifacts = generateAllConfigurationArtifacts(slackCfg)
+  const slackEnv = slackArtifacts.find((a) => a.path === '.env.example')?.content ?? ''
+  const slackFeaturesMd = slackArtifacts.find((a) => a.path === 'eggy/FEATURES_SETUP.md')?.content ?? ''
+  const slackEggyReadme = slackArtifacts.find((a) => a.path === 'eggy/README.md')?.content ?? ''
+  const slackStackMd = slackArtifacts.find((a) => a.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? ''
+  assert.match(slackEnv, /SLACK_BOT_TOKEN=/)
+  assert.match(slackEnv, /SLACK_CHANNEL_MAP_JSON=/)
+  assert.match(slackEnv, /EGGY_SLACK_BRIDGE_SECRET=/)
+  assert.match(slackFeaturesMd, /Slack Operations Hub \(`eggy slack`/)
+  assert.match(slackFeaturesMd, /Smart Collision Guard/)
+  assert.match(slackEggyReadme, /`eggy slack`/)
+  assert.match(slackStackMd, /eggy\/SLACK_OPS_SETUP\.md/)
+
+  // Deepsec (vercel-labs/deepsec) command builder & scaffolding best-practice guards
+  const defaultDeepsec = buildDeepsecInitCommandArgs()
+  assert.equal(defaultDeepsec.command, 'pnpm')
+  assert.deepEqual(defaultDeepsec.args, [
+    'dlx',
+    'deepsec',
+    'init',
+    '--max-cost-usd',
+    '10',
+    '--max-duration',
+    '30m'
+  ])
+  const scopedDeepsec = buildDeepsecInitCommandArgs({
+    packageManager: 'npm',
+    maxCostUsd: 25,
+    maxDuration: '2h',
+    agent: 'claude',
+    modelAuth: 'gateway',
+    diff: 'staged',
+    headless: true
+  })
+  assert.equal(scopedDeepsec.command, 'npx')
+  assert.deepEqual(scopedDeepsec.args, [
+    'deepsec',
+    'init',
+    '--max-cost-usd',
+    '25',
+    '--max-duration',
+    '2h',
+    '--agent',
+    'claude',
+    '--model-auth',
+    'gateway',
+    '--diff-staged',
+    '--headless'
+  ])
+  assert.throws(() => buildDeepsecInitCommandArgs({ maxCostUsd: 0 }), /max-cost-usd/)
+  assert.throws(() => buildDeepsecInitCommandArgs({ maxCostUsd: 5000 }), /max-cost-usd/)
+  assert.throws(() => buildDeepsecInitCommandArgs({ maxDuration: '30s' }), /max-duration/)
+  assert.throws(
+    () => buildDeepsecInitCommandArgs({ agent: 'unknown' as 'claude' }),
+    /--agent/
+  )
+  assert.throws(
+    () => buildDeepsecInitCommandArgs({ modelAuth: 'env' as 'gateway' }),
+    /--model-auth/
+  )
+
+  const nextJsMd = artifacts.find((a) => a.path === 'eggy/NEXTJS_BEST_PRACTICES.md')?.content ?? ''
+  const prodMd = artifacts.find((a) => a.path === 'eggy/PRODUCTION_READINESS.md')?.content ?? ''
+  assert.match(verifySec, /FORBIDDEN_DEEPSEC_PATH_RE/)
+  assert.match(verifySec, /"\.deepsec"/)
+  assert.match(verifySec, /\.deepsec\/ directory exists on disk without '\.deepsec\/' in \.gitignore/)
+  assert.match(nextJsMd, /Deep AI Security Auditing \(Vercel Labs Deepsec/)
+  assert.match(nextJsMd, /pnpm dlx deepsec init --max-cost-usd 10 --max-duration 30m/)
+  assert.match(vercelMd, /eggy vercel deepsec/)
+  assert.match(prodMd, /pnpm security:deepsec/)
+  assert.match(policyMd, /Vercel Labs Deepsec/)
 })
