@@ -3739,4 +3739,77 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   assert.match(sessionServer, /const requestedId = \(account \?\? staffAccounts\[0\]\)\?\.id/)
   const authRoute = boFiles.get('apps/backoffice/app/api/auth/[action]/route.ts') || ''
   assert.match(authRoute, /updateStaffPassword\(newPassword, targetStaff\)/)
+
+  // Backoffice owner bootstrap preserves other staff + revocations; provisioner syncs CGNAT opt-in; dockerignore excludes staff store
+  const boScaffoldMod = await import('../src/blueprints/backoffice-scaffold.ts')
+  const backendPresetMod = await import('../src/backend-preset.ts')
+  assert.match(backendPresetMod.buildBackendDockerignoreContent(), /^\.eggy-backoffice-staff\.json$/m)
+  const provSrc = boScaffoldMod.buildBackofficeProvisionScriptMjs({
+    brandName: 'Acme',
+    repoName: 'acme',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(provSrc, /BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN:\s*allowCgnatAsn/)
+
+  const bootDir = mkdtempSync(join(tmpdir(), 'eggy-core-bo-boot-'))
+  try {
+    mkdirSync(join(bootDir, 'scripts'), { recursive: true })
+    const scriptPath = join(bootDir, 'scripts', 'bootstrap-backoffice-owner.mjs')
+    writeFileSync(
+      scriptPath,
+      boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+        brandName: 'Acme',
+        backofficeOrigin: 'https://backoffice.acme.example',
+      }),
+      'utf8'
+    )
+    const storePath = join(bootDir, '.eggy-backoffice-staff.json')
+    writeFileSync(
+      storePath,
+      JSON.stringify({
+        staff: [
+          {
+            id: 'bo_owner_01',
+            name: 'Owner',
+            username: 'owner',
+            email: 'owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$00$00',
+            totpSecretHex: 'a'.repeat(40),
+          },
+          {
+            id: 'bo_staff_02',
+            name: 'Analyst',
+            username: 'analyst',
+            email: 'analyst@acme.example',
+            role: 'support',
+            passwordHash: 'scrypt$16384$8$1$11$11',
+            totpSecretHex: 'b'.repeat(40),
+          },
+        ],
+        removedStaffIds: ['bo_removed_99'],
+        revokedStaffBefore: { bo_staff_02: 1700000000000 },
+        revokedSessionIds: ['sid_revoked_1'],
+      }),
+      'utf8'
+    )
+    execFileSync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+    })
+    const updated = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<{ id: string; email: string }>
+      removedStaffIds: string[]
+      revokedStaffBefore: Record<string, number>
+      revokedSessionIds: string[]
+    }
+    assert.equal(updated.staff.length, 2)
+    assert.equal(updated.staff[0]?.id, 'bo_owner_01')
+    assert.equal(updated.staff[1]?.id, 'bo_staff_02')
+    assert.deepEqual(updated.removedStaffIds, ['bo_removed_99'])
+    assert.deepEqual(updated.revokedStaffBefore, { bo_staff_02: 1700000000000 })
+    assert.deepEqual(updated.revokedSessionIds, ['sid_revoked_1'])
+  } finally {
+    rmSync(bootDir, { recursive: true, force: true })
+  }
 })

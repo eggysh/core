@@ -590,25 +590,48 @@ async function main() {
     configuredEmails[0] ||
     'owner@acme.example'
 
-  let existingOwner = null
-  if (!shouldReset && existsSync(STAFF_STORE_PATH)) {
+  let existingStaff = []
+  let existingRemovedStaffIds = []
+  let existingRevokedStaffBefore = {}
+  let existingRevokedSessionIds = []
+  if (existsSync(STAFF_STORE_PATH)) {
     try {
       const parsed = JSON.parse(readFileSync(STAFF_STORE_PATH, 'utf8'))
-      const list = Array.isArray(parsed)
-        ? parsed
-        : parsed && Array.isArray(parsed.staff)
-          ? parsed.staff
-          : parsed && typeof parsed === 'object'
-            ? [parsed]
-            : []
-      existingOwner =
-        list.find((item) => String(item?.email || '').toLowerCase() === ownerEmail) ||
-        list[0] ||
-        null
+      if (Array.isArray(parsed)) {
+        existingStaff = parsed.filter((item) => item && typeof item === 'object')
+      } else if (parsed && typeof parsed === 'object' && Array.isArray(parsed.staff)) {
+        existingStaff = parsed.staff.filter((item) => item && typeof item === 'object')
+        if (Array.isArray(parsed.removedStaffIds)) {
+          existingRemovedStaffIds = parsed.removedStaffIds.filter((id) => typeof id === 'string' && id)
+        }
+        if (parsed.revokedStaffBefore && typeof parsed.revokedStaffBefore === 'object') {
+          existingRevokedStaffBefore = parsed.revokedStaffBefore
+        }
+        if (Array.isArray(parsed.revokedSessionIds)) {
+          existingRevokedSessionIds = parsed.revokedSessionIds.filter((sid) => typeof sid === 'string' && sid)
+        }
+      } else if (parsed && typeof parsed === 'object' && parsed.email) {
+        existingStaff = [parsed]
+      }
     } catch {
-      existingOwner = null
+      existingStaff = []
     }
   }
+  const ownerIdx = existingStaff.findIndex(
+    (item) => String(item?.email || '').toLowerCase() === ownerEmail || item?.id === 'bo_owner_01'
+  )
+  const existingOwner =
+    !shouldReset && ownerIdx >= 0
+      ? existingStaff[ownerIdx]
+      : !shouldReset && existingStaff.length === 1 && existingStaff[0]?.role === 'superadmin'
+        ? existingStaff[0]
+        : null
+  const replaceIdx =
+    ownerIdx >= 0
+      ? ownerIdx
+      : existingStaff.length === 1 && existingStaff[0]?.role === 'superadmin'
+        ? 0
+        : -1
 
   const tempPassword = generateSecurePassword(24)
   const passwordHash = hashPasswordScrypt(tempPassword)
@@ -624,7 +647,7 @@ async function main() {
     DEFAULT_ORIGIN
 
   const record = {
-    id: (!shouldReset && existingOwner?.id) || 'bo_owner_01',
+    id: (!shouldReset && existingOwner?.id) || (replaceIdx >= 0 && existingStaff[replaceIdx]?.id) || 'bo_owner_01',
     name: (!shouldReset && existingOwner?.name) || 'Project Owner',
     username: (!shouldReset && existingOwner?.username) || 'owner',
     email: ownerEmail,
@@ -651,7 +674,16 @@ async function main() {
     updatedAt: new Date().toISOString(),
   }
 
-  writeFileSync(STAFF_STORE_PATH, \`\${JSON.stringify(record, null, 2)}\\n\`, { mode: 0o600 })
+  const nextStaff = [...existingStaff]
+  if (replaceIdx >= 0) nextStaff[replaceIdx] = record
+  else nextStaff.unshift(record)
+  const nextSnapshot = {
+    staff: nextStaff,
+    removedStaffIds: existingRemovedStaffIds.filter((id) => id !== record.id),
+    revokedStaffBefore: existingRevokedStaffBefore,
+    revokedSessionIds: existingRevokedSessionIds,
+  }
+  writeFileSync(STAFF_STORE_PATH, \`\${JSON.stringify(nextSnapshot, null, 2)}\\n\`, { mode: 0o600 })
   chmodSync(STAFF_STORE_PATH, 0o600)
 
   const envPayload = [
@@ -1147,6 +1179,10 @@ async function main() {
     }
   }
 
+  const allowCgnatAsn = pick(
+    'BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN',
+    'EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN'
+  )
   const ownerEnv = readEnvFile(OWNER_ENV_PATH)
   const envToSync = {
     NEXT_PUBLIC_BACKOFFICE_URL: backofficeUrl,
@@ -1157,6 +1193,7 @@ async function main() {
     BACKOFFICE_VPN_HEADER_SECRET: vpnHeaderSecret,
     BACKOFFICE_TAILSCALE_TAILNET: tailnet,
     BACKOFFICE_TAILSCALE_ALLOW_PUBLIC_ENDPOINTS: '1',
+    ...(allowCgnatAsn ? { BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN: allowCgnatAsn } : {}),
     ...(oauthClientId ? { BACKOFFICE_TAILSCALE_OAUTH_CLIENT_ID: oauthClientId } : {}),
     ...(oauthSecret ? { BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET: oauthSecret } : {}),
     ...(apiKey ? { BACKOFFICE_TAILSCALE_API_KEY: apiKey } : {}),
