@@ -3489,8 +3489,24 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
       BACKOFFICE_REQUIRE_VPN: '1',
       BACKOFFICE_SUPERADMIN_EMAILS: 'owner@acme.example',
       BACKOFFICE_TAILSCALE_ALLOW_PUBLIC_ENDPOINTS: '1',
+      BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN: '1',
       BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET: fakeOAuthSecret,
     }
+
+    // Default path without BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1 strictly enforces exact-IP Tier 1 only
+    const defaultNoCgnatAsn = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: {
+          'x-vercel-forwarded-for': '112.215.45.173',
+          'x-vercel-ip-country': 'ID',
+          'sec-ch-ua-platform': '"macOS"',
+        },
+      },
+      { ...env, BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN: '0' },
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 1_998_500 }
+    )
+    assert.equal(defaultNoCgnatAsn.allowed, false)
 
     // Omitting explicit BACKOFFICE_TAILSCALE_ALLOW_PUBLIC_ENDPOINTS=1 fails closed
     const optInMissing = await vpnMod.evaluateBackofficeVpnAccessAsync(
@@ -3663,4 +3679,24 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   const patchReq = patchBodies.find((r) => r.method === 'PATCH')
   assert.ok(patchReq)
   assert.deepEqual(JSON.parse(patchReq.body || '{}'), { target: ['development'] })
+
+  // Generated scaffold secret-env-policy.ts must guard Coolify payloads against secret-shaped values under public keys
+  const { buildSecretEnvPolicyScaffoldTs } = await import('../src/blueprints/secret-env-policy.ts')
+  const scaffoldDir = mkdtempSync(join(tmpdir(), 'eggy-core-secret-policy-'))
+  try {
+    const modPath = join(scaffoldDir, 'secret-env-policy.ts')
+    writeFileSync(modPath, buildSecretEnvPolicyScaffoldTs(), 'utf8')
+    const scMod = (await import(pathToFileURL(modPath).href)) as {
+      buildCoolifyEnvVarPayload: (k: string, v: string) => { is_build_time: boolean; is_shown_once: boolean }
+    }
+    assert.equal(
+      scMod.buildCoolifyEnvVarPayload('NEXT_PUBLIC_APP_URL', 'https://acme.example').is_build_time,
+      true
+    )
+    assert.throws(() =>
+      scMod.buildCoolifyEnvVarPayload('NEXT_PUBLIC_CONFIG', 'postgres://u:p@db.example:5432/app')
+    )
+  } finally {
+    rmSync(scaffoldDir, { recursive: true, force: true })
+  }
 })
