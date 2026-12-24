@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   CLOUD_CREATE_STAGE_STATUSES,
   GIT_GRAPH_LANE_IDS,
@@ -252,7 +257,16 @@ export function resolveSeoIndexingPolicy(
     /-(?:dev|stg|staging|hot|hotfix|preview)\.(?:vercel|netlify|railway)\.app$/i.test(
       effectiveHost
     ) ||
-    /-git-[a-z0-9-]+\.vercel\.app$/i.test(effectiveHost) ||
+    (effectiveHost.toLowerCase().endsWith('.vercel.app') &&
+      (() => {
+        const stem = effectiveHost.slice(0, -'.vercel.app'.length)
+        const gitIdx = stem.toLowerCase().indexOf('-git-')
+        return (
+          gitIdx >= 0 &&
+          gitIdx + 5 < stem.length &&
+          /^[a-z0-9-]+$/i.test(stem.slice(gitIdx + 5))
+        )
+      })()) ||
     (Boolean(canonicalHost) && effectiveHost !== canonicalHost)
 
   if (isPrivateRoute) {

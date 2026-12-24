@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import type {
   LinkedSocialProviderSummary,
   SocialIdentityProviderId,
@@ -18,6 +23,7 @@ export interface PublicUserProfile {
   googleEmail: string | null
   linkedProviders?: Partial<Record<SocialIdentityProviderId, LinkedSocialProviderSummary>>
   hasPassword: boolean
+  mustChangePassword?: boolean
   totpEnabled?: boolean
   phoneVerified?: boolean
   phoneMasked?: string | null
@@ -53,7 +59,7 @@ export type ValidationResult<T> =
  */
 export const DEMO_DEV_ACCOUNT = {
   username: 'eggydemo',
-  email: 'demo@eggy.dev',
+  email: 'demo@eggy.example',
   password: 'EggyDemo123!',
   name: 'Eggy Demo Admin',
 } as const

@@ -8,7 +8,11 @@ MANDATORY PULL REQUEST RULES (enforced & auto-filled by eggysh/gitops):
 2. 1 Issue = 1 Branch = 1 Pull Request:
    - Set the PR title to match the linked open Issue title character-for-character (individual commits inside the work branch may have distinct Conventional Commit messages).
    - `issues:` and `commits:` will be populated automatically by eggysh/gitops (and merging closes the linked Issue and deletes the branch).
-3. Release PRs targeting `main` (`release: v<version>`):
+3. Mandatory 5 Strict Eggy Task Rules (Definition of Done):
+   - 100% unit test coverage (zero untested code) + integration & E2E tests added/updated.
+   - `README.md` updated whenever changes relate to documented behavior or affect repository users/readers.
+   - `pnpm test` (`test:unit`, `test:integration`, `test:e2e`), `pnpm lint` (`eslint --max-warnings=0`), and `pnpm check:security` passed with 0 errors, 0 warnings, and 0 security risks.
+4. Release PRs targeting `main` (`release: v<version>`):
    - Version MUST be strictly higher than the latest existing release.
    - Write a concise release note below (`issues:` and `commits:` will be placed below your release note automatically).
    - If `v<version>` increments the MAJOR version number, include `BREAKING CHANGE: <reason>` in both this PR description and the merge commit description.

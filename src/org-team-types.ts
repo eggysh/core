@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   REPO_OWNER_TYPES,
   TEAM_ROLES,
@@ -75,7 +80,9 @@ export function extractCompanySlugFromSelfHostedHostname(
     hostname = (hostname.split('/')[0] ?? '').split(':')[0]?.trim() ?? ''
   }
 
-  hostname = hostname.replace(/\.+$/, '')
+  while (hostname.endsWith('.')) {
+    hostname = hostname.slice(0, -1)
+  }
   if (!hostname || hostname.length > 253) return null
 
   for (const blocked of SAAS_OR_EPHEMERAL_ROOT_DOMAINS) {
@@ -129,12 +136,15 @@ export function resolveSelfHostedInstanceOrganization(
     extractCompanySlugFromSelfHostedHostname(canonicalUrlRaw)
 
   if (explicitOrgRaw) {
-    const slug = explicitOrgRaw
+    const collapsed = explicitOrgRaw
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/-{2,}/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 39)
+    let start = 0
+    while (start < collapsed.length && collapsed[start] === '-') start += 1
+    let end = collapsed.length
+    while (end > start && collapsed[end - 1] === '-') end -= 1
+    const slug = collapsed.slice(start, end).slice(0, 39)
     if (!slug) return null
     return {
       slug,

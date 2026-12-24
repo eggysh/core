@@ -1,14 +1,21 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   createHash,
   createHmac,
   createPublicKey,
   randomBytes,
+  randomInt,
   timingSafeEqual,
   verify as cryptoVerify,
 } from 'node:crypto'
 import { MFA_METHOD_KINDS, type MfaMethodKind } from './enums/index.ts'
 import { AppHttpError } from './errors.ts'
 import type { PublicPhoneSecurityStatus } from './messaging-types.ts'
+import { getPublicSuffixLabelCount } from './presets/public-suffix-list.ts'
 import { renderQrCodeSvg } from './qr-svg.ts'
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
@@ -36,6 +43,8 @@ export interface PublicPasskeySummary {
 export interface MfaSecurityStatusPayload {
   totpEnabled: boolean
   totpVerifiedAt: string | null
+  totpIssuer?: string
+  mustChangePassword?: boolean
   recoveryCodesRemaining: number
   passkeys: PublicPasskeySummary[]
   mfaActive: boolean
@@ -135,14 +144,15 @@ export function buildTotpOtpAuthUri(params: {
   const issuer = (params.issuer ?? 'Eggy').trim() || 'Eggy'
   const account = params.accountName.trim()
   const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(account)}`
-  const qs = new URLSearchParams({
-    secret: params.secret.replace(/\s+/g, '').toUpperCase(),
-    issuer,
-    algorithm: 'SHA1',
-    digits: String(TOTP_DIGITS),
-    period: String(TOTP_PERIOD_SECONDS),
-  })
-  return `otpauth://totp/${label}?${qs.toString()}`
+  const cleanSecret = params.secret.replace(/\s+/g, '').toUpperCase()
+  const query = [
+    `secret=${encodeURIComponent(cleanSecret)}`,
+    `issuer=${encodeURIComponent(issuer)}`,
+    'algorithm=SHA1',
+    `digits=${String(TOTP_DIGITS)}`,
+    `period=${String(TOTP_PERIOD_SECONDS)}`,
+  ].join('&')
+  return `otpauth://totp/${label}?${query}`
 }
 
 export function buildTotpSetupPayload(params: {
@@ -242,10 +252,9 @@ export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT): string[] {
   const codes: string[] = []
   const seen = new Set<string>()
   while (codes.length < count) {
-    const bytes = randomBytes(8)
     let raw = ''
     for (let i = 0; i < 8; i++) {
-      raw += RECOVERY_ALPHABET[bytes[i]! % RECOVERY_ALPHABET.length]!
+      raw += RECOVERY_ALPHABET[randomInt(0, RECOVERY_ALPHABET.length)]!
     }
     const formatted = `${raw.slice(0, 4)}-${raw.slice(4, 8)}`
     if (!seen.has(formatted)) {
@@ -701,7 +710,12 @@ export function verifyWebAuthnRegistrationResponse(params: {
   }
 
   const rpIdHash = authData.subarray(0, 32)
-  const expectedRpIdHash = createHash('sha256').update(params.expectedRpId, 'utf8').digest()
+  const expectedRpIdBuf = Buffer.from(params.expectedRpId, 'utf8')
+  const expectedRpIdBytes = new Uint8Array(expectedRpIdBuf.length)
+  for (let i = 0; i < expectedRpIdBuf.length; i += 1) {
+    expectedRpIdBytes[i] = expectedRpIdBuf[i]! & 0xff
+  }
+  const expectedRpIdHash = createHash('sha256').update(expectedRpIdBytes).digest()
   if (!timingSafeEqual(rpIdHash, expectedRpIdHash)) {
     throw new AppHttpError(401, 'WebAuthn Relying Party ID hash mismatch.')
   }
@@ -869,7 +883,12 @@ export function verifyWebAuthnAuthenticationResponse(params: {
   }
 
   const rpIdHash = authDataBytes.subarray(0, 32)
-  const expectedRpIdHash = createHash('sha256').update(params.expectedRpId, 'utf8').digest()
+  const expectedRpIdBuf = Buffer.from(params.expectedRpId, 'utf8')
+  const expectedRpIdBytes = new Uint8Array(expectedRpIdBuf.length)
+  for (let i = 0; i < expectedRpIdBuf.length; i += 1) {
+    expectedRpIdBytes[i] = expectedRpIdBuf[i]! & 0xff
+  }
+  const expectedRpIdHash = createHash('sha256').update(expectedRpIdBytes).digest()
   if (!timingSafeEqual(rpIdHash, expectedRpIdHash)) {
     throw new AppHttpError(401, 'WebAuthn Relying Party ID hash mismatch.')
   }
@@ -982,8 +1001,10 @@ export function buildWellKnownWebAuthnPayload(
       const parsed = new URL(trimmed)
       if (parsed.protocol !== 'https:' || parsed.hostname === 'localhost') continue
       if (seenOrigins.has(parsed.origin)) continue
-      const parts = parsed.hostname.toLowerCase().replace(/\.$/, '').split('.')
-      const approxEtldLabel = parts.length >= 2 ? parts.slice(-2).join('.') : parts[0]!
+      const parts = parsed.hostname.toLowerCase().replace(/\.$/, '').split('.').filter(Boolean)
+      const psLabelCount = getPublicSuffixLabelCount(parts)
+      if (parts.length <= psLabelCount) continue
+      const approxEtldLabel = parts.slice(-(psLabelCount + 1)).join('.')
       if (!seenEtldLabels.has(approxEtldLabel) && seenEtldLabels.size >= 5) {
         continue
       }
@@ -1090,6 +1111,8 @@ export function provisionAuthMfaSecrets(options: {
     }
   }
 
+  const candidateParts = candidateDomain.split('.').filter(Boolean)
+  const candidatePublicSuffixCount = getPublicSuffixLabelCount(candidateParts)
   const isPublicCustomDomain =
     Boolean(candidateDomain) &&
     candidateDomain !== 'localhost' &&
@@ -1097,11 +1120,17 @@ export function provisionAuthMfaSecrets(options: {
     !candidateDomain.endsWith('.vercel.app') &&
     !/^\d+\.\d+\.\d+\.\d+$/.test(candidateDomain) &&
     !candidateDomain.includes(':') &&
-    /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(candidateDomain)
+    /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(candidateDomain) &&
+    candidateParts.length > candidatePublicSuffixCount
 
   const configuredRpId = (existing.WEBAUTHN_RP_ID || '').trim().toLowerCase().replace(/\.$/, '')
-  const resolvedRpId =
-    configuredRpId || (isPublicCustomDomain ? candidateDomain.replace(/^(?:www|app)\./, '') : '')
+  const strippedCandidate = candidateDomain.replace(/^(?:www|app)\./, '')
+  const strippedParts = strippedCandidate.split('.').filter(Boolean)
+  const safeDefaultRpId =
+    strippedParts.length > getPublicSuffixLabelCount(strippedParts)
+      ? strippedCandidate
+      : candidateDomain
+  const resolvedRpId = configuredRpId || (isPublicCustomDomain ? safeDefaultRpId : '')
 
   let relatedOrigins = (existing.WEBAUTHN_RELATED_ORIGINS || '').trim()
   if (!relatedOrigins && resolvedRpId && isPublicCustomDomain) {

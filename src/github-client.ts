@@ -1,8 +1,14 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   pushSignedAnnotatedTagViaSmartHttp,
   type CloudTagSignerConfig
 } from './cloud-tag-signer.ts'
 import { AppHttpError } from './errors.ts'
+import { isDisallowedNonLoopbackHost } from './oidc-client.ts'
 
 export const GITOPS_USER_AGENT = 'eggy-app-gitops/1'
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
@@ -21,57 +27,6 @@ export class GitopsRuntimeError extends Error {
 }
 
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024
-const REBIND_WILDCARD_DOMAIN_RE = /\.(?:nip|sslip|xip|localtest|lvh)\.me$|\.(?:nip|sslip|xip)\.io$/i
-
-function isDisallowedNonLoopbackHost(rawHost: string): boolean {
-  let host = rawHost.toLowerCase().replace(/^\[|\]$/g, '')
-  while (host.endsWith('.')) host = host.slice(0, -1)
-  if (!host || host.endsWith('.internal') || host.endsWith('.local') || REBIND_WILDCARD_DOMAIN_RE.test(host)) {
-    return true
-  }
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
-  if (ipv4Match) {
-    const a = Number(ipv4Match[1])
-    const b = Number(ipv4Match[2])
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    )
-  }
-  if (host.includes(':')) {
-    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
-    if (mapped) {
-      const high = parseInt(mapped[1]!, 16)
-      const low = parseInt(mapped[2]!, 16)
-      return isDisallowedNonLoopbackHost([high >> 8, high & 0xff, low >> 8, low & 0xff].join('.'))
-    }
-    if (host === '::' || host === '::1') {
-      return true
-    }
-    const firstHextetRaw = host.slice(0, host.indexOf(':'))
-    if (/^[0-9a-f]{1,4}$/.test(firstHextetRaw)) {
-      const firstHextet = parseInt(firstHextetRaw, 16)
-      // Reject full IPv6 ULA (fc00::/7), link-local (fe80::/10 -> 0xfe80..0xfebf),
-      // deprecated site-local (fec0::/10 -> 0xfec0..0xfeff), and multicast (ff00::/8).
-      if (
-        (firstHextet & 0xfe00) === 0xfc00 ||
-        (firstHextet & 0xffc0) === 0xfe80 ||
-        (firstHextet & 0xffc0) === 0xfec0 ||
-        (firstHextet & 0xff00) === 0xff00
-      ) {
-        return true
-      }
-    }
-    return false
-  }
-  return false
-}
 
 async function readBoundedResponseText(res: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
   if (!res.body) {
@@ -281,7 +236,7 @@ export function createGitopsGitHubClient(options: {
     }
 
     const text = await readBoundedResponseText(res)
-    let data: T | null = null
+    let data: T | null
     try {
       data = text ? (JSON.parse(text) as T) : null
     } catch {
@@ -327,7 +282,7 @@ export function createGitopsGitHubClient(options: {
         errors: [{ message: err instanceof Error ? err.message : String(err) }]
       }
     }
-    let json: { data?: T; errors?: unknown[] } = {}
+    let json: { data?: T; errors?: unknown[] }
     try {
       json = text ? (JSON.parse(text) as { data?: T; errors?: unknown[] }) : {}
     } catch {

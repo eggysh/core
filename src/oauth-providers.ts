@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Canonical 14 Social Login & Identity Providers supported across Eggy Studio,
  * User Profile integrations, and `eggy create` Full-Stack Scaffolding.
  *
@@ -455,6 +460,9 @@ export function buildOAuthCallbackUrl(
   origin: string,
   providerId: SocialIdentityProviderId
 ): string {
-  const cleanOrigin = (origin || 'http://localhost:3000').trim().replace(/\/+$/, '')
+  let cleanOrigin = (origin || 'http://localhost:3000').trim()
+  while (cleanOrigin.endsWith('/')) {
+    cleanOrigin = cleanOrigin.slice(0, -1)
+  }
   return `${cleanOrigin}${buildOAuthCallbackPath(providerId)}`
 }

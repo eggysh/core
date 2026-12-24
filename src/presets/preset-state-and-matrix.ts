@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   ZERO_DOMAIN_FALLBACK_MODES,
   type BackendDatabase,
@@ -87,6 +92,13 @@ export function getCompatibleBackendDatabaseOptions(
         orms: ['prisma', 'typeorm'],
         defaultOrm: 'prisma',
       }
+    case 'redis':
+      return {
+        providers: ['upstash-redis', 'redis-cloud', 'railway', 'self-hosted'],
+        defaultProvider: 'upstash-redis',
+        orms: ['ioredis', 'upstash-sdk', 'node-redis'],
+        defaultOrm: 'ioredis',
+      }
     case 'none':
     default:
       return {
@@ -105,14 +117,6 @@ export function getCompatibleBackendDatabaseOptions(
 export function getCompatibleCreateDatabaseOptions(
   engine: EggyCreateDatabaseEngine
 ): CompatibleCreateDatabaseOptions {
-  if (engine === 'redis') {
-    return {
-      providers: ['upstash-redis', 'redis-cloud', 'railway', 'self-hosted'],
-      defaultProvider: 'upstash-redis',
-      orms: ['ioredis', 'upstash-sdk', 'node-redis'],
-      defaultOrm: 'ioredis',
-    }
-  }
   return getCompatibleBackendDatabaseOptions(engine)
 }
 
@@ -199,6 +203,17 @@ export function createDefaultCustomProjectLayers(
   }
 }
 
+export function architectureContainsFullstack(
+  architecture: EggyCreateArchitecturePresetId,
+  customLayers?: Pick<EggyCreateCustomLayers, 'webFrontend' | 'backendApi'>
+): boolean {
+  return (
+    architecture === 'fullstack' ||
+    (architecture === 'custom' &&
+      Boolean(customLayers?.webFrontend && customLayers?.backendApi))
+  )
+}
+
 export function createDefaultDomainSubdomainConfig(): EggyCreateDomainSubdomainConfig {
   return {
     rootDomain: '',
@@ -212,7 +227,7 @@ export function createDefaultDomainSubdomainConfig(): EggyCreateDomainSubdomainC
     devSubdomain: 'dev',
     enableApi: true,
     apiSubdomain: 'api',
-    enableBackoffice: false,
+    enableBackoffice: true,
     backofficeSubdomain: 'backoffice',
     enableCoolify: true,
     coolifySubdomain: 'coolify',
@@ -227,7 +242,7 @@ export function createDefaultSurfaceSelection(): EggyCreateSurfaceSelection {
     dashboard: true,
     profile: true,
     cookieDialog: true,
-    backoffice: false,
+    backoffice: true,
   }
 }
 
@@ -411,7 +426,9 @@ export function buildRecommendedInitialAiPrompt(params: {
         params.surfaces.dashboard ? 'Dashboard Shell' : null,
         params.surfaces.profile ? 'User Profile & Security Settings' : null,
         params.surfaces.cookieDialog ? 'Non-blocking Cookie Consent' : null,
-        params.surfaces.backoffice ? 'RBAC Backoffice (/admin)' : null,
+        params.surfaces.backoffice
+          ? 'VPN-Only Backoffice App (apps/backoffice — Passkey-primary + Google + Password login, 2FA/WA/TG/SMS OTP, Users/Subscriptions/Repos directory & Audit Logs)'
+          : null,
       ]
         .filter(Boolean)
         .join(', ')
@@ -517,13 +534,38 @@ export function isValidGitHubRepoName(raw: string): boolean {
  * Normalizes a free-text repository name draft into a clean GitHub-safe slug suggestion.
  */
 export function normalizeSuggestedRepoSlug(raw: string): string {
-  return String(raw ?? '')
+  const mapped = String(raw ?? '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[._-]+|[._-]+$/g, '')
-    .replace(/-{2,}/g, '-')
-    .slice(0, 100)
+  let start = 0
+  while (
+    start < mapped.length &&
+    (mapped[start] === '.' || mapped[start] === '_' || mapped[start] === '-')
+  ) {
+    start += 1
+  }
+  let end = mapped.length
+  while (
+    end > start &&
+    (mapped[end - 1] === '.' || mapped[end - 1] === '_' || mapped[end - 1] === '-')
+  ) {
+    end -= 1
+  }
+  const trimmed = mapped.slice(start, end)
+  let collapsed = ''
+  let prevDash = false
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!
+    if (ch === '-') {
+      if (!prevDash) collapsed += '-'
+      prevDash = true
+    } else {
+      collapsed += ch
+      prevDash = false
+    }
+  }
+  return collapsed.slice(0, 100)
 }
 
 /**

@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import {
   createDefaultBackendConfiguration,
   validateBackendConfiguration,
@@ -173,8 +178,8 @@ export const PUBLISHED_ACTION_REFS = {
     'github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7',
   tokenSetup: 'mnrendra/eggy-token-setup@6398dd3fea1f931eb2cfbdfa073aa44992135f49 # v0.1.0',
   gitops: 'mnrendra/eggy-gitops@2ab9954e11e7c3f341d5043d3dcd012f1b813652 # v0.1.1',
-  eggyshGitops: 'eggysh/gitops@d6aee6d0685a8ccdcab0341c18b7a8a81c4d5752 # v0.1.2',
-  eggyAppPlaceholder: 'eggysh/gitops@0000000000000000000000000000000000000000 # v0.1.0'
+  eggyshGitops: 'eggysh/gitops@17fbd4f6d99a472ccc5f26bf06fbfeabb42abe0d # v0.4.0',
+  eggyAppPlaceholder: 'eggysh/gitops@0000000000000000000000000000000000000000 # v0.3.0'
 } as const
 
 export function buildProductionReadinessMarkdown(options: {
@@ -227,7 +232,7 @@ export function buildProductionReadinessMarkdown(options: {
 
   return `# GitHub & Production Readiness Specification (Non-Negotiable)
 
-This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, Observability, and Production Readiness specification** for **${options.repoName}**. Every AI coding agent and human contributor **MUST** obey every rule in this specification and pass \`node scripts/verify-production-readiness.mjs\`.
+This document defines the **immutable, zero-exception GitHub Supply-Chain, Repository Governance, Security, Observability, and Production Readiness specification** for **${options.repoName}**. Every AI coding agent and human contributor **MUST** obey every rule in this specification, keep **100% unit/integration/component/E2E test coverage** (zero untested code or UI components), pass **ESLint** (\`--max-warnings=0\`), and pass both \`node scripts/verify-security.mjs\` and \`node scripts/verify-production-readiness.mjs\` with **zero security risks**.
 
 ---
 
@@ -241,6 +246,7 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
    - Never interpolate untrusted GitHub event expressions (\`github.event.issue.title\`, \`github.event.issue.body\`, \`github.event.pull_request.title\`, \`github.event.pull_request.body\`, \`github.event.comment.body\`, \`github.head_ref\`) directly inside \`run:\` shell scripts. Pass values exclusively through \`env:\` variables or verified Node 24 actions.
 4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
    - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates with a ${cooldownDays}-day supply-chain cooldown targeting \`${dependabotTarget}\` active.
+   - **Official Eggy First-Party Latest-Version Auto-Update (\`https://github.com/eggysh\`):** Exempt \`eggysh/*\` (GitHub Actions) and \`@eggysh/*\` (npm \`package.json\` dependencies) from third-party cooldown via \`cooldown.exclude\` and isolate them in dedicated \`groups.eggysh\` entries so official stable Eggy updates fast-track automatically; always invoke \`npx --yes @eggysh/cli@latest\` when \`eggy\` is not installed globally.
 5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`):**
    - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
@@ -344,6 +350,40 @@ if (existsSync(envExampleFull)) {
   }
 }
 
+const dependabotFull = join(ROOT_DIR, ".github/dependabot.yml");
+if (existsSync(dependabotFull)) {
+  const depTxt = readFileSync(dependabotFull, "utf8");
+  if (
+    !/cooldown:[\\s\\S]*?exclude:/m.test(depTxt) ||
+    !depTxt.includes('"eggysh/*"') ||
+    !depTxt.includes('"@eggysh/*"') ||
+    !/^\\s+eggysh:\\s*$/m.test(depTxt)
+  ) {
+    fail('.github/dependabot.yml: must exempt "eggysh/*" and "@eggysh/*" from cooldown and isolate them in dedicated eggysh groups so official Eggy releases auto-update immediately.');
+  }
+}
+
+const pkgJsonFull = join(ROOT_DIR, "package.json");
+if (existsSync(pkgJsonFull)) {
+  try {
+    const pkg = JSON.parse(readFileSync(pkgJsonFull, "utf8"));
+    for (const section of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+      const map = pkg?.[section];
+      if (!map || typeof map !== "object") continue;
+      for (const [depName, depVer] of Object.entries(map)) {
+        if (!depName.startsWith("@eggysh/")) continue;
+        const verStr = String(depVer ?? "").trim();
+        if (verStr === "workspace:*" || verStr === "latest") continue;
+        if (/^[~^>=<\\s]*0\\.[0-2]\\./.test(verStr) || /-/.test(verStr)) {
+          fail(\`package.json (\${section}.\${depName}): '\${verStr}' is stale or pre-release; official @eggysh/* dependencies must track the latest stable version.\`);
+        }
+      }
+    }
+  } catch {
+    fail("package.json: invalid JSON.");
+  }
+}
+
 const workflowsDir = join(ROOT_DIR, ".github/workflows");
 if (!existsSync(join(workflowsDir, "ci.yml"))) {
   fail("Missing required .github/workflows/ci.yml.");
@@ -429,12 +469,15 @@ export interface CoolifyHostingConfiguration {
 }
 
 export function isPlaceholderDomainInput(raw: string | undefined | null): boolean {
-  const clean = String(raw ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/:\d+$/, '')
+  let clean = String(raw ?? '').trim().toLowerCase()
+  if (clean.startsWith('https://')) clean = clean.slice(8)
+  else if (clean.startsWith('http://')) clean = clean.slice(7)
+  const slashIdx = clean.indexOf('/')
+  if (slashIdx >= 0) clean = clean.slice(0, slashIdx)
+  const colonIdx = clean.lastIndexOf(':')
+  if (colonIdx > 0 && /^\d+$/.test(clean.slice(colonIdx + 1))) {
+    clean = clean.slice(0, colonIdx)
+  }
   if (!clean) return false
   return (
     clean === 'example.com' ||
@@ -477,12 +520,14 @@ export function buildSslipDomainFromIp(rawIp: string | undefined | null): string
 }
 
 export function normalizeUserRootDomainInput(raw: string | undefined | null): string {
-  const trimmed = String(raw ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/\/+$/, '')
+  let trimmed = String(raw ?? '').trim().toLowerCase()
+  if (trimmed.startsWith('https://')) trimmed = trimmed.slice(8)
+  else if (trimmed.startsWith('http://')) trimmed = trimmed.slice(7)
+  const slashIdx = trimmed.indexOf('/')
+  if (slashIdx >= 0) trimmed = trimmed.slice(0, slashIdx)
+  while (trimmed.endsWith('/')) {
+    trimmed = trimmed.slice(0, -1)
+  }
   if (
     !trimmed ||
     trimmed.startsWith('-') ||
@@ -532,12 +577,15 @@ export interface VercelHostingConfiguration {
 export function createDefaultVercelHostingConfiguration(
   repoName = 'my-awesome-repo'
 ): VercelHostingConfiguration {
-  const cleanName =
-    String(repoName ?? 'my-awesome-repo')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'my-awesome-repo'
+  const mapped = String(repoName ?? 'my-awesome-repo')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+  let start = 0
+  while (start < mapped.length && mapped[start] === '-') start += 1
+  let end = mapped.length
+  while (end > start && mapped[end - 1] === '-') end -= 1
+  const cleanName = mapped.slice(start, end) || 'my-awesome-repo'
   return {
     projectName: cleanName,
     teamSlug: '',
@@ -644,7 +692,9 @@ export function createDefaultTokenPolicies(mainBranch = 'main'): DynamicPolicyRu
       permissions: {
         contents: 'write',
         issues: 'write',
-        pull_requests: 'write'
+        pull_requests: 'write',
+        checks: 'write',
+        statuses: 'read'
       }
     },
     {

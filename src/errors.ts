@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 export class AppHttpError extends Error {
   constructor(
     public readonly status: number,
@@ -27,6 +32,8 @@ export interface VerifiedOidcClaims extends RepositoryIdentityTarget {
   actor: string
   runId: string
   jti: string
+  /** Optional 40-char commit SHA from GitHub Actions OIDC token (`sha` claim). */
+  sha?: string
   /** OIDC token expiry, seconds since epoch. */
   expiresAt: number
 }

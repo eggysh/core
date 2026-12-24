@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Browser-safe types & constants for Eggy Unified Notifications
  * (Web Dashboard Right Sidebar, W3C Web Push, Ably/Pusher Realtime, & Eggy Desktop v0.2.0).
  *
@@ -41,12 +46,49 @@ export interface EggyNotificationItem {
   cursor: string
 }
 
+export const EMAIL_SUBSCRIPTION_TOPICS = ['releases', 'status'] as const
+export type EmailSubscriptionTopic = (typeof EMAIL_SUBSCRIPTION_TOPICS)[number]
+
+export const OPTIONAL_EMAIL_PREFERENCE_KEYS = [
+  'loginAlertsEnabled',
+  'workspaceActivityEnabled',
+  'supportUpdatesEnabled',
+  'releaseUpdatesEnabled',
+  'statusAlertsEnabled',
+] as const
+export type OptionalEmailPreferenceKey = (typeof OPTIONAL_EMAIL_PREFERENCE_KEYS)[number]
+
+export interface UserEmailNotificationPreferences {
+  /** Critical 1:1 security, password reset, MFA, & billing receipts (locked ON for account safety & compliance) */
+  securityAndBillingLocked: true
+  /** Email alert when a new device or browser signs in (default: true, user-toggleable) */
+  loginAlertsEnabled: boolean
+  /** Workspace invitations, team role changes, and important project updates (default: true, user-toggleable) */
+  workspaceActivityEnabled: boolean
+  /** Support ticket confirmations and status updates on tickets you submit (default: true, user-toggleable) */
+  supportUpdatesEnabled: boolean
+  /** New version release notes & major product updates broadcast (default: false — explicit GDPR/CASL opt-in) */
+  releaseUpdatesEnabled: boolean
+  /** System outage & maintenance status alerts (default: false — explicit opt-in) */
+  statusAlertsEnabled: boolean
+}
+
+export const DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES: UserEmailNotificationPreferences = {
+  securityAndBillingLocked: true,
+  loginAlertsEnabled: true,
+  workspaceActivityEnabled: true,
+  supportUpdatesEnabled: true,
+  releaseUpdatesEnabled: false,
+  statusAlertsEnabled: false,
+}
+
 export interface UserNotificationPreferences {
   inAppEnabled: boolean
   webPushEnabled: boolean
   desktopToastEnabled: boolean
   soundEnabled: boolean
   mutedCategories: NotificationCategory[]
+  emailPreferences?: UserEmailNotificationPreferences
 }
 
 export interface NotificationRealtimeConnectionInfo {
@@ -99,6 +141,7 @@ export const DEFAULT_USER_NOTIFICATION_PREFERENCES: UserNotificationPreferences 
   desktopToastEnabled: true,
   soundEnabled: false,
   mutedCategories: [],
+  emailPreferences: { ...DEFAULT_USER_EMAIL_NOTIFICATION_PREFERENCES },
 }
 
 export const OFFICIAL_NOTIFICATION_PROVIDER_URLS = {

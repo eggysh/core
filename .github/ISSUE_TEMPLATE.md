@@ -26,3 +26,11 @@ MANDATORY ISSUE RULES:
 ## Acceptance Criteria
 
 - [ ]
+
+## Mandatory Eggy Task Checklist (Strict Definition of Done)
+
+- [ ] **1. Zero-Untested-Code Automated Tests:** Add or update unit tests (100% module coverage), plus integration, component, and E2E tests as applicable.
+- [ ] **2. `README.md` Synchronized:** Update `README.md` whenever this task relates to documented behavior or affects repository users/readers.
+- [ ] **3. All Test Suites Executed (100% Pass):** Run `pnpm test` (`test:unit`, `test:integration`, `test:e2e`) at the end of the task.
+- [ ] **4. Code Lint Executed (`eslint` Default):** Run `pnpm lint` (`eslint --max-warnings=0`) with zero errors and zero warnings.
+- [ ] **5. Zero-Risk Security Check Executed:** Run `pnpm check:security` (`scripts/verify-security.mjs` + `scripts/verify-production-readiness.mjs`) with zero security risks.

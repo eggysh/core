@@ -1,3 +1,8 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
 import { validateBackendConfiguration } from '../backend-preset.ts'
 import {
   validateStackFeatureConfiguration,
@@ -350,9 +355,8 @@ jobs:
                 if printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'OIDC permission denied for this action'; then
                   echo "::notice::npmjs.com Trusted Publisher allows 'npm stage publish' only; staging release via 'npm stage publish'. Approve with 'eggy npm approve' (or run 'eggy npm trust' once to enable hands-free direct OIDC publishing forever)."
                   npm stage publish "$TARBALL_PATH" --access public
-                elif printf '%s\\n' "$NPM_PUB_OUT" | grep -Eiq 'ENEEDAUTH|E401|Unable to authenticate|need auth|requires authentication|Access token expired|trusted publisher|oidc|404 Not Found - PUT https://registry\\.npmjs\\.org/'; then
-                  echo "::warning::npmjs.com OIDC Trusted Publishing is not linked yet for this workflow (and NPM_TOKEN is unset). Run 'eggy npm trust' once locally (zero browser /access setup) or configure NPM_TOKEN."
                 else
+                  echo "::error::npmjs.com publish failed (exit $NPM_PUB_STATUS). Run 'eggy npm trust' once locally to configure tokenless GitHub Actions OIDC Trusted Publishing or set NPM_TOKEN."
                   exit "$NPM_PUB_STATUS"
                 fi
               fi
@@ -466,7 +470,8 @@ ${appNpmRegistryJob}`
     let appAction: string = PUBLISHED_ACTION_REFS.eggyshGitops
     if (cfg.unifiedActionRef && cfg.unifiedActionRef.trim()) {
       const candidateRef = cfg.unifiedActionRef.trim()
-      const refToken = candidateRef.split(/\s+#/)[0]?.trim() ?? ''
+      const hashIdx = candidateRef.indexOf('#')
+      const refToken = (hashIdx >= 0 ? candidateRef.slice(0, hashIdx) : candidateRef).trim()
       if (
         !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/.test(refToken) ||
         /@0{40}$/.test(refToken)
@@ -1148,7 +1153,7 @@ if [ -n "$added_lines" ] && command -v node >/dev/null 2>&1; then
   fi
 fi
 
-sensitive_files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRT | grep -Ei '(^|/)(\\.env(\\..+)?|[^/]+\\.env|\\.dev\\.vars|master\\.key|\\.netrc|\\.pypirc|\\.git-credentials|\\.htpasswd|kubeconfig|\\.eggy-local-session\\.enc|(credentials|auth)\\.json|[^/]*(service-account|firebase-adminsdk)[^/]*\\.json|[^/]*\\.(pem|key|p8|p12|pfx|keystore|jks|kdbx|ovpn|ppk|tfstate)|[^/]*\\.tfstate\\.backup|id_(rsa|dsa|ed25519|ed25519_sk|ecdsa|ecdsa_sk))$' | grep -Eiv '(^|/)(\\.env|[^/]+\\.env)\\.(example|sample|template)$' || true)
+sensitive_files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRT | grep -Ei '(^|/)(\\.env(\\..+)?|[^/]+\\.env|\\.dev\\.vars|master\\.key|\\.netrc|\\.pypirc|\\.git-credentials|\\.htpasswd|kubeconfig|\\.eggy-local-session\\.enc|\\.eggy-backoffice-staff\\.json|\\.eggy-platform-telemetry\\.json|(credentials|auth)\\.json|[^/]*(service-account|firebase-adminsdk)[^/]*\\.json|[^/]*\\.(pem|key|p8|p12|pfx|keystore|jks|kdbx|ovpn|ppk|tfstate)|[^/]*\\.tfstate\\.backup|id_(rsa|dsa|ed25519|ed25519_sk|ecdsa|ecdsa_sk))$' | grep -Eiv '(^|/)(\\.env|[^/]+\\.env)\\.(example|sample|template)$' || true)
 if [ -n "$sensitive_files" ]; then
   echo "eggy: refusing to commit sensitive files:" >&2
   echo "$sensitive_files" >&2
@@ -1166,6 +1171,10 @@ if [ "\${EGGY_VERIFIERS_ALREADY_RAN:-0}" != "1" ]; then
 
   if [ -f "scripts/verify-backend-architecture.mjs" ] && command -v node >/dev/null 2>&1; then
     node scripts/verify-backend-architecture.mjs
+  fi
+
+  if [ -f "scripts/verify-security.mjs" ] && command -v node >/dev/null 2>&1; then
+    node scripts/verify-security.mjs
   fi
 
   if [ -f "scripts/verify-production-readiness.mjs" ] && command -v node >/dev/null 2>&1; then

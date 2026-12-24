@@ -1,4 +1,9 @@
 /**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+/**
  * Client-side GitHub Actions OIDC exchange & installation token revocation helpers
  * (migrated and consolidated from `eggy-token-setup`).
  */
@@ -30,54 +35,116 @@ export function isValidInstallationToken(value: unknown): value is string {
   return typeof value === 'string' && TOKEN_REGEX.test(value)
 }
 
-const REBIND_WILDCARD_DOMAIN_RE = /\.(?:nip|sslip|xip|localtest|lvh)\.me$|\.(?:nip|sslip|xip)\.io$/i
+const REBIND_WILDCARD_DOMAIN_RE =
+  /\.(?:nip|sslip|xip|localtest|lvh)\.me$|\.(?:nip|sslip|xip)\.io$/i
 
-function isDisallowedNonLoopbackHost(rawHost: string): boolean {
-  let host = rawHost.toLowerCase().replace(/^\[|\]$/g, '')
+function isDisallowedIpv4Octets(a: number, b: number): boolean {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    a >= 224
+  )
+}
+
+function parseIpv4Octets(value: string): [number, number, number, number] | null {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value)
+  if (!match) return null
+  const octets = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])] as [
+    number,
+    number,
+    number,
+    number,
+  ]
+  return octets.every((n) => n <= 255) ? octets : null
+}
+
+export function parseIpv6Groups(value: string): number[] | null {
+  let text = String(value || '')
+  if (!text.includes(':')) return null
+  const lastColon = text.lastIndexOf(':')
+  const lastPart = text.slice(lastColon + 1)
+  if (lastPart.includes('.')) {
+    const octets = parseIpv4Octets(lastPart)
+    if (!octets) return null
+    const hi = ((octets[0] << 8) | octets[1]).toString(16)
+    const lo = ((octets[2] << 8) | octets[3]).toString(16)
+    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const halves = text.split('::')
+  if (halves.length > 2) return null
+  const parseHalf = (half: string): number[] | null => {
+    if (half === '') return []
+    const parts = half.split(':')
+    const groups: number[] = []
+    for (const part of parts) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null
+      groups.push(Number.parseInt(part, 16))
+    }
+    return groups
+  }
+  const head = parseHalf(halves[0]!)
+  const rest = halves.length === 2 ? parseHalf(halves[1]!) : []
+  if (!head || !rest) return null
+  const explicit = head.length + rest.length
+  if (halves.length === 1) {
+    return explicit === 8 ? head : null
+  }
+  if (explicit > 7) return null
+  return [...head, ...new Array<number>(8 - explicit).fill(0), ...rest]
+}
+
+function isDisallowedIpv6Groups(groups: readonly number[]): boolean {
+  const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0] = groups
+  const embeddedV4 = (hi: number) => isDisallowedIpv4Octets(hi >> 8, hi & 0xff)
+  const firstFiveZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0
+  // Unspecified (::), loopback (::1), IPv4-compatible (::/96), and IPv4-mapped (::ffff:0:0/96).
+  if (firstFiveZero && (g5 === 0 || g5 === 0xffff)) {
+    return g5 === 0 && g6 === 0 ? true : embeddedV4(g6)
+  }
+  // NAT64 well-known prefix (64:ff9b::/96) embeds an IPv4 address in the last 32 bits.
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return embeddedV4(g6)
+  }
+  // 6to4 (2002::/16) embeds an IPv4 address in bits 16-47.
+  if (g0 === 0x2002) {
+    return embeddedV4(g1)
+  }
+  return (
+    (g0 & 0xfe00) === 0xfc00 || // Unique local (fc00::/7)
+    (g0 & 0xffc0) === 0xfe80 || // Link-local (fe80::/10)
+    (g0 & 0xffc0) === 0xfec0 || // Deprecated site-local (fec0::/10)
+    (g0 & 0xff00) === 0xff00 // Multicast (ff00::/8)
+  )
+}
+
+export function isDisallowedNonLoopbackHost(rawHost: string): boolean {
+  let host = String(rawHost || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
   while (host.endsWith('.')) host = host.slice(0, -1)
-  if (!host || host.endsWith('.internal') || host.endsWith('.local') || REBIND_WILDCARD_DOMAIN_RE.test(host)) {
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
+    REBIND_WILDCARD_DOMAIN_RE.test(host)
+  ) {
     return true
   }
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
-  if (ipv4Match) {
-    const a = Number(ipv4Match[1])
-    const b = Number(ipv4Match[2])
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    )
+  const ipv4 = parseIpv4Octets(host)
+  if (ipv4) {
+    return isDisallowedIpv4Octets(ipv4[0], ipv4[1])
   }
   if (host.includes(':')) {
-    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
-    if (mapped) {
-      const high = parseInt(mapped[1]!, 16)
-      const low = parseInt(mapped[2]!, 16)
-      return isDisallowedNonLoopbackHost([high >> 8, high & 0xff, low >> 8, low & 0xff].join('.'))
-    }
-    if (host === '::' || host === '::1') {
-      return true
-    }
-    const firstHextetRaw = host.slice(0, host.indexOf(':'))
-    if (/^[0-9a-f]{1,4}$/.test(firstHextetRaw)) {
-      const firstHextet = parseInt(firstHextetRaw, 16)
-      // Reject full IPv6 ULA (fc00::/7), link-local (fe80::/10 -> 0xfe80..0xfebf),
-      // deprecated site-local (fec0::/10 -> 0xfec0..0xfeff), and multicast (ff00::/8).
-      if (
-        (firstHextet & 0xfe00) === 0xfc00 ||
-        (firstHextet & 0xffc0) === 0xfe80 ||
-        (firstHextet & 0xffc0) === 0xfec0 ||
-        (firstHextet & 0xff00) === 0xff00
-      ) {
-        return true
-      }
-    }
-    return false
+    const groups = parseIpv6Groups(host.split('%')[0] ?? '')
+    return groups ? isDisallowedIpv6Groups(groups) : true
   }
   return false
 }
@@ -149,6 +216,11 @@ export function buildOidcRequestUrl(requestUrl: string, audience: string): strin
   const isLoopback = LOOPBACK_HOSTS.has(url.hostname)
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
     throw new OidcClientError('ACTIONS_ID_TOKEN_REQUEST_URL must use HTTPS.')
+  }
+  if (!isLoopback && isDisallowedNonLoopbackHost(url.hostname)) {
+    throw new OidcClientError(
+      'ACTIONS_ID_TOKEN_REQUEST_URL points to a disallowed private or rebinding host.'
+    )
   }
   url.searchParams.set('audience', cleanAudience)
   return url.toString()
