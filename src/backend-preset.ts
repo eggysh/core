@@ -734,6 +734,10 @@ export function buildBackendDockerignoreContent(): string {
 .env
 .env.*
 !.env.example
+.deepsec
+.eggy-local-session.enc
+.eggy-backoffice-staff.json
+.eggy-platform-telemetry.json
 *.pem
 *.key
 *.p8
