@@ -1422,11 +1422,15 @@ export function buildFeaturesGuideMarkdown(params: {
           ? `   - Releases publish cloud SSH-signed annotated SemVer tags (\`vX.Y.Z\` + floating \`vX.Y\` / \`vX\`, green \`Verified\` on \`/releases\` and \`/tags\` via \`api.eggy.sh\`, zero local user GPG), SLSA-attested archives, and GitHub Releases via \`${releaseWorkflowPath}\`. Keep \`action.yml\` free of punctuation stripped by GitHub Marketplace (such as \`&\`).`
           : '   - Releases publish cloud SSH-signed annotated SemVer tags (`vX.Y.Z` + floating `vX.Y` / `vX`, green `Verified` on `/releases` and `/tags` via `api.eggy.sh`, zero local user GPG) and GitHub Releases via the Eggy GitHub App (`.github/eggy.json`). Keep `action.yml` free of punctuation stripped by GitHub Marketplace (such as `&`).'
         : `   - **Cloud-Signed Annotated Tags (Zero Local GPG):** Releases mint cloud SSH-signed annotated SemVer & floating tags via \`api.eggy.sh\` so \`/releases\` and \`/tags\` display green \`Verified\` automatically.\n   - **Tokenless \`npmjs.com\` OIDC Direct Publishing (1-Time CLI Setup, Forever Automated):** Releases publish attested packages via \`${releaseWorkflowPath}\` (\`actions/attest\` + \`npm publish\`, no web domain required). Run \`eggy npm trust\` once on Day 0 (automatically handles \`npm login\`, initial \`0.0.1\` bootstrap if \`404\`, and \`npm trust github ... --allow-publish --allow-stage-publish -y\` — zero manual \`npmjs.com/.../access\` browser clicks and zero static \`NPM_TOKEN\`). Direct \`--allow-publish\` is safeguarded by Eggy's 0-bypass signed \`main\` Ruleset and 40-char SHA-pinned workflows; teams preferring manual per-release 2FA can opt into \`eggy npm trust --staged-only\` + \`eggy npm approve\`.`,
+      '4. **Mandatory 3rd-Party Secret Storage Policy (`eggy/SECRET_ENV_POLICY.md`):**',
+      '   - Always store tokens, API keys, and webhook secrets in encrypted GitHub Actions Secrets (`gh secret set` via `stdin`), Vercel `type: "sensitive"` (isolated `["production"]`), and `0600` local `.env*` — never plaintext variables or CLI flags.',
       '',
     ].join('\n')
   }
   const sections: string[] = [
     `# Authentication, Email & Monitoring Integration Guide — \`${repoName}\``,
+    '',
+    '> **Mandatory 3rd-Party Secret Storage Policy (`eggy/SECRET_ENV_POLICY.md`):** Every server secret, API key, token, webhook secret, and database URL (`POSTHOG_PROJECT_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `RESEND_API_KEY`, `TURNSTILE_SECRET_KEY`, `*_WEBHOOK_SECRET`, `*_CLIENT_SECRET`, `DATABASE_URL`) MUST ALWAYS be stored as private/Sensitive/Secret (`eggy vercel env set`, `gh secret set`, Coolify `is_shown_once: true`, Cloudflare `secret_text`, Supabase `secrets set`, Expo EAS `--visibility secret`, Netlify `is_secret: true`) — NEVER readable `encrypted`/`plain` or `NEXT_PUBLIC_*`.',
     '',
     'This repository was scaffolded with configurable Authentication, Email, and Observability presets managed by Eggy Studio.',
     ...(domains?.production

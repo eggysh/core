@@ -29,6 +29,7 @@ import {
   buildEggyAiAutopilotMarkdown,
   buildEggyDirectoryReadme,
   buildEggyGitflowStrictMarkdown,
+  buildEggySecretEnvPolicyMarkdown,
   buildFullstackAppBlueprintMarkdown,
   buildFullstackUiBlocksTsx,
   buildIntegrationsBlueprintTs,
@@ -38,6 +39,7 @@ import {
   buildProvisionMessagingScriptMjs,
   buildProvisionNotificationsScriptMjs,
   buildProvisionOAuthScriptMjs,
+  buildSecretEnvPolicyScaffoldTs,
   buildThirdPartyStackMarkdown,
   buildUnitAndUiTestBlueprintTs,
   buildVerifySecurityScriptMjs,
@@ -170,6 +172,9 @@ export function buildServerEnvTemplate(cfg: EggyUserConfiguration): string {
   const featureLines = featureEnv.length > 0 ? [...featureEnv, ''] : []
 
   return [
+    '# Eggy Secret & Environment Policy (eggy/SECRET_ENV_POLICY.md):',
+    '# ALWAYS store server secrets as Private/Sensitive (Vercel type: "sensitive", gh secret set, Coolify is_shown_once); NEVER put secrets in NEXT_PUBLIC_* / VITE_* / EXPO_PUBLIC_*.',
+    '',
     ...dbLines,
     ...featureLines,
     `GITHUB_APP_ID=${safeAppId}`,
@@ -689,6 +694,7 @@ export function generateAllConfigurationArtifacts(
     `/.githooks/ @${cleanHandle}`,
     `/eggy/ @${cleanHandle}`,
     `/eggy/GITFLOW_STRICT.md @${cleanHandle}`,
+    `/eggy/SECRET_ENV_POLICY.md @${cleanHandle}`,
     `/.gitattributes @${cleanHandle}`,
     `/.editorconfig @${cleanHandle}`,
     `/SECURITY.md @${cleanHandle}`,
@@ -1035,6 +1041,13 @@ changelog:
     })
   })
   out.push({
+    path: 'eggy/SECRET_ENV_POLICY.md',
+    category: 'governance',
+    description:
+      'Universal always-private secret & sensitive environment variable policy across Vercel and all 3rd-party platforms.',
+    content: buildEggySecretEnvPolicyMarkdown({ repoName: safeRepoName })
+  })
+  out.push({
     path: 'eggy/THIRD_PARTY_STACK.md',
     category: 'governance',
     description:
@@ -1063,6 +1076,13 @@ changelog:
     description:
       'Zero-dependency Node 24 TypeScript production blueprint for Sentry+OTel, Turnstile, Resend+Svix, PostHog, Polar/Stripe, & Cloudflare R2 SigV4.',
     content: buildIntegrationsBlueprintTs()
+  })
+  out.push({
+    path: 'eggy/scaffolding/secret-env-policy.ts',
+    category: 'config',
+    description:
+      'Zero-dependency TypeScript classifier & payload helpers enforcing private/Sensitive env vars across Vercel, Coolify, GitHub Actions, Cloudflare, Expo EAS, and Netlify.',
+    content: buildSecretEnvPolicyScaffoldTs()
   })
   out.push({
     path: 'eggy/scaffolding/unit-and-ui.test.ts',
@@ -1381,7 +1401,8 @@ changelog:
       ...(hasNextJs ? ['@eggy/NEXTJS_BEST_PRACTICES.md'] : []),
       ...(validBackend ? ['@eggy/BACKEND_ARCHITECTURE.md'] : []),
       '@eggy/THIRD_PARTY_STACK.md',
-      '@eggy/PRODUCTION_READINESS.md'
+      '@eggy/PRODUCTION_READINESS.md',
+      '@eggy/SECRET_ENV_POLICY.md'
     ].join('\n')
 
     const bootstrapSections = [
@@ -1459,7 +1480,8 @@ ${ruleItems.join('\n')}
       ...(hasNextJs ? ['@eggy/NEXTJS_BEST_PRACTICES.md'] : []),
       ...(validBackend ? ['@eggy/BACKEND_ARCHITECTURE.md'] : []),
       '@eggy/THIRD_PARTY_STACK.md',
-      '@eggy/PRODUCTION_READINESS.md'
+      '@eggy/PRODUCTION_READINESS.md',
+      '@eggy/SECRET_ENV_POLICY.md'
     ].join('\n')
 
     out.push({
@@ -1540,11 +1562,13 @@ All modules, controllers, services, database schemas, and serverless entrypoints
       ...(hasNextJs ? ['[eggy/NEXTJS_BEST_PRACTICES.md](../eggy/NEXTJS_BEST_PRACTICES.md)'] : []),
       ...(validBackend ? ['[eggy/BACKEND_ARCHITECTURE.md](../eggy/BACKEND_ARCHITECTURE.md)'] : []),
       '[eggy/THIRD_PARTY_STACK.md](../eggy/THIRD_PARTY_STACK.md)',
-      '[eggy/PRODUCTION_READINESS.md](../eggy/PRODUCTION_READINESS.md)'
+      '[eggy/PRODUCTION_READINESS.md](../eggy/PRODUCTION_READINESS.md)',
+      '[eggy/SECRET_ENV_POLICY.md](../eggy/SECRET_ENV_POLICY.md)'
     ].join(', ')
     const copilotPresetBullets = [
       `- **Strict Eggy GitFlow, Cloud Signing, & Zero Out-of-Band Deployments (\`eggy/GITFLOW_STRICT.md\`)**: Never violate Eggy GitFlow — keep 1:1 Issue<->branch naming, prune merged local branches down to standing \`${mainBranch}\`/\`${devBranch}\`, never ask users for local GPG keys or manual \`npmjs.com/.../access\` steps (use cloud-signed tags & \`eggy npm trust\`), never commit directly on protected branches, never run ad-hoc CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) before governed PR merge & SemVer release, and never tag, push, merge into protected branches, release, or deploy unless explicitly requested by the user.`,
       `- **GitHub & Production Readiness (\`eggy/PRODUCTION_READINESS.md\` & \`eggy/THIRD_PARTY_STACK.md\`)**: Keep CodeQL, Dependency Review, 40-char SHA workflow pins, security headers, rate limiting, and \`X-Request-Id\` correlation passing \`node scripts/verify-production-readiness.mjs\`.`,
+      `- **Universal Private Secret & Env Policy (\`eggy/SECRET_ENV_POLICY.md\`)**: Always store secrets & unknown server env vars as private/Sensitive (\`type: "sensitive"\` on Vercel with isolated \`["production"]\`, encrypted Secrets on GitHub Actions, \`is_shown_once: true\` runtime-only on Coolify, \`secret_text\` on Cloudflare, \`--visibility secret\` on Expo EAS), and never expose secrets in \`NEXT_PUBLIC_*\` or CLI flags.`,
       ...(validShadcn
         ? [
             `- **UI Design System (\`eggy/DESIGN_SYSTEM.md\` — \`shadcn\` preset \`${validShadcn.presetCode}\`, \`rtl: ${validShadcn.rtl}\`)**: Every frontend or UI change MUST obey [eggy/DESIGN_SYSTEM.md](../eggy/DESIGN_SYSTEM.md) and pass \`node scripts/verify-design-system.mjs\`.`

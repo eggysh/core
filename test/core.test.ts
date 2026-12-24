@@ -3068,3 +3068,138 @@ test('scaffolded deploy & release workflows guard private-repo actions/attest an
   assert.match(strictMd, /eggy deps check/)
   assert.match(strictMd, /eggy deps promote --pool/)
 })
+
+test('Universal private secret policy enforces sensitive/secret mode across all 3rd parties and scaffolding', async () => {
+  const {
+    assertNoClientExposedSecret,
+    buildCloudflareEnvVarBinding,
+    buildCoolifyEnvVarPayload,
+    buildExpoEasEnvCreateArgs,
+    buildGitHubActionsEnvCommandArgs,
+    buildNetlifyEnvVarPayload,
+    classifyEnvVariable,
+    isSecretOrSensitiveEnvKey,
+    resolveVercelEnvTargetGroups,
+    resolveVercelEnvType,
+    upsertVercelEnvVarPrivate
+  } = await import('../src/blueprints/secret-env-policy.ts')
+  const { generateAllConfigurationArtifacts, createDefaultUserConfiguration } = await import('../src/scaffolding.ts')
+
+  // Secrets & unknown server vars default to private/sensitive (fail-closed)
+  assert.equal(isSecretOrSensitiveEnvKey('SLACK_BOT_TOKEN'), true)
+  assert.equal(isSecretOrSensitiveEnvKey('POSTHOG_PROJECT_API_KEY'), true)
+  assert.equal(resolveVercelEnvType('SLACK_BOT_TOKEN', { forcePlain: true }), 'sensitive')
+  assert.equal(resolveVercelEnvType('UNKNOWN_SERVER_FLAG'), 'sensitive')
+  assert.equal(resolveVercelEnvType('APP_URL'), 'plain')
+  assert.equal(resolveVercelEnvType('NEXT_PUBLIC_POSTHOG_KEY'), 'plain')
+
+  // Client-exposed secret keys & values are rejected
+  assert.throws(() => assertNoClientExposedSecret('NEXT_PUBLIC_STRIPE_SECRET', 'val'), /client-exposed/)
+  const fakeSlackVal = `${'xoxb'}-1234567890-abcdef123456`
+  assert.throws(() => assertNoClientExposedSecret('NEXT_PUBLIC_APP_ID', fakeSlackVal), /secret-shaped/)
+
+  // Vercel production target isolation
+  assert.deepEqual(resolveVercelEnvTargetGroups('sensitive', ['production', 'preview', 'development']), [
+    ['production'],
+    ['preview', 'development']
+  ])
+  assert.deepEqual(resolveVercelEnvTargetGroups('plain', ['production', 'preview']), [['production', 'preview']])
+
+  // Multi-provider payloads
+  const ghRes = buildGitHubActionsEnvCommandArgs('GITHUB_WEBHOOK_SECRET', { repo: 'acme/app', environment: 'production' })
+  assert.equal(ghRes.storage, 'secret')
+  assert.equal(ghRes.secretName, 'GH_WEBHOOK_SECRET')
+  assert.deepEqual(ghRes.args, ['secret', 'set', 'GH_WEBHOOK_SECRET', '--repo', 'acme/app', '--env', 'production'])
+
+  const coolifySecret = buildCoolifyEnvVarPayload('AUTH_SECRET', 's'.repeat(32), { isPreview: true })
+  assert.equal(coolifySecret.is_shown_once, true)
+  assert.equal(coolifySecret.is_build_time, false)
+  assert.equal(coolifySecret.is_literal, true)
+  assert.equal(coolifySecret.is_preview, false)
+
+  const cfBinding = buildCloudflareEnvVarBinding('RESEND_API_KEY', `${'re'}_test_1234567890123456`)
+  assert.equal(cfBinding.type, 'secret_text')
+
+  const easArgs = buildExpoEasEnvCreateArgs('EXPO_APPLE_PASSWORD', { environment: 'production' })
+  assert.deepEqual(easArgs, ['env:create', '--name', 'EXPO_APPLE_PASSWORD', '--environment', 'production', '--visibility', 'secret', '--non-interactive'])
+
+  const netlifyPayload = buildNetlifyEnvVarPayload('DATABASE_URL', 'postgres://u:p@db.example:5432/app')
+  assert.equal(netlifyPayload.is_secret, true)
+  assert.deepEqual(netlifyPayload.scopes, ['functions', 'runtime'])
+
+  // Unified classification
+  const cls = classifyEnvVariable('BETTERSTACK_WEBHOOK_SECRET')
+  assert.equal(cls.vercelType, 'sensitive')
+  assert.equal(cls.githubStorage, 'secret')
+  assert.equal(cls.cloudflareType, 'secret_text')
+  assert.equal(cls.easVisibility, 'secret')
+  assert.equal(cls.netlify.is_secret, true)
+
+  // upsertVercelEnvVarPrivate reconciles legacy HTTP 400 combined/encrypted conflict
+  const calls: Array<{ url: string; method: string; body?: string }> = []
+  let postCount = 0
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method || 'GET'
+    calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined })
+    if (method === 'GET') {
+      return new Response(
+        JSON.stringify({
+          envs: [
+            {
+              id: 'env_old_1',
+              key: 'SLACK_BOT_TOKEN',
+              type: 'encrypted',
+              target: ['production', 'preview', 'development']
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    }
+    if (method === 'DELETE') {
+      return new Response('{}', { status: 200 })
+    }
+    postCount += 1
+    if (postCount === 1) {
+      return new Response(JSON.stringify({ error: { message: 'Production conflict' } }), { status: 400 })
+    }
+    return new Response(JSON.stringify({ created: true }), { status: 200 })
+  }) as typeof fetch
+
+  const up = await upsertVercelEnvVarPrivate({
+    fetchFn: mockFetch,
+    token: 'vercel-test-tok',
+    projectRef: 'eggy-api',
+    key: 'SLACK_BOT_TOKEN',
+    value: fakeSlackVal,
+    targets: ['production', 'preview', 'development']
+  })
+  assert.equal(up.ok, true)
+  assert.equal(up.envType, 'sensitive')
+  assert.deepEqual(up.reconciledDeletedIds, ['env_old_1'])
+  assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/env/env_old_1')))
+
+  // Scaffolding emits eggy/SECRET_ENV_POLICY.md & eggy/scaffolding/secret-env-policy.ts
+  const cfg = createDefaultUserConfiguration('fullstack')
+  const artifacts = generateAllConfigurationArtifacts(cfg)
+  const policyMd = artifacts.find((a) => a.path === 'eggy/SECRET_ENV_POLICY.md')?.content ?? ''
+  const policyTs = artifacts.find((a) => a.path === 'eggy/scaffolding/secret-env-policy.ts')?.content ?? ''
+  const vercelMd = artifacts.find((a) => a.path === 'eggy/VERCEL_INTEGRATIONS.md')?.content ?? ''
+  const featuresMd = artifacts.find((a) => a.path === 'eggy/FEATURES_SETUP.md')?.content ?? ''
+  const stackMd = artifacts.find((a) => a.path === 'eggy/THIRD_PARTY_STACK.md')?.content ?? ''
+  const envExample = artifacts.find((a) => a.path === '.env.example')?.content ?? ''
+  const verifySec = artifacts.find((a) => a.path === 'scripts/verify-security.mjs')?.content ?? ''
+  assert.match(policyMd, /type: "sensitive"/)
+  assert.match(policyMd, /Coolify v4/)
+  assert.match(policyMd, /Cloudflare Workers/)
+  assert.match(policyTs, /export function resolveVercelEnvType/)
+  assert.match(vercelMd, /eggy\/SECRET_ENV_POLICY\.md/)
+  assert.match(vercelMd, /type: "sensitive"/)
+  assert.match(featuresMd, /eggy\/SECRET_ENV_POLICY\.md/)
+  assert.match(stackMd, /eggy\/SECRET_ENV_POLICY\.md/)
+  assert.match(envExample, /eggy\/SECRET_ENV_POLICY\.md/)
+  assert.match(verifySec, /CLIENT_EXPOSED_SECRET_RE/)
+  assert.match(verifySec, /VERCEL_ENCRYPTED_TYPE_RE/)
+  assert.match(verifySec, /GH_PLAIN_VARIABLE_SECRET_RE/)
+})

@@ -247,8 +247,8 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
 4. **Automated SAST (\`CodeQL\`), Dependency Review, & Dependabot:**
    - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates with a ${cooldownDays}-day supply-chain cooldown targeting \`${dependabotTarget}\` active.
    - **Official Eggy First-Party Latest-Version Auto-Update (\`https://github.com/eggysh\`):** Exempt \`eggysh/*\` (GitHub Actions) and \`@eggysh/*\` (npm \`package.json\` dependencies) from third-party cooldown via \`cooldown.exclude\` and isolate them in dedicated \`groups.eggysh\` entries so official stable Eggy updates fast-track automatically; always invoke \`npx --yes @eggysh/cli@latest\` when \`eggy\` is not installed globally.
-5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`):**
-   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
+5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`) & Always-Private Secrets (\`eggy/SECRET_ENV_POLICY.md\`):**
+   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, always store secret/sensitive env vars as private (\`type: "sensitive"\` with isolated \`production\` on Vercel, encrypted Secrets on GitHub Actions, write-only runtime secrets on Coolify/Cloudflare/EAS/Netlify per \`eggy/SECRET_ENV_POLICY.md\`), run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
 ---
 
@@ -273,8 +273,10 @@ for (const reqFile of [
   "eggy/GITFLOW_STRICT.md",
   "eggy/AI_AUTOPILOT.md",
   "eggy/PRODUCTION_READINESS.md",
+  "eggy/SECRET_ENV_POLICY.md",
   "eggy/THIRD_PARTY_STACK.md",
   "eggy/scaffolding/integrations-blueprint.ts",
+  "eggy/scaffolding/secret-env-policy.ts",
   "AGENTS.md",
   "CLAUDE.md",
   "GEMINI.md",
@@ -293,18 +295,22 @@ for (const reqFile of [
 for (const [docPath, marker] of [
   ["AGENTS.md", "eggy/GITFLOW_STRICT.md"],
   ["AGENTS.md", "eggy/PRODUCTION_READINESS.md"],
+  ["AGENTS.md", "eggy/SECRET_ENV_POLICY.md"],
   ["AGENTS.md", "eggy/AI_AUTOPILOT.md"],
   ["AGENTS.md", "eggy commit"],
   ["eggy/GITFLOW_STRICT.md", "eggy commit"],
   ["eggy/AI_AUTOPILOT.md", "eggy commit"],
   ["CLAUDE.md", "@eggy/GITFLOW_STRICT.md"],
   ["CLAUDE.md", "@eggy/PRODUCTION_READINESS.md"],
+  ["CLAUDE.md", "@eggy/SECRET_ENV_POLICY.md"],
   ["CLAUDE.md", "@eggy/AI_AUTOPILOT.md"],
   ["GEMINI.md", "@eggy/GITFLOW_STRICT.md"],
   ["GEMINI.md", "@eggy/PRODUCTION_READINESS.md"],
+  ["GEMINI.md", "@eggy/SECRET_ENV_POLICY.md"],
   ["GEMINI.md", "@eggy/AI_AUTOPILOT.md"],
   [".github/copilot-instructions.md", "eggy/GITFLOW_STRICT.md"],
   [".github/copilot-instructions.md", "eggy/PRODUCTION_READINESS.md"],
+  [".github/copilot-instructions.md", "eggy/SECRET_ENV_POLICY.md"],
   [".github/copilot-instructions.md", "eggy commit"],
 ]) {
   const full = join(ROOT_DIR, docPath);
