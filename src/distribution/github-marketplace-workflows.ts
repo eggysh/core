@@ -2390,17 +2390,17 @@ jobs:
           echo "archive_name=\${ARCHIVE_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Attest Official GitHub SLSA v1.0 Build Provenance
-        if: ${cfg.slsaProvenance ? 'true' : 'false'}
+        if: ${cfg.slsaProvenance ? "github.event.repository.private == false || vars.ENABLE_ATTESTATIONS == 'true'" : 'false'}
         uses: ${PINNED_WORKFLOW_SHAS.attestProvenance}
         with:
           subject-path: "dist-release/*"
 
       - name: Install Sigstore Cosign for Keyless OIDC Package Signing
-        if: ${cfg.cosignOidcSign ? 'true' : 'false'}
+        if: ${cfg.cosignOidcSign ? "github.event.repository.private == false || vars.ENABLE_COSIGN_PUBLIC_REKOR == 'true'" : 'false'}
         uses: ${PINNED_WORKFLOW_SHAS.cosignInstaller}
 
       - name: Keyless OIDC Sign Release Package & Checksums (Sigstore Bundle)
-        if: ${cfg.cosignOidcSign ? 'true' : 'false'}
+        if: ${cfg.cosignOidcSign ? "github.event.repository.private == false || vars.ENABLE_COSIGN_PUBLIC_REKOR == 'true'" : 'false'}
         env:
           ARCHIVE_NAME: \${{ steps.package.outputs.archive_name }}
         run: |
