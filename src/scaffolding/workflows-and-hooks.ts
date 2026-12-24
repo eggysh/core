@@ -316,7 +316,7 @@ jobs:
           TARBALL=\$(pnpm pack --out "%s-%v.tgz" | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA Sigstore provenance
-        if: steps.detect-npm.outputs.should_publish == 'true'
+        if: steps.detect-npm.outputs.should_publish == 'true' && (github.event.repository.private == false || vars.ENABLE_ATTESTATIONS == 'true')
         uses: ${PUBLISHED_ACTION_REFS.attest}
         with:
           subject-path: \${{ steps.pack-npm.outputs.tarball }}
@@ -442,7 +442,7 @@ jobs:
           TARBALL=\$(pnpm pack --out "%s-%v.tgz" | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest signed build provenance (Sigstore / GitHub Attestations)
-        if: steps.detect.outputs.should_publish == 'true'
+        if: steps.detect.outputs.should_publish == 'true' && (github.event.repository.private == false || vars.ENABLE_ATTESTATIONS == 'true')
         uses: ${PUBLISHED_ACTION_REFS.attest}
         with:
           subject-path: \${{ steps.pack.outputs.tarball }}
@@ -625,6 +625,7 @@ jobs:
           TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA build provenance (Sigstore)
+        if: github.event.repository.private == false || vars.ENABLE_ATTESTATIONS == 'true'
         uses: ${PUBLISHED_ACTION_REFS.attest}
         with:
           subject-path: \${{ steps.pack.outputs.tarball }}
@@ -711,6 +712,7 @@ jobs:
           TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
+        if: github.event.repository.private == false || vars.ENABLE_ATTESTATIONS == 'true'
         uses: ${PUBLISHED_ACTION_REFS.attest}
         with:
           subject-path: \${{ steps.pack.outputs.tarball }}
@@ -933,6 +935,7 @@ ${validateStep}
           TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA build provenance (Sigstore)
+        if: github.event.repository.private == false || vars.ENABLE_ATTESTATIONS == 'true'
         uses: ${PUBLISHED_ACTION_REFS.attest}
         with:
           subject-path: \${{ steps.pack.outputs.tarball }}
@@ -1019,6 +1022,7 @@ ${validateStep}
           TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
+        if: github.event.repository.private == false || vars.ENABLE_ATTESTATIONS == 'true'
         uses: ${PUBLISHED_ACTION_REFS.attest}
         with:
           subject-path: \${{ steps.pack.outputs.tarball }}

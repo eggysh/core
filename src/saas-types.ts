@@ -37,6 +37,7 @@ export interface GovernedRepositorySummary {
   ownerId: string
   fullName: string
   defaultBranch: string
+  visibility?: 'public' | 'private'
   projectType: string
   installationId: string | null
   rulesetsActive: number
