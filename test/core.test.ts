@@ -3809,6 +3809,39 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.deepEqual(updated.removedStaffIds, ['bo_removed_99'])
     assert.deepEqual(updated.revokedStaffBefore, { bo_staff_02: 1700000000000 })
     assert.deepEqual(updated.revokedSessionIds, ['sid_revoked_1'])
+
+    // Exact email match takes precedence over bo_owner_01 (no duplicate email collision) & ID-less legacy array records get stable IDs
+    writeFileSync(
+      storePath,
+      JSON.stringify([
+        { id: 'bo_owner_01', email: 'old@acme.example', role: 'superadmin', passwordHash: 'scrypt$16384$8$1$00$00' },
+        { email: 'analyst@acme.example', role: 'support', passwordHash: 'scrypt$16384$8$1$11$11' },
+      ]),
+      'utf8'
+    )
+    execFileSync(process.execPath, [scriptPath, '--email', 'analyst@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+    })
+    const deduped = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<{ id: string; email: string }>
+    }
+    assert.equal(deduped.staff.length, 2)
+    assert.equal(deduped.staff[0]?.id, 'bo_owner_01')
+    assert.equal(deduped.staff[0]?.email, 'old@acme.example')
+    assert.equal(deduped.staff[1]?.id, 'bo_staff_2')
+    assert.equal(deduped.staff[1]?.email, 'analyst@acme.example')
+
+    // Unreadable/corrupted staff store aborts without overwriting existing file
+    writeFileSync(storePath, '{corrupted', 'utf8')
+    assert.throws(() => {
+      execFileSync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+        cwd: bootDir,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      })
+    })
+    assert.equal(readFileSync(storePath, 'utf8'), '{corrupted')
   } finally {
     rmSync(bootDir, { recursive: true, force: true })
   }

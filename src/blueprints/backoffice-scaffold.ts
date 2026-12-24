@@ -597,10 +597,11 @@ async function main() {
   if (existsSync(STAFF_STORE_PATH)) {
     try {
       const parsed = JSON.parse(readFileSync(STAFF_STORE_PATH, 'utf8'))
+      let rawStaff = []
       if (Array.isArray(parsed)) {
-        existingStaff = parsed.filter((item) => item && typeof item === 'object')
+        rawStaff = parsed.filter((item) => item && typeof item === 'object')
       } else if (parsed && typeof parsed === 'object' && Array.isArray(parsed.staff)) {
-        existingStaff = parsed.staff.filter((item) => item && typeof item === 'object')
+        rawStaff = parsed.staff.filter((item) => item && typeof item === 'object')
         if (Array.isArray(parsed.removedStaffIds)) {
           existingRemovedStaffIds = parsed.removedStaffIds.filter((id) => typeof id === 'string' && id)
         }
@@ -611,15 +612,26 @@ async function main() {
           existingRevokedSessionIds = parsed.revokedSessionIds.filter((sid) => typeof sid === 'string' && sid)
         }
       } else if (parsed && typeof parsed === 'object' && parsed.email) {
-        existingStaff = [parsed]
+        rawStaff = [parsed]
       }
+      existingStaff = rawStaff.map((item, idx) =>
+        typeof item.id === 'string' && item.id.trim()
+          ? item
+          : { ...item, id: \`bo_staff_\${idx + 1}\` }
+      )
     } catch {
-      existingStaff = []
+      throw new Error(
+        'Existing staff store is unreadable. Repair or move .eggy-backoffice-staff.json before bootstrapping.'
+      )
     }
   }
-  const ownerIdx = existingStaff.findIndex(
-    (item) => String(item?.email || '').toLowerCase() === ownerEmail || item?.id === 'bo_owner_01'
+  const emailIdx = existingStaff.findIndex(
+    (item) => String(item?.email || '').toLowerCase() === ownerEmail
   )
+  const ownerIdx =
+    emailIdx >= 0
+      ? emailIdx
+      : existingStaff.findIndex((item) => item?.id === 'bo_owner_01')
   const existingOwner =
     !shouldReset && ownerIdx >= 0
       ? existingStaff[ownerIdx]
@@ -1111,9 +1123,12 @@ async function main() {
   const dotEnv = readEnvFile(ENV_PATH)
   const localEnv = readEnvFile(join(ROOT, '.env.local'))
   const pick = (...keys) => {
-    for (const k of keys) {
-      const val = String(process.env[k] || localEnv.get(k) || dotEnv.get(k) || '').trim()
-      if (val) return val
+    for (const source of [process.env, localEnv, dotEnv]) {
+      for (const k of keys) {
+        const raw = source instanceof Map ? source.get(k) : source[k]
+        const val = String(raw || '').trim()
+        if (val) return val
+      }
     }
     return ''
   }
