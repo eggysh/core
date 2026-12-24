@@ -3068,3 +3068,302 @@ test('scaffolded deploy & release workflows guard private-repo actions/attest an
   assert.match(strictMd, /eggy deps check/)
   assert.match(strictMd, /eggy deps promote --pool/)
 })
+
+test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module, & turnkey provisioner script', async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { pathToFileURL } = await import('node:url')
+  const {
+    BACKOFFICE_PLAIN_ENV_KEYS,
+    buildBackofficeBlueprintMarkdown,
+    buildBackofficeEnvLines,
+    buildBackofficeProvisionScriptMjs,
+    buildBackofficeVpnModuleTs,
+    buildRunnableBackofficeAppFiles,
+    isBackofficeSensitiveEnvKey,
+    resolveTailscaleOAuthCredentialsFromEnv,
+    verifyTailscaleControlPlaneAccess,
+  } = await import('../src/blueprints/backoffice-scaffold.ts')
+  const { createDefaultShadcnConfiguration } = await import('../src/shadcn-preset.ts')
+
+  const fakeOAuthSecret = ['tskey', 'client', 'kAutoId123', 'mockSecretValue999'].join('-')
+  const fakeApiKey = ['tskey', 'api', 'kApiId456', 'mockKeyValue888'].join('-')
+
+  assert.equal(BACKOFFICE_PLAIN_ENV_KEYS.has('BACKOFFICE_TAILSCALE_TAILNET'), true)
+  assert.equal(isBackofficeSensitiveEnvKey('BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET'), true)
+  assert.equal(isBackofficeSensitiveEnvKey('BACKOFFICE_TAILSCALE_API_KEY'), true)
+  assert.equal(isBackofficeSensitiveEnvKey('BACKOFFICE_VPN_HEADER_SECRET'), true)
+  assert.equal(isBackofficeSensitiveEnvKey('BACKOFFICE_OWNER_PASSWORD_HASH'), true)
+  assert.equal(isBackofficeSensitiveEnvKey('BACKOFFICE_TAILSCALE_TAILNET'), false)
+  assert.equal(isBackofficeSensitiveEnvKey('NEXT_PUBLIC_BACKOFFICE_URL'), false)
+
+  const resolvedAuto = resolveTailscaleOAuthCredentialsFromEnv({
+    TAILSCALE_OAUTH_CLIENT_SECRET: fakeOAuthSecret,
+  })
+  assert.equal(resolvedAuto.authMode, 'oauth')
+  assert.equal(resolvedAuto.oauthClientId, 'kAutoId123')
+  assert.equal(resolvedAuto.tailnet, '-')
+
+  assert.throws(
+    () =>
+      resolveTailscaleOAuthCredentialsFromEnv({
+        BACKOFFICE_TAILSCALE_OAUTH_CLIENT_ID: 'kWrongId999',
+        BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET: fakeOAuthSecret,
+      }),
+    /Mismatched Tailscale OAuth client ID/
+  )
+
+  const resolvedApi = resolveTailscaleOAuthCredentialsFromEnv({
+    BACKOFFICE_TAILSCALE_API_KEY: fakeApiKey,
+    BACKOFFICE_TAILSCALE_TAILNET: 'acme.ts.net',
+  })
+  assert.equal(resolvedApi.authMode, 'api-key')
+  assert.equal(resolvedApi.tailnet, 'acme.ts.net')
+
+  const verified = await verifyTailscaleControlPlaneAccess({
+    oauthClientSecret: fakeOAuthSecret,
+    tailnet: '-',
+    fetchFn: async (url) => {
+      const u = String(url)
+      if (u.includes('/oauth/token')) {
+        return new Response(JSON.stringify({ access_token: 'tok_verified', expires_in: 3600 }), {
+          status: 200,
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          devices: [
+            { authorized: true, connectedToControl: true, os: 'macOS' },
+            { authorized: true, connectedToControl: true, os: 'iOS' },
+            { authorized: true, connectedToControl: false, os: 'linux' },
+          ],
+        }),
+        { status: 200 }
+      )
+    },
+  })
+  assert.equal(verified.ok, true)
+  assert.equal(verified.authMode, 'oauth')
+  assert.equal(verified.totalDevices, 3)
+  assert.equal(verified.connectedDevices, 2)
+  assert.deepEqual(verified.connectedOsFamilies, ['ios', 'macos'])
+
+  const envLines = buildBackofficeEnvLines({ backofficeOrigin: 'https://backoffice.acme.example' })
+  assert.ok(envLines.includes('BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET='))
+  assert.ok(envLines.includes('BACKOFFICE_OWNER_PASSWORD_HASH='))
+  assert.ok(envLines.includes('BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=0'))
+
+  const provisionScript = buildBackofficeProvisionScriptMjs({
+    brandName: 'Acme Cloud',
+    repoName: 'acme-cloud',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(provisionScript, /api\.tailscale\.com\/api\/v2\/oauth\/token/)
+  assert.match(provisionScript, /type: envType/)
+  assert.match(provisionScript, /'sensitive'/)
+
+  const files = new Map(
+    buildRunnableBackofficeAppFiles({
+      repoName: 'acme-cloud',
+      brandName: 'Acme Cloud',
+      description: 'Acme Cloud Backoffice',
+      prodOrigin: 'https://acme.example',
+      backofficeOrigin: 'https://backoffice.acme.example',
+      shadcn: createDefaultShadcnConfiguration(),
+    })
+  )
+  assert.ok(files.has('scripts/provision-backoffice.mjs'))
+  const { execFileSync } = await import('node:child_process')
+  for (const [relPath, fileContent] of files.entries()) {
+    if (relPath.endsWith('.mjs')) {
+      execFileSync(process.execPath, ['--input-type=module', '--check'], {
+        input: fileContent,
+        stdio: 'pipe',
+      })
+    }
+  }
+  assert.match(files.get('apps/backoffice/proxy.ts')!, /evaluateBackofficeVpnAccessAsync/)
+  assert.match(files.get('apps/backoffice/app/privacy/page.tsx')!, /anonymized \/24 IPv4 and \/48 IPv6/)
+  assert.match(
+    files.get('apps/backoffice/app/api/auth/[action]/route.ts')!,
+    /No Backoffice Passkey is registered yet/
+  )
+  assert.match(
+    files.get('apps/backoffice/app/api/auth/callback/google/route.ts')!,
+    /\/vpn-required/
+  )
+  assert.match(
+    files.get('apps/backoffice/lib/backoffice-session-server.ts')!,
+    /BACKOFFICE_OWNER_PASSWORD_HASH/
+  )
+
+  const bpMd = buildBackofficeBlueprintMarkdown({
+    brandName: 'Acme Cloud',
+    repoName: 'acme-cloud',
+    presetCode: 'b44FiwNyC',
+    defaultTheme: 'dark',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(bpMd, /pnpm backoffice:provision --vercel --verify-live/)
+  assert.match(bpMd, /devices:core:read/)
+
+  // Dynamically import generated VPN module to verify Tier 1, Tier 2 DNS64/NAT64, & per-OS 4s revocation
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-core-bo-vpn-'))
+  try {
+    const vpnPath = join(tmpDir, 'vpn-access.ts')
+    writeFileSync(vpnPath, buildBackofficeVpnModuleTs(), 'utf8')
+    const vpnMod = (await import(pathToFileURL(vpnPath).href)) as {
+      clearTailscaleControlPlaneCacheForTests: () => void
+      evaluateBackofficeVpnAccessAsync: (
+        req: { url: string; headers: Record<string, string> },
+        env: Record<string, string>,
+        opts: {
+          fetchImpl: typeof fetch
+          resolveTxtImpl: (h: string) => Promise<string[][]>
+          nowMs: number
+        }
+      ) => Promise<{ allowed: boolean; reason: string }>
+    }
+    vpnMod.clearTailscaleControlPlaneCacheForTests()
+
+    let macOnline = true
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url).includes('/oauth/token')) {
+        return new Response(JSON.stringify({ access_token: 'tok_live', expires_in: 3600 }), {
+          status: 200,
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          devices: [
+            {
+              authorized: true,
+              connectedToControl: macOnline,
+              user: 'owner@acme.example',
+              os: 'macOS',
+              clientConnectivity: { endpoints: ['140.213.15.35:41641'] },
+            },
+            {
+              authorized: true,
+              connectedToControl: true,
+              user: 'owner@acme.example',
+              os: 'iOS',
+              clientConnectivity: { endpoints: ['[2400:9800:a419:e266::1]:41641'] },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    }
+
+    const queried: string[] = []
+    const mockTxt = async (host: string): Promise<string[][]> => {
+      queried.push(host)
+      if (
+        host === '45.215.112.origin.asn.cymru.com' ||
+        host === '15.213.140.origin.asn.cymru.com' ||
+        host === '9.1.4.a.0.0.8.9.0.0.4.2.origin6.asn.cymru.com'
+      ) {
+        return [['24203 | 112.215.0.0/16 | ID | apnic | 2008-01-01']]
+      }
+      return []
+    }
+
+    const env = {
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      BACKOFFICE_REQUIRE_VPN: '1',
+      BACKOFFICE_SUPERADMIN_EMAILS: 'owner@acme.example',
+      BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET: fakeOAuthSecret,
+    }
+
+    const tier1 = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: { 'x-vercel-forwarded-for': '140.213.15.35', 'sec-ch-ua-platform': '"macOS"' },
+      },
+      env,
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 2_000_000 }
+    )
+    assert.equal(tier1.allowed, true)
+    assert.equal(tier1.reason, 'tailscale_control_plane_endpoint')
+    assert.equal(queried.length, 0)
+
+    const tier2Mac = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: {
+          'x-vercel-forwarded-for': '112.215.45.173',
+          'x-vercel-ip-country': 'ID',
+          'sec-ch-ua-platform': '"macOS"',
+        },
+      },
+      env,
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 2_000_500 }
+    )
+    assert.equal(tier2Mac.allowed, true)
+    assert.equal(tier2Mac.reason, 'tailscale_control_plane_cgnat_asn')
+    assert.equal(queried.some((q) => q.includes('173')), false)
+
+    // Dual-SIM iPhone IPv6 NAT64 -> IPv4 egress on same ASN (AS24203 ID)
+    const tier2Ios = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: {
+          'x-vercel-forwarded-for': '112.215.45.173',
+          'x-vercel-ip-country': 'ID',
+          'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+        },
+      },
+      env,
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 2_000_600 }
+    )
+    assert.equal(tier2Ios.allowed, true)
+    assert.equal(tier2Ios.reason, 'tailscale_control_plane_cgnat_asn')
+
+    // Strict exact IP mode disables Tier 2
+    const strictDenied = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: {
+          'x-vercel-forwarded-for': '112.215.45.173',
+          'sec-ch-ua-platform': '"macOS"',
+        },
+      },
+      { ...env, BACKOFFICE_TAILSCALE_STRICT_EXACT_IP: '1' },
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 2_000_700 }
+    )
+    assert.equal(strictDenied.allowed, false)
+
+    // Headless client denied even on exact IP when device.os is concrete
+    const headlessDenied = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: { 'x-vercel-forwarded-for': '140.213.15.35', 'user-agent': 'curl/8.7.1' },
+      },
+      env,
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 2_000_800 }
+    )
+    assert.equal(headlessDenied.allowed, false)
+
+    // First disconnect on macOS revokes within 4s while iOS stays connected on same ASN
+    macOnline = false
+    const macRevoked = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: {
+          'x-vercel-forwarded-for': '112.215.45.173',
+          'x-vercel-ip-country': 'ID',
+          'sec-ch-ua-platform': '"macOS"',
+        },
+      },
+      env,
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 2_005_000 }
+    )
+    assert.equal(macRevoked.allowed, false)
+    assert.equal(macRevoked.reason, 'public_ip_denied')
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
