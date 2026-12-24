@@ -18,6 +18,7 @@ import * as generatedHeader from '../../src/blueprints/generated-header.ts'
 import * as blueprintsIndex from '../../src/blueprints/index.ts'
 import * as integrationsRuntime from '../../src/blueprints/integrations-runtime.ts'
 import * as provisionScripts from '../../src/blueprints/provision-scripts.ts'
+import * as secretEnvPolicy from '../../src/blueprints/secret-env-policy.ts'
 import * as cloudGitopsTypes from '../../src/cloud-gitops-types.ts'
 import * as cloudProviders from '../../src/cloud-providers.ts'
 import * as cloudTagSigner from '../../src/cloud-tag-signer.ts'
@@ -73,6 +74,7 @@ const DIRECTLY_TESTED_MODULES: Record<string, unknown> = {
   'blueprints/index.ts': blueprintsIndex,
   'blueprints/integrations-runtime.ts': integrationsRuntime,
   'blueprints/provision-scripts.ts': provisionScripts,
+  'blueprints/secret-env-policy.ts': secretEnvPolicy,
   'cloud-gitops-types.ts': cloudGitopsTypes,
   'cloud-providers.ts': cloudProviders,
   'cloud-tag-signer.ts': cloudTagSigner,
