@@ -3063,4 +3063,8 @@ test('scaffolded deploy & release workflows guard private-repo actions/attest an
   })
   assert.match(strictMd, /Unprotected Repository Compatibility/)
   assert.match(strictMd, /delete_branch_on_merge: false/)
+  assert.match(strictMd, /Pre-Release Clean Remote Gate & 2-Stage Dependabot Pool SOP/)
+  assert.match(strictMd, /eggy deps pool --all/)
+  assert.match(strictMd, /eggy deps check/)
+  assert.match(strictMd, /eggy deps promote --pool/)
 })
