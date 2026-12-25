@@ -3403,7 +3403,7 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   assert.match(files.get('apps/backoffice/app/privacy/page.tsx')!, /anonymized \/24 IPv4 and \/48 IPv6/)
   assert.match(
     files.get('apps/backoffice/app/api/auth/[action]/route.ts')!,
-    /No Backoffice Passkey is registered yet/
+    /A verified WebAuthn Passkey assertion is required in production/
   )
   assert.match(
     files.get('apps/backoffice/app/api/auth/callback/google/route.ts')!,
@@ -3967,9 +3967,18 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(sessionServer, /bo:staff:mfa_rc_chal:/)
   assert.match(sessionServer, /parsePendingMfaChallengePayload\(rawCookie\)/)
   assert.match(sessionServer, /patchMode == 'replace_totp'/)
+  assert.match(sessionServer, /patchMode == 'replace_phone'/)
+  assert.match(sessionServer, /export async function sendBackofficePhoneEnrollmentOtp/)
+  assert.match(sessionServer, /export async function confirmBackofficePhoneEnrollment/)
+  assert.match(sessionServer, /export async function removeBackofficePhoneChannel/)
   assert.match(sessionServer, /op == 'reserve'/)
   assert.match(sessionServer, /op === 'release'/)
   assert.match(authRoute, /action === 'enable-totp'/)
+  assert.match(authRoute, /action === 'enroll-phone-send'/)
+  assert.match(authRoute, /action === 'enroll-phone-verify'/)
+  assert.match(authRoute, /action === 'unenroll-phone-channel'/)
+  assert.match(authRoute, /createBackofficePasswordResetToken/)
+  assert.match(authRoute, /consumeBackofficePasswordResetToken\(body\.token\)/)
   assert.match(authRoute, /disableStaffTotp\(code, targetStaff\)/)
   assert.match(authRoute, /setBackofficeSessionCookie\(res, nextSid\)/)
   assert.match(authRoute, /BACKOFFICE_OAUTH_PKCE_COOKIE/)
@@ -3979,8 +3988,144 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(googleCallback, /getStaffAccountByEmail/)
   assert.match(googleCallback, /staff\.totpEnabled/)
   assert.match(securityTab, /\/api\/auth\/enable-totp/)
+  assert.match(sessionServer, /verifyStaffPasskeyAssertion/)
+  assert.match(sessionServer, /verifyCryptoSignature/)
+  assert.match(authRoute, /action === 'passkey-options'/)
+  assert.match(authRoute, /A verified WebAuthn Passkey assertion is required in production/)
+
+  const uiBlocksTsx = boScaffoldMod.buildBackofficeScaffoldingBlocksTsx({
+    brandName: 'Acme',
+  })
+  assert.doesNotMatch(uiBlocksTsx, /setMfaRequired/)
+
+  const ownerBootSrc = boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+    brandName: 'Acme',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(ownerBootSrc, /const preserveOwnerIdentity =/)
+  assert.match(ownerBootSrc, /if \(!preserveOwnerIdentity && replaceIdx >= 0\)/)
+  assert.match(securityTab, /\/api\/auth\/enroll-phone-send/)
+  assert.match(securityTab, /\/api\/auth\/enroll-phone-verify/)
+  assert.match(securityTab, /\/api\/auth\/unenroll-phone-channel/)
+  assert.match(securityTab, /Reply STOP to opt out or HELP for help/)
+
+  // Deterministic blueprint compiler guard: parse every emitted .ts/.tsx file with zero TypeScript/TSX syntax errors
+  const babel = (await import('@babel/core')) as {
+    parseSync: (
+      code: string,
+      opts: {
+        filename: string
+        sourceType: 'module'
+        babelrc: boolean
+        configFile: boolean
+        parserOpts: { plugins: string[] }
+      }
+    ) => unknown
+  }
+  const filesToParse: Array<[string, string]> = [
+    ...scaffoldFiles,
+    ['eggy/scaffolding/backoffice-ui-blocks.tsx', uiBlocksTsx],
+  ]
+  for (const [relPath, content] of filesToParse) {
+    if (!relPath.endsWith('.ts') && !relPath.endsWith('.tsx')) continue
+    const ast = babel.parseSync(content, {
+      filename: relPath,
+      sourceType: 'module',
+      babelrc: false,
+      configFile: false,
+      parserOpts: {
+        plugins: relPath.endsWith('.tsx') ? ['typescript', 'jsx'] : ['typescript'],
+      },
+    })
+    assert.ok(
+      ast !== null && typeof ast === 'object',
+      `Generated Backoffice blueprint ${relPath} failed TypeScript/TSX syntax parsing`
+    )
+  }
+
+  // UI-to-API contract guard: every client fetch('/api/auth/<action>') must have a matching server handler
+  const fetchedAuthActions = new Set<string>()
+  for (const [relPath, content] of scaffoldFiles) {
+    if (!relPath.endsWith('.tsx') && !relPath.endsWith('.ts')) continue
+    for (const match of content.matchAll(/fetch\(['"`]\/api\/auth\/([a-z0-9-]+)['"`]/g)) {
+      if (match[1]) fetchedAuthActions.add(match[1])
+    }
+  }
+  assert.ok(fetchedAuthActions.size >= 8, 'Expected generated Backoffice UI to wire /api/auth/* routes')
+  for (const action of fetchedAuthActions) {
+    assert.match(
+      authRoute,
+      new RegExp(`action === '${action}'`),
+      `Generated Backoffice UI calls /api/auth/${action} without a matching handler in route.ts`
+    )
+  }
 
   const secretPolicy = await import('../src/blueprints/secret-env-policy.ts')
   assert.equal(secretPolicy.PUBLIC_PLAIN_ENV_KEYS.has('BACKOFFICE_TAILSCALE_STRICT_EXACT_IP'), true)
   assert.equal(secretPolicy.PUBLIC_PLAIN_ENV_KEYS.has('EGGY_BACKOFFICE_TAILSCALE_STRICT_EXACT_IP'), true)
+})
+
+test('createGitopsGitHubClient findCommentWithMarker supports authorLogin, excludeAuthorLogins, and bodyMustInclude', async () => {
+  const { createServer } = await import('node:http')
+  const server = createServer((req, res) => {
+    if (req.url?.includes('/issues/42/comments')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify([
+          {
+            id: 101,
+            user: { type: 'Bot', login: 'other-bot[bot]' },
+            body: '<!-- eggy-app:review:abc123 -->\n@coderabbitai review',
+          },
+          {
+            id: 102,
+            user: { type: 'Bot', login: 'eggysh[bot]' },
+            body: '<!-- eggy-app:review:abc123 -->\nstatus note without command',
+          },
+          {
+            id: 103,
+            user: { type: 'Bot', login: 'eggysh[bot]' },
+            body: '<!-- eggy-app:review:abc123 -->\n@coderabbitai review',
+          },
+        ])
+      )
+      return
+    }
+    res.writeHead(404)
+    res.end('{}')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address() as { port: number }
+  try {
+    const gh = createGitopsGitHubClient({
+      token: 'ghs_fixture_token',
+      repository: 'eggysh/demo',
+      apiUrl: `http://127.0.0.1:${addr.port}`,
+    })
+    const strictHit = await gh.findCommentWithMarker(42, '<!-- eggy-app:review:abc123 -->', {
+      authorLogin: 'eggysh[bot]',
+      bodyMustInclude: '@coderabbitai review',
+    })
+    assert.equal(strictHit?.id, 103)
+
+    const excludedHit = await gh.findCommentWithMarker(42, '<!-- eggy-app:review:abc123 -->', {
+      excludeAuthorLogins: ['other-bot[bot]'],
+      bodyMustInclude: '@coderabbitai review',
+    })
+    assert.equal(excludedHit?.id, 103)
+
+    const tokenHit = await gh.findCommentWithMarker(42, '<!-- eggy-app:review:abc123 -->', {
+      authorLoginMustInclude: 'eggy',
+      bodyMustInclude: '@coderabbitai review',
+    })
+    assert.equal(tokenHit?.id, 103)
+
+    const missAuthor = await gh.findCommentWithMarker(42, '<!-- eggy-app:review:abc123 -->', {
+      authorLogin: 'different-app[bot]',
+      bodyMustInclude: '@coderabbitai review',
+    })
+    assert.equal(missAuthor, null)
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
 })

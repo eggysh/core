@@ -658,10 +658,17 @@ async function main() {
         ? 0
         : -1
 
+  const preserveOwnerIdentity =
+    !shouldReset &&
+    Boolean(existingOwner) &&
+    String(existingOwner?.email || '').trim().toLowerCase() === ownerEmail
+
   const tempPassword = generateSecurePassword(24)
   const passwordHash = hashPasswordScrypt(tempPassword)
   const totpSecretHex =
-    (!shouldReset && typeof existingOwner?.totpSecretHex === 'string' && existingOwner.totpSecretHex) ||
+    (preserveOwnerIdentity &&
+      typeof existingOwner?.totpSecretHex === 'string' &&
+      existingOwner.totpSecretHex) ||
     randomBytes(20).toString('hex')
   const vpnSecret =
     String(process.env.BACKOFFICE_VPN_HEADER_SECRET || dotEnv.BACKOFFICE_VPN_HEADER_SECRET || '').trim() ||
@@ -672,31 +679,38 @@ async function main() {
     DEFAULT_ORIGIN
 
   const record = {
-    id: (!shouldReset && existingOwner?.id) || (replaceIdx >= 0 && existingStaff[replaceIdx]?.id) || 'bo_owner_01',
-    name: (!shouldReset && existingOwner?.name) || 'Project Owner',
-    username: (!shouldReset && existingOwner?.username) || 'owner',
+    id: (preserveOwnerIdentity && existingOwner?.id) || (replaceIdx >= 0 && existingStaff[replaceIdx]?.id) || 'bo_owner_01',
+    name: (preserveOwnerIdentity && existingOwner?.name) || 'Project Owner',
+    username: (preserveOwnerIdentity && existingOwner?.username) || 'owner',
     email: ownerEmail,
     role: 'superadmin',
     passwordHash,
     mustChangePassword: true,
-    totpEnabled: !shouldReset && Boolean(existingOwner?.totpEnabled),
+    totpEnabled: preserveOwnerIdentity && Boolean(existingOwner?.totpEnabled),
     totpIssuer: TOTP_ISSUER,
     totpSecretHex,
     recoveryCodeHashes:
-      !shouldReset && Array.isArray(existingOwner?.recoveryCodeHashes)
+      preserveOwnerIdentity && Array.isArray(existingOwner?.recoveryCodeHashes)
         ? existingOwner.recoveryCodeHashes
         : [],
     passkeys:
-      !shouldReset && Array.isArray(existingOwner?.passkeys)
+      preserveOwnerIdentity && Array.isArray(existingOwner?.passkeys)
         ? existingOwner.passkeys
         : [],
-    phoneE164: (!shouldReset && existingOwner?.phoneE164) || '',
+    phoneE164: (preserveOwnerIdentity && existingOwner?.phoneE164) || '',
     verifiedPhoneChannels:
-      !shouldReset && Array.isArray(existingOwner?.verifiedPhoneChannels)
+      preserveOwnerIdentity && Array.isArray(existingOwner?.verifiedPhoneChannels)
         ? existingOwner.verifiedPhoneChannels
         : [],
-    createdAt: (!shouldReset && existingOwner?.createdAt) || new Date().toISOString(),
+    createdAt: (preserveOwnerIdentity && existingOwner?.createdAt) || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
+  }
+
+  if (!preserveOwnerIdentity && replaceIdx >= 0) {
+    existingRevokedStaffBefore = {
+      ...existingRevokedStaffBefore,
+      [record.id]: Date.now(),
+    }
   }
 
   const nextStaff = [...existingStaff]
@@ -2566,10 +2580,6 @@ export function BackofficeDefaultLoginButtons({
   React.useEffect(() => {
     const resetRedirect = () => setOauthRedirecting(false)
     window.addEventListener('pageshow', resetRedirect)
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('mfa') === '1') {
-      setMfaRequired(true)
-    }
     return () => window.removeEventListener('pageshow', resetRedirect)
   }, [])
 
@@ -3189,7 +3199,7 @@ export interface BackofficeViewer {
     mustChangePassword: boolean
     totpIssuer: string
     totpOtpAuthUri: string
-    passkeys: Array<{ id: string; label: string; createdAt: string }>
+    passkeys: Array<{ id: string; label: string; createdAt: string; credentialId?: string }>
     totpEnabled: boolean
     recoveryCodesRemaining: number
     phoneE164: string
@@ -3398,7 +3408,15 @@ export function createInitialBackofficeSnapshot(): BackofficeSnapshot {
     [
       'apps/backoffice/lib/backoffice-session-server.ts',
       `import 'server-only'
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import {
+  createHash,
+  createHmac,
+  createPublicKey,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+  verify as verifyCryptoSignature,
+} from 'node:crypto'
 import { resolveMx as dnsResolveMx } from 'node:dns/promises'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -3406,6 +3424,7 @@ import { cache } from 'react'
 import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
 import {
+  generateNumericOtpCode,
   generateRecoveryCodes,
   generateTotpSecretHex,
   hashPasswordScrypt,
@@ -3436,7 +3455,9 @@ import { resolveBackofficeOrigin, SITE_NAME } from './site-config'
 
 export const BACKOFFICE_SESSION_COOKIE = 'bo_session'
 export const BACKOFFICE_MFA_COOKIE = 'bo_mfa_pending'
+export const BACKOFFICE_PHONE_ENROLL_COOKIE = 'bo_phone_enroll'
 export const BACKOFFICE_OAUTH_PKCE_COOKIE = 'bo_oauth_pkce'
+export const BACKOFFICE_PASSKEY_CHALLENGE_COOKIE = 'bo_passkey_chal'
 export const BACKOFFICE_TOTP_ISSUER = SITE_NAME
 const EPHEMERAL_SECRET = randomBytes(32).toString('hex')
 const WORKSPACE_ROOT = join(process.cwd(), '..', '..')
@@ -3464,7 +3485,14 @@ interface StaffAccountRecord {
   passwordHash: string
   mustChangePassword: boolean
   totpIssuer: string
-  passkeys: Array<{ id: string; label: string; createdAt: string }>
+  passkeys: Array<{
+    id: string
+    label: string
+    createdAt: string
+    credentialId?: string
+    publicKeySpkiBase64?: string
+    signCount?: number
+  }>
   totpEnabled: boolean
   totpSecretHex: string
   recoveryCodeHashes: string[]
@@ -3773,6 +3801,9 @@ elseif op == 'upsert_account' then
         liveRec['totpEnabled'] = incomingRec['totpEnabled']
         liveRec['totpSecretHex'] = incomingRec['totpSecretHex']
         liveRec['recoveryCodeHashes'] = incomingRec['recoveryCodeHashes']
+      elseif patchMode == 'replace_phone' then
+        liveRec['phoneE164'] = incomingRec['phoneE164']
+        liveRec['verifiedPhoneChannels'] = incomingRec['verifiedPhoneChannels']
       else
         for _, field in ipairs({
           'name',
@@ -5586,22 +5617,60 @@ export function resolvePendingMfaChallenge(
   return parsed
 }
 
-export async function deliverBackofficePhoneOtp(
-  account: StaffAccountRecord,
+export function createBackofficePasswordResetToken(account: StaffAccountRecord): string {
+  const credTag = computeStaffCredTag(account)
+  const jti = randomUUID().replace(/-/g, '').slice(0, 12)
+  const payload = \`pwreset|\${encodeURIComponent(account.id)}|\${credTag}|\${jti}\`
+  return signHmacSessionToken(payload, resolveBackofficeSecret(), Date.now() + 15 * 60_000)
+}
+
+export async function consumeBackofficePasswordResetToken(
+  rawToken: unknown
+): Promise<StaffAccountRecord | null> {
+  const token = String(rawToken ?? '').trim()
+  if (!token) return null
+  const payload = verifyHmacSessionToken(token, resolveBackofficeSecret())
+  if (!payload || !payload.startsWith('pwreset|')) return null
+  const parts = payload.split('|')
+  if (parts.length !== 4) return null
+  const [, encStaffId = '', credTag = '', jti = ''] = parts
+  if (!encStaffId || !/^[a-f0-9]{16}$/i.test(credTag) || !/^[a-z0-9_-]{6,32}$/i.test(jti)) {
+    return null
+  }
+  let staffId = ''
+  try {
+    staffId = decodeURIComponent(encStaffId)
+  } catch {
+    return null
+  }
+  if (!staffId) return null
+  await ensureStaffStateHydrated()
+  const liveAccount = staffAccounts.find((s) => s.id === staffId)
+  if (
+    !liveAccount ||
+    removedStaffIds.has(liveAccount.id) ||
+    computeStaffCredTag(liveAccount) !== credTag
+  ) {
+    return null
+  }
+  const consumed = await consumeMfaChallengeOnce(\`pwreset:\${jti}\`)
+  if (consumed !== 'CONSUMED') return null
+  return liveAccount
+}
+
+export function normalizeBackofficePhoneE164(raw: unknown): string | null {
+  const cleaned = String(raw ?? '').trim().replace(/[\\s()-]+/g, '')
+  if (!/^\\+[1-9]\\d{7,14}$/.test(cleaned)) return null
+  return cleaned
+}
+
+async function dispatchBackofficePhoneOtpMessage(
+  accountId: string,
+  phone: string,
   channel: PhoneOtpChannel,
   code: string
 ): Promise<{ ok: boolean; status: number; devPreview?: boolean; error?: string }> {
-  const phone = account.phoneE164.trim()
-  if (!phone || !account.verifiedPhoneChannels.includes(channel)) {
-    return {
-      ok: false,
-      status: 400,
-      error:
-        'Selected phone MFA channel is not enrolled and verified for this staff account. Use your Authenticator App, Passkey, or a recovery code.',
-    }
-  }
-
-  const sendSlot = await reservePhoneOtpSendSlot(account.id, channel).catch(() => null)
+  const sendSlot = await reservePhoneOtpSendSlot(accountId, channel).catch(() => null)
   if (sendSlot === null) {
     return {
       ok: false,
@@ -5690,6 +5759,260 @@ export async function deliverBackofficePhoneOtp(
   return { ok: true, status: 200, devPreview: true }
 }
 
+export async function deliverBackofficePhoneOtp(
+  account: StaffAccountRecord,
+  channel: PhoneOtpChannel,
+  code: string
+): Promise<{ ok: boolean; status: number; devPreview?: boolean; error?: string }> {
+  const phone = account.phoneE164.trim()
+  if (!phone || !account.verifiedPhoneChannels.includes(channel)) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        'Selected phone MFA channel is not enrolled and verified for this staff account. Use your Authenticator App, Passkey, or a recovery code.',
+    }
+  }
+  return dispatchBackofficePhoneOtpMessage(account.id, phone, channel, code)
+}
+
+export function setBackofficePhoneEnrollCookie(
+  res: NextResponse,
+  account: StaffAccountRecord,
+  phoneE164: string,
+  channel: PhoneOtpChannel,
+  otpCode: string
+): void {
+  const credTag = computeStaffCredTag(account)
+  const challengeId = randomUUID().replace(/-/g, '').slice(0, 12)
+  const otpTag = computePhoneOtpChallengeTag(account.id, \`\${channel}:\${phoneE164}:\${otpCode.trim()}\`)
+  const payload = \`enroll|\${encodeURIComponent(account.id)}|\${credTag}|\${channel}|\${encodeURIComponent(phoneE164)}|\${otpTag}|\${challengeId}\`
+  const token = signHmacSessionToken(payload, resolveBackofficeSecret(), Date.now() + 5 * 60_000)
+  res.cookies.set(BACKOFFICE_PHONE_ENROLL_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/api/auth',
+    maxAge: 300,
+  })
+}
+
+export function clearBackofficePhoneEnrollCookie(res: NextResponse): void {
+  res.cookies.set(BACKOFFICE_PHONE_ENROLL_COOKIE, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/api/auth',
+    maxAge: 0,
+  })
+}
+
+function parsePendingPhoneEnrollPayload(rawCookie: string | undefined): {
+  staffId: string
+  credTag: string
+  channel: PhoneOtpChannel
+  phoneE164: string
+  otpTag: string
+  challengeId: string
+} | null {
+  if (!rawCookie) return null
+  const payload = verifyHmacSessionToken(rawCookie, resolveBackofficeSecret())
+  if (!payload || !payload.startsWith('enroll|')) return null
+  const parts = payload.split('|')
+  if (parts.length !== 7) return null
+  const [, encStaffId = '', credTag = '', rawChannel = '', encPhone = '', otpTag = '', challengeId = ''] = parts
+  if (
+    !encStaffId ||
+    !/^[a-f0-9]{16}$/i.test(credTag) ||
+    (rawChannel !== 'sms' && rawChannel !== 'whatsapp' && rawChannel !== 'telegram') ||
+    !/^[a-f0-9]{32}$/i.test(otpTag) ||
+    !/^[a-z0-9_-]{6,32}$/i.test(challengeId)
+  ) {
+    return null
+  }
+  let staffId = ''
+  let phoneE164 = ''
+  try {
+    staffId = decodeURIComponent(encStaffId)
+    phoneE164 = decodeURIComponent(encPhone)
+  } catch {
+    return null
+  }
+  const normalizedPhone = normalizeBackofficePhoneE164(phoneE164)
+  if (!staffId || !normalizedPhone) return null
+  return {
+    staffId,
+    credTag,
+    channel: rawChannel,
+    phoneE164: normalizedPhone,
+    otpTag,
+    challengeId,
+  }
+}
+
+export async function sendBackofficePhoneEnrollmentOtp(
+  account: StaffAccountRecord,
+  rawPhone: string,
+  channel: PhoneOtpChannel
+): Promise<
+  | { ok: true; phoneE164: string; code: string; devPreview?: boolean }
+  | { ok: false; status: number; error: string }
+> {
+  const normalizedPhone = normalizeBackofficePhoneE164(rawPhone)
+  if (!normalizedPhone) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Enter a valid E.164 phone number (for example +6281234567890) before verifying.',
+    }
+  }
+  if (await isStaffMfaAccountLocked(account.id)) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Too many failed verification attempts. Phone enrollment is temporarily locked for 15 minutes.',
+    }
+  }
+  const code = generateNumericOtpCode()
+  const delivery = await dispatchBackofficePhoneOtpMessage(account.id, normalizedPhone, channel, code)
+  if (!delivery.ok) {
+    return {
+      ok: false,
+      status: delivery.status,
+      error: delivery.error || 'Unable to deliver phone verification OTP.',
+    }
+  }
+  return {
+    ok: true,
+    phoneE164: normalizedPhone,
+    code,
+    ...(delivery.devPreview ? { devPreview: true } : {}),
+  }
+}
+
+export async function confirmBackofficePhoneEnrollment(
+  rawEnrollCookie: string | undefined,
+  viewerStaffId: string,
+  code: string
+): Promise<
+  | { status: 'ok'; phoneE164: string; verifiedPhoneChannels: PhoneOtpChannel[] }
+  | { status: 'invalid' }
+  | { status: 'locked' }
+> {
+  const cleanCode = code.trim()
+  const parsed = parsePendingPhoneEnrollPayload(rawEnrollCookie)
+  if (!cleanCode || !parsed || parsed.staffId !== viewerStaffId) {
+    return { status: 'invalid' }
+  }
+  return runSerializedStaffMutation(async () => {
+    await ensureStaffStateHydrated()
+    const liveAccount = staffAccounts.find((s) => s.id === parsed.staffId)
+    if (
+      !liveAccount ||
+      removedStaffIds.has(liveAccount.id) ||
+      computeStaffCredTag(liveAccount) !== parsed.credTag
+    ) {
+      return { status: 'invalid' }
+    }
+    const reservation = await runMfaAttemptOp('reserve', liveAccount.id, parsed.challengeId)
+    if (reservation === 'LOCKED') {
+      return { status: 'locked' }
+    }
+    const expectedBuf = Buffer.from(parsed.otpTag, 'hex')
+    const actualBuf = Buffer.from(
+      computePhoneOtpChallengeTag(liveAccount.id, \`\${parsed.channel}:\${parsed.phoneE164}:\${cleanCode}\`),
+      'hex'
+    )
+    if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+      return reservation === 'RESERVED_LAST' ? { status: 'locked' } : { status: 'invalid' }
+    }
+    const consumed = await consumeMfaChallengeOnce(parsed.challengeId)
+    if (consumed !== 'CONSUMED') {
+      return reservation === 'RESERVED_LAST' ? { status: 'locked' } : { status: 'invalid' }
+    }
+
+    const prevPhone = liveAccount.phoneE164
+    const prevChannels = liveAccount.verifiedPhoneChannels
+    const nextChannels: PhoneOtpChannel[] =
+      liveAccount.phoneE164.trim() === parsed.phoneE164
+        ? Array.from(new Set([...liveAccount.verifiedPhoneChannels, parsed.channel]))
+        : [parsed.channel]
+    const nextRecord: StaffAccountRecord = {
+      ...liveAccount,
+      phoneE164: parsed.phoneE164,
+      verifiedPhoneChannels: nextChannels,
+    }
+    try {
+      await commitDurableStaffMutation(
+        ['upsert_account', liveAccount.id, JSON.stringify(nextRecord), '', 'replace_phone'],
+        () => {
+          const liveIdx = staffAccounts.findIndex((s) => s.id === liveAccount.id)
+          if (liveIdx >= 0) {
+            staffAccounts[liveIdx] = {
+              ...staffAccounts[liveIdx]!,
+              phoneE164: parsed.phoneE164,
+              verifiedPhoneChannels: nextChannels,
+            }
+          }
+        },
+        { strict: true }
+      )
+    } catch (err) {
+      if (!hasUpstashStaffStore()) {
+        const live = staffAccounts.find((s) => s.id === liveAccount.id)
+        if (live) {
+          live.phoneE164 = prevPhone
+          live.verifiedPhoneChannels = prevChannels
+        }
+      }
+      throw err
+    }
+    await runMfaAttemptOp('release', liveAccount.id, parsed.challengeId).catch(() => undefined)
+    return { status: 'ok', phoneE164: parsed.phoneE164, verifiedPhoneChannels: nextChannels }
+  })
+}
+
+export async function removeBackofficePhoneChannel(
+  channel: PhoneOtpChannel,
+  account?: StaffAccountRecord
+): Promise<{ phoneE164: string; verifiedPhoneChannels: PhoneOtpChannel[] } | null> {
+  const requestedId = (account ?? staffAccounts[0])?.id
+  if (!requestedId) return null
+  return runSerializedStaffMutation(async () => {
+    await ensureStaffStateHydrated()
+    const liveAccount = staffAccounts.find((s) => s.id === requestedId)
+    if (!liveAccount || removedStaffIds.has(liveAccount.id)) return null
+    const prevChannels = liveAccount.verifiedPhoneChannels
+    const nextChannels = liveAccount.verifiedPhoneChannels.filter((c) => c !== channel)
+    const nextRecord: StaffAccountRecord = {
+      ...liveAccount,
+      verifiedPhoneChannels: nextChannels,
+    }
+    try {
+      await commitDurableStaffMutation(
+        ['upsert_account', liveAccount.id, JSON.stringify(nextRecord), '', 'replace_phone'],
+        () => {
+          const liveIdx = staffAccounts.findIndex((s) => s.id === liveAccount.id)
+          if (liveIdx >= 0) {
+            staffAccounts[liveIdx] = {
+              ...staffAccounts[liveIdx]!,
+              verifiedPhoneChannels: nextChannels,
+            }
+          }
+        },
+        { strict: true }
+      )
+    } catch (err) {
+      if (!hasUpstashStaffStore()) {
+        const live = staffAccounts.find((s) => s.id === liveAccount.id)
+        if (live) live.verifiedPhoneChannels = prevChannels
+      }
+      throw err
+    }
+    return { phoneE164: liveAccount.phoneE164, verifiedPhoneChannels: nextChannels }
+  })
+}
+
 export async function verifyAndCompleteStaffMfaChallenge(
   rawCookie: string | undefined,
   code: string
@@ -5775,13 +6098,13 @@ export async function verifyAndCompleteStaffMfaChallenge(
               recoveryCodeHashes: nextHashes,
             }
           }
-          consumedRecoveryReceipts.set(pending.challengeId, {
-            value: expectedReceipt,
-            expiresAtMs: Date.now() + MFA_CHALLENGE_WINDOW_SEC * 1000,
-          })
         },
         { strict: true, extraKeys: [\`bo:staff:mfa_rc_chal:\${pending.challengeId}\`] }
       )
+      consumedRecoveryReceipts.set(pending.challengeId, {
+        value: expectedReceipt,
+        expiresAtMs: Date.now() + MFA_CHALLENGE_WINDOW_SEC * 1000,
+      })
     } catch (err) {
       if (!hasUpstashStaffStore()) {
         const live = staffAccounts.find((s) => s.id === liveAccount.id)
@@ -5794,6 +6117,256 @@ export async function verifyAndCompleteStaffMfaChallenge(
     }
     await runMfaAttemptOp('release', liveAccount.id, pending.challengeId).catch(() => undefined)
     return { status: 'ok', staffId: liveAccount.id }
+  })
+}
+
+export function issueBackofficePasskeyChallengeCookie(
+  res: NextResponse,
+  purpose: 'auth' | 'register',
+  staffId = ''
+): string {
+  const challenge = randomBytes(32).toString('base64url')
+  const nonce = randomUUID().replace(/-/g, '').slice(0, 12)
+  const payload = \`pkc|\${purpose}|\${challenge}|\${encodeURIComponent(staffId)}|\${nonce}\`
+  const token = signHmacSessionToken(payload, resolveBackofficeSecret(), Date.now() + 5 * 60_000)
+  res.cookies.set(BACKOFFICE_PASSKEY_CHALLENGE_COOKIE, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/api/auth',
+    maxAge: 300,
+  })
+  return challenge
+}
+
+export function clearBackofficePasskeyChallengeCookie(res: NextResponse): void {
+  res.cookies.set(BACKOFFICE_PASSKEY_CHALLENGE_COOKIE, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    path: '/api/auth',
+    maxAge: 0,
+  })
+}
+
+export async function consumeBackofficePasskeyChallengeCookie(
+  rawCookie: string | undefined,
+  expectedPurpose: 'auth' | 'register'
+): Promise<{ challenge: string; staffId: string } | null> {
+  if (!rawCookie) return null
+  const payload = verifyHmacSessionToken(rawCookie, resolveBackofficeSecret())
+  if (!payload || !payload.startsWith('pkc|')) return null
+  const parts = payload.split('|')
+  if (parts.length !== 5) return null
+  const [, purpose = '', challenge = '', encStaffId = '', nonce = ''] = parts
+  if (
+    purpose !== expectedPurpose ||
+    !/^[A-Za-z0-9_-]{32,128}$/.test(challenge) ||
+    !/^[a-z0-9_-]{6,32}$/i.test(nonce)
+  ) {
+    return null
+  }
+  let staffId = ''
+  try {
+    staffId = encStaffId ? decodeURIComponent(encStaffId) : ''
+  } catch {
+    return null
+  }
+  const consumed = await consumeMfaChallengeOnce(\`pkc_\${nonce}\`)
+  if (consumed !== 'CONSUMED') return null
+  return { challenge, staffId }
+}
+
+export function listPasskeyAllowCredentials(identifier?: string): Array<{ id: string; type: 'public-key' }> {
+  const scoped = identifier?.trim()
+    ? (() => {
+        const one = getStaffAccountRecord(identifier)
+        return one && !removedStaffIds.has(one.id) ? [one] : []
+      })()
+    : staffAccounts.filter((s) => !removedStaffIds.has(s.id))
+  const out: Array<{ id: string; type: 'public-key' }> = []
+  for (const s of scoped) {
+    for (const pk of s.passkeys) {
+      if (pk.credentialId && pk.publicKeySpkiBase64) {
+        out.push({ id: pk.credentialId, type: 'public-key' })
+      }
+    }
+  }
+  return out
+}
+
+export async function registerStaffPasskey(params: {
+  staffId: string
+  credentialId: string
+  publicKeySpkiBase64: string
+  clientDataJSON: string
+  expectedChallenge: string
+  expectedOrigin: string
+  label?: string
+}): Promise<{ id: string; label: string; createdAt: string; credentialId: string } | null> {
+  const cleanCredId = params.credentialId.trim()
+  const cleanSpki = params.publicKeySpkiBase64.trim()
+  if (!cleanCredId || !cleanSpki) return null
+  let clientData: { type?: unknown; challenge?: unknown; origin?: unknown } | null = null
+  try {
+    clientData = JSON.parse(Buffer.from(params.clientDataJSON, 'base64url').toString('utf8')) as {
+      type?: unknown
+      challenge?: unknown
+      origin?: unknown
+    }
+  } catch {
+    return null
+  }
+  if (
+    clientData?.type !== 'webauthn.create' ||
+    clientData?.challenge !== params.expectedChallenge ||
+    clientData?.origin !== params.expectedOrigin
+  ) {
+    return null
+  }
+  try {
+    createPublicKey({ key: Buffer.from(cleanSpki, 'base64url'), format: 'der', type: 'spki' })
+  } catch {
+    return null
+  }
+  return runSerializedStaffMutation(async () => {
+    await ensureStaffStateHydrated()
+    const liveAccount = staffAccounts.find((s) => s.id === params.staffId)
+    if (!liveAccount || removedStaffIds.has(liveAccount.id)) return null
+    const prevPasskeys = liveAccount.passkeys
+    const entry = {
+      id: \`pk_\${randomUUID().slice(0, 10)}\`,
+      label: (params.label || '').trim() || \`Backoffice Passkey #\${prevPasskeys.length + 1}\`,
+      createdAt: new Date().toISOString(),
+      credentialId: cleanCredId,
+      publicKeySpkiBase64: cleanSpki,
+      signCount: 0,
+    }
+    const nextPasskeys = [
+      ...prevPasskeys.filter((pk) => pk.credentialId !== cleanCredId),
+      entry,
+    ]
+    const nextRecord: StaffAccountRecord = { ...liveAccount, passkeys: nextPasskeys }
+    try {
+      await commitDurableStaffMutation(
+        ['upsert_account', liveAccount.id, JSON.stringify(nextRecord), '', ''],
+        () => {
+          const liveIdx = staffAccounts.findIndex((s) => s.id === liveAccount.id)
+          if (liveIdx >= 0) {
+            staffAccounts[liveIdx] = { ...staffAccounts[liveIdx]!, passkeys: nextPasskeys }
+          }
+        },
+        { strict: true }
+      )
+    } catch (err) {
+      if (!hasUpstashStaffStore()) {
+        const live = staffAccounts.find((s) => s.id === liveAccount.id)
+        if (live) live.passkeys = prevPasskeys
+      }
+      throw err
+    }
+    return { id: entry.id, label: entry.label, createdAt: entry.createdAt, credentialId: entry.credentialId }
+  })
+}
+
+export async function verifyStaffPasskeyAssertion(params: {
+  identifier?: string
+  credentialId: string
+  authenticatorData: string
+  clientDataJSON: string
+  signature: string
+  expectedChallenge: string
+  expectedOrigin: string
+  expectedRpId: string
+}): Promise<StaffAccountRecord | null> {
+  const cleanCredId = params.credentialId.trim()
+  if (!cleanCredId || !params.authenticatorData || !params.clientDataJSON || !params.signature) {
+    return null
+  }
+  let clientDataBuf: Buffer
+  let clientData: { type?: unknown; challenge?: unknown; origin?: unknown } | null = null
+  try {
+    clientDataBuf = Buffer.from(params.clientDataJSON, 'base64url')
+    clientData = JSON.parse(clientDataBuf.toString('utf8')) as {
+      type?: unknown
+      challenge?: unknown
+      origin?: unknown
+    }
+  } catch {
+    return null
+  }
+  if (
+    clientData?.type !== 'webauthn.get' ||
+    clientData?.challenge !== params.expectedChallenge ||
+    clientData?.origin !== params.expectedOrigin
+  ) {
+    return null
+  }
+  const authDataBuf = Buffer.from(params.authenticatorData, 'base64url')
+  if (authDataBuf.length < 37) return null
+  const expectedRpHash = createHash('sha256').update(params.expectedRpId).digest()
+  if (!timingSafeEqual(authDataBuf.subarray(0, 32), expectedRpHash)) return null
+  const flags = authDataBuf[32]!
+  if ((flags & 0x01) === 0 || (flags & 0x04) === 0) return null
+  const nextSignCount = authDataBuf.readUInt32BE(33)
+  const sigBuf = Buffer.from(params.signature, 'base64url')
+  const signedPayload = Buffer.concat([authDataBuf, createHash('sha256').update(clientDataBuf).digest()])
+
+  return runSerializedStaffMutation(async () => {
+    await ensureStaffStateHydrated()
+    const candidates = params.identifier?.trim()
+      ? (() => {
+          const one = getStaffAccountRecord(params.identifier)
+          return one && !removedStaffIds.has(one.id) ? [one] : []
+        })()
+      : staffAccounts.filter((s) => !removedStaffIds.has(s.id))
+    let matchedStaff: StaffAccountRecord | null = null
+    let matchedPkIdx = -1
+    for (const candidate of candidates) {
+      const idx = candidate.passkeys.findIndex(
+        (pk) => pk.credentialId === cleanCredId && Boolean(pk.publicKeySpkiBase64)
+      )
+      if (idx >= 0) {
+        matchedStaff = candidate
+        matchedPkIdx = idx
+        break
+      }
+    }
+    if (!matchedStaff || matchedPkIdx < 0) return null
+    const pk = matchedStaff.passkeys[matchedPkIdx]!
+    if ((pk.signCount ?? 0) > 0 && nextSignCount <= (pk.signCount ?? 0)) {
+      return null
+    }
+    try {
+      const pubKey = createPublicKey({
+        key: Buffer.from(pk.publicKeySpkiBase64!, 'base64url'),
+        format: 'der',
+        type: 'spki',
+      })
+      if (!verifyCryptoSignature('sha256', signedPayload, pubKey, sigBuf)) {
+        return null
+      }
+    } catch {
+      return null
+    }
+    if (nextSignCount > (pk.signCount ?? 0)) {
+      const prevPasskeys = matchedStaff.passkeys
+      const nextPasskeys = prevPasskeys.map((item, idx) =>
+        idx === matchedPkIdx ? { ...item, signCount: nextSignCount } : item
+      )
+      const nextRecord: StaffAccountRecord = { ...matchedStaff, passkeys: nextPasskeys }
+      await commitDurableStaffMutation(
+        ['upsert_account', matchedStaff.id, JSON.stringify(nextRecord), '', ''],
+        () => {
+          const liveIdx = staffAccounts.findIndex((s) => s.id === matchedStaff!.id)
+          if (liveIdx >= 0) {
+            staffAccounts[liveIdx] = { ...staffAccounts[liveIdx]!, passkeys: nextPasskeys }
+          }
+        },
+        { strict: true }
+      ).catch(() => undefined)
+    }
+    return matchedStaff
   })
 }
 
@@ -6890,15 +7463,73 @@ export function BackofficeLoginShell({
       ? \`/api/auth/google?next=\${encodeURIComponent(nextPath)}\`
       : '/api/auth/google'
 
+  function toBase64Url(buf: ArrayBuffer | Uint8Array): string {
+    const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+    let bin = ''
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!)
+    return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '')
+  }
+
+  function fromBase64Url(str: string): Uint8Array<ArrayBuffer> {
+    const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4)
+    const bin = atob(padded)
+    const out = new Uint8Array(new ArrayBuffer(bin.length))
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i)
+    return out
+  }
+
   async function handlePasskeySignIn() {
     if (passkeySubmitting || submitting) return
     setPasskeySubmitting(true)
     setErrorMessage(null)
     try {
+      const cleanIdentifier = identifier.trim() || undefined
+      let payload: Record<string, unknown> = { identifier: cleanIdentifier }
+      if (typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined' && navigator.credentials?.get) {
+        const optRes = await fetch('/api/auth/passkey-options', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: cleanIdentifier }),
+        })
+        const optData = (await optRes.json().catch(() => ({}))) as {
+          ok?: boolean
+          challenge?: string
+          rpId?: string
+          allowCredentials?: Array<{ id: string; type: 'public-key' }>
+          error?: string
+        }
+        if (!optRes.ok || !optData.ok || !optData.challenge) {
+          setErrorMessage(optData.error || 'Unable to initialize Passkey sign-in.')
+          return
+        }
+        const credential = (await navigator.credentials.get({
+          publicKey: {
+            challenge: fromBase64Url(optData.challenge),
+            rpId: optData.rpId || window.location.hostname,
+            userVerification: 'required',
+            allowCredentials: (optData.allowCredentials || []).map((c) => ({
+              id: fromBase64Url(c.id),
+              type: 'public-key' as const,
+            })),
+          },
+        })) as PublicKeyCredential | null
+        const assertion = credential?.response as AuthenticatorAssertionResponse | undefined
+        if (!credential || !assertion) {
+          setErrorMessage('Passkey prompt was cancelled.')
+          return
+        }
+        payload = {
+          identifier: cleanIdentifier,
+          credentialId: credential.id,
+          authenticatorData: toBase64Url(assertion.authenticatorData),
+          clientDataJSON: toBase64Url(assertion.clientDataJSON),
+          signature: toBase64Url(assertion.signature),
+        }
+      }
       const res = await fetch('/api/auth/passkey', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: identifier.trim() || undefined }),
+        body: JSON.stringify(payload),
       })
       const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
       if (!res.ok || !data.ok) {
@@ -6907,6 +7538,8 @@ export function BackofficeLoginShell({
       }
       router.replace(nextPath)
       router.refresh()
+    } catch {
+      setErrorMessage('Passkey authentication could not be completed.')
     } finally {
       setPasskeySubmitting(false)
     }
@@ -8342,6 +8975,8 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
   )
   const [currentPassword, setCurrentPassword] = React.useState('')
   const [newPassword, setNewPassword] = React.useState('')
+  const [pendingPhoneChannel, setPendingPhoneChannel] = React.useState<PhoneOtpChannel | null>(null)
+  const [phoneOtpCode, setPhoneOtpCode] = React.useState('')
   const [totpCode, setTotpCode] = React.useState('')
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[]>([])
   const [hasSavedRecoveryCodes, setHasSavedRecoveryCodes] = React.useState(false)
@@ -8565,11 +9200,53 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                     type="button"
                     size="sm"
                     variant={active ? 'outline' : 'default'}
-                    onClick={() => {
-                      setVerifiedChannels((prev) =>
-                        prev.includes(ch) ? prev.filter((c) => c !== ch) : [...prev, ch]
+                    onClick={async () => {
+                      if (active) {
+                        const res = await fetch('/api/auth/unenroll-phone-channel', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ channel: ch }),
+                        })
+                        const data = (await res.json().catch(() => ({}))) as {
+                          ok?: boolean
+                          verifiedPhoneChannels?: PhoneOtpChannel[]
+                          error?: string
+                        }
+                        if (!res.ok || !data.ok || !Array.isArray(data.verifiedPhoneChannels)) {
+                          setNotice(data.error || \`Unable to remove \${chLabel} Backoffice OTP channel.\`)
+                          return
+                        }
+                        setVerifiedChannels(data.verifiedPhoneChannels)
+                        if (pendingPhoneChannel === ch) {
+                          setPendingPhoneChannel(null)
+                          setPhoneOtpCode('')
+                        }
+                        setNotice(\`Removed \${chLabel} Backoffice OTP channel.\`)
+                        return
+                      }
+                      const res = await fetch('/api/auth/enroll-phone-send', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ phoneE164: phoneNumber.trim(), channel: ch }),
+                      })
+                      const data = (await res.json().catch(() => ({}))) as {
+                        ok?: boolean
+                        phoneE164?: string
+                        devCode?: string
+                        error?: string
+                      }
+                      if (!res.ok || !data.ok) {
+                        setNotice(data.error || \`Unable to dispatch \${chLabel} verification code.\`)
+                        return
+                      }
+                      if (data.phoneE164) setPhoneNumber(data.phoneE164)
+                      setPendingPhoneChannel(ch)
+                      setPhoneOtpCode('')
+                      setNotice(
+                        data.devCode
+                          ? \`Sent \${chLabel} verification code (local dev preview: \${data.devCode}). Enter the 6-digit code below to save enrollment.\`
+                          : \`Sent 6-digit \${chLabel} verification code to \${data.phoneE164 || phoneNumber.trim()}. Enter it below to save enrollment.\`
                       )
-                      setNotice(\`Updated \${chLabel} Backoffice OTP channel.\`)
                     }}
                   >
                     <ShieldCheck className="h-3.5 w-3.5" />
@@ -8578,6 +9255,56 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                 )
               })}
             </div>
+            {pendingPhoneChannel ? (
+              <div className="grid max-w-sm gap-2 rounded-xl border border-border bg-muted/30 p-3">
+                <Label htmlFor="staff-phone-otp-code">
+                  6-digit {pendingPhoneChannel.toUpperCase()} Verification Code
+                </Label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    id="staff-phone-otp-code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    placeholder="123456"
+                    value={phoneOtpCode}
+                    onChange={(e) => setPhoneOtpCode(e.target.value)}
+                    className="max-w-[160px]"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    onClick={async () => {
+                      const res = await fetch('/api/auth/enroll-phone-verify', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ code: phoneOtpCode.trim() }),
+                      })
+                      const data = (await res.json().catch(() => ({}))) as {
+                        ok?: boolean
+                        phoneE164?: string
+                        verifiedPhoneChannels?: PhoneOtpChannel[]
+                        error?: string
+                      }
+                      if (!res.ok || !data.ok || !Array.isArray(data.verifiedPhoneChannels)) {
+                        setNotice(data.error || 'Invalid or expired phone verification code.')
+                        return
+                      }
+                      if (data.phoneE164) setPhoneNumber(data.phoneE164)
+                      setVerifiedChannels(data.verifiedPhoneChannels)
+                      setPendingPhoneChannel(null)
+                      setPhoneOtpCode('')
+                      setNotice('Verified and persisted Backoffice phone MFA channel.')
+                    }}
+                  >
+                    Confirm Phone OTP
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+            <p className="text-xs text-muted-foreground">
+              One-time staff security verification codes only; standard carrier rates may apply. Reply STOP to opt out or HELP for help.
+            </p>
             <p className="text-xs text-muted-foreground">
               Using Meta WhatsApp Cloud API on $0 free tier (without a WABA billing card)? Send &quot;Hi&quot; once to your official WhatsApp Business number within 24 hours to open Meta&apos;s free 24-hour Customer Service Window before requesting a WhatsApp OTP.
             </p>
@@ -8763,17 +9490,95 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
               type="button"
               variant={passkeys.length === 0 ? 'default' : 'secondary'}
               className="w-fit"
-              onClick={() => {
-                const nextNum = passkeys.length + 1
-                setPasskeys((prev) => [
-                  ...prev,
-                  {
-                    id: \`pk_\${nextNum}\`,
-                    label: \`Backoffice Passkey #\${nextNum}\`,
-                    createdAt: new Date().toISOString(),
-                  },
-                ])
-                setNotice('Step 4 complete: Registered a new Backoffice Passkey.')
+              onClick={async () => {
+                if (
+                  typeof window === 'undefined' ||
+                  typeof window.PublicKeyCredential === 'undefined' ||
+                  !navigator.credentials?.create
+                ) {
+                  setNotice('WebAuthn Passkey registration requires a Passkey-capable browser on HTTPS or localhost.')
+                  return
+                }
+                const optRes = await fetch('/api/auth/passkey-register-options', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({}),
+                })
+                const optData = (await optRes.json().catch(() => ({}))) as {
+                  ok?: boolean
+                  challenge?: string
+                  rpId?: string
+                  rpName?: string
+                  userId?: string
+                  userEmail?: string
+                  userName?: string
+                  error?: string
+                }
+                if (!optRes.ok || !optData.ok || !optData.challenge) {
+                  setNotice(optData.error || 'Unable to start Backoffice Passkey registration.')
+                  return
+                }
+                const fromB64Url = (s: string): Uint8Array<ArrayBuffer> => {
+                  const padded = s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)
+                  const bin = atob(padded)
+                  const out = new Uint8Array(new ArrayBuffer(bin.length))
+                  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i)
+                  return out
+                }
+                const toB64Url = (buf: ArrayBuffer | Uint8Array): string => {
+                  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
+                  let bin = ''
+                  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!)
+                  return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '')
+                }
+                try {
+                  const created = (await navigator.credentials.create({
+                    publicKey: {
+                      challenge: fromB64Url(optData.challenge),
+                      rp: { id: optData.rpId || window.location.hostname, name: optData.rpName || SITE_NAME },
+                      user: {
+                        id: new TextEncoder().encode(optData.userId || viewer.user?.id || 'staff'),
+                        name: optData.userEmail || viewer.user?.email || 'staff',
+                        displayName: optData.userName || viewer.user?.name || 'Backoffice Staff',
+                      },
+                      pubKeyCredParams: [
+                        { type: 'public-key', alg: -7 },
+                        { type: 'public-key', alg: -257 },
+                      ],
+                      authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' },
+                      timeout: 60_000,
+                    },
+                  })) as PublicKeyCredential | null
+                  const att = created?.response as AuthenticatorAttestationResponse | undefined
+                  const spkiBuf = att?.getPublicKey?.()
+                  if (!created || !att || !spkiBuf) {
+                    setNotice('Passkey registration was cancelled or unsupported by this browser.')
+                    return
+                  }
+                  const saveRes = await fetch('/api/auth/passkey-register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      credentialId: created.id,
+                      publicKeySpkiBase64: toB64Url(spkiBuf),
+                      clientDataJSON: toB64Url(att.clientDataJSON),
+                      label: \`Backoffice Passkey #\${passkeys.length + 1}\`,
+                    }),
+                  })
+                  const saveData = (await saveRes.json().catch(() => ({}))) as {
+                    ok?: boolean
+                    passkey?: { id: string; label: string; createdAt: string; credentialId?: string }
+                    error?: string
+                  }
+                  if (!saveRes.ok || !saveData.ok || !saveData.passkey) {
+                    setNotice(saveData.error || 'Failed to save Backoffice Passkey.')
+                    return
+                  }
+                  setPasskeys((prev) => [...prev, saveData.passkey!])
+                  setNotice('Step 4 complete: Registered and persisted a cryptographic Backoffice Passkey.')
+                } catch {
+                  setNotice('Backoffice Passkey registration was cancelled.')
+                }
               }}
             >
               <Fingerprint className="h-4 w-4" />
@@ -10638,23 +11443,39 @@ import {
   assertSameOriginMutation,
   BACKOFFICE_MFA_COOKIE,
   BACKOFFICE_OAUTH_PKCE_COOKIE,
+  BACKOFFICE_PASSKEY_CHALLENGE_COOKIE,
+  BACKOFFICE_PHONE_ENROLL_COOKIE,
   BACKOFFICE_SESSION_COOKIE,
   clearBackofficeMfaChallengeCookie,
+  clearBackofficePasskeyChallengeCookie,
+  clearBackofficePhoneEnrollCookie,
+  confirmBackofficePhoneEnrollment,
+  consumeBackofficePasskeyChallengeCookie,
+  consumeBackofficePasswordResetToken,
+  createBackofficePasswordResetToken,
   createStaffSessionId,
   deliverBackofficePhoneOtp,
   disableStaffTotp,
   enableStaffTotp,
   ensureStaffStateHydrated,
   getServerBackofficeViewer,
+  getStaffAccountByEmail,
   getStaffAccountRecord,
   isStaffMfaAccountLocked,
+  issueBackofficePasskeyChallengeCookie,
+  listPasskeyAllowCredentials,
+  registerStaffPasskey,
+  removeBackofficePhoneChannel,
   resolveBackofficeSecret,
   resolvePendingMfaChallenge,
   revokeStaffSessionId,
+  sendBackofficePhoneEnrollmentOtp,
   setBackofficeMfaChallengeCookie,
+  setBackofficePhoneEnrollCookie,
   setBackofficeSessionCookie,
   updateStaffPassword,
   verifyAndCompleteStaffMfaChallenge,
+  verifyStaffPasskeyAssertion,
   verifyStaffPassword,
 } from '@/lib/backoffice-session-server'
 import { evaluateBackofficeVpnAccessAsync } from '@/lib/vpn-access'
@@ -10726,21 +11547,155 @@ export async function POST(
   await ensureStaffStateHydrated()
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>
 
-  if (action === 'passkey') {
+  if (action === 'passkey-options') {
+    const reqUrl = new URL(request.url)
     const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : undefined
-    const staff = getStaffAccountRecord(identifier)
-    if (!staff) {
-      return NextResponse.json({ ok: false, error: 'Invalid staff credentials.' }, { status: 401 })
+    const allowCredentials = listPasskeyAllowCredentials(identifier)
+    const carrier = NextResponse.json({ ok: true })
+    const challenge = issueBackofficePasskeyChallengeCookie(carrier, 'auth')
+    const out = NextResponse.json({
+      ok: true,
+      challenge,
+      rpId: reqUrl.hostname,
+      allowCredentials,
+    })
+    const setCookie = carrier.headers.get('set-cookie')
+    if (setCookie) out.headers.set('set-cookie', setCookie)
+    return out
+  }
+
+  if (action === 'passkey-register-options') {
+    const viewer = await getServerBackofficeViewer()
+    if (!viewer.authenticated || !viewer.authorized || !viewer.user) {
+      return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
     }
-    if (process.env.NODE_ENV === 'production' && staff.passkeys.length === 0) {
+    const reqUrl = new URL(request.url)
+    const carrier = NextResponse.json({ ok: true })
+    const challenge = issueBackofficePasskeyChallengeCookie(carrier, 'register', viewer.user.id)
+    const out = NextResponse.json({
+      ok: true,
+      challenge,
+      rpId: reqUrl.hostname,
+      rpName: viewer.user.totpIssuer,
+      userId: viewer.user.id,
+      userEmail: viewer.user.email,
+      userName: viewer.user.name,
+    })
+    const setCookie = carrier.headers.get('set-cookie')
+    if (setCookie) out.headers.set('set-cookie', setCookie)
+    return out
+  }
+
+  if (action === 'passkey-register') {
+    const viewer = await getServerBackofficeViewer()
+    if (!viewer.authenticated || !viewer.authorized || !viewer.user) {
+      return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
+    }
+    const reqUrl = new URL(request.url)
+    const jar = await cookies()
+    const chal = await consumeBackofficePasskeyChallengeCookie(
+      jar.get(BACKOFFICE_PASSKEY_CHALLENGE_COOKIE)?.value,
+      'register'
+    )
+    if (!chal || chal.staffId !== viewer.user.id) {
+      const errRes = NextResponse.json(
+        { ok: false, error: 'Expired or invalid Passkey registration challenge.' },
+        { status: 400 }
+      )
+      clearBackofficePasskeyChallengeCookie(errRes)
+      return errRes
+    }
+    try {
+      const saved = await registerStaffPasskey({
+        staffId: viewer.user.id,
+        credentialId: String(body.credentialId ?? ''),
+        publicKeySpkiBase64: String(body.publicKeySpkiBase64 ?? ''),
+        clientDataJSON: String(body.clientDataJSON ?? ''),
+        expectedChallenge: chal.challenge,
+        expectedOrigin: reqUrl.origin,
+        label: typeof body.label === 'string' ? body.label : undefined,
+      })
+      if (!saved) {
+        const errRes = NextResponse.json(
+          { ok: false, error: 'Invalid WebAuthn Passkey registration payload.' },
+          { status: 400 }
+        )
+        clearBackofficePasskeyChallengeCookie(errRes)
+        return errRes
+      }
+      const res = NextResponse.json({ ok: true, passkey: saved })
+      clearBackofficePasskeyChallengeCookie(res)
+      return res
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Unable to save Passkey.' },
+        { status: 503 }
+      )
+    }
+  }
+
+  if (action === 'passkey') {
+    const reqUrl = new URL(request.url)
+    const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : undefined
+    const hasAssertion =
+      typeof body.credentialId === 'string' &&
+      typeof body.authenticatorData === 'string' &&
+      typeof body.clientDataJSON === 'string' &&
+      typeof body.signature === 'string'
+
+    if (hasAssertion) {
+      const jar = await cookies()
+      const chal = await consumeBackofficePasskeyChallengeCookie(
+        jar.get(BACKOFFICE_PASSKEY_CHALLENGE_COOKIE)?.value,
+        'auth'
+      )
+      if (!chal) {
+        const errRes = NextResponse.json(
+          { ok: false, error: 'Expired or invalid Passkey sign-in challenge.' },
+          { status: 401 }
+        )
+        clearBackofficePasskeyChallengeCookie(errRes)
+        return errRes
+      }
+      const verifiedStaff = await verifyStaffPasskeyAssertion({
+        identifier,
+        credentialId: String(body.credentialId),
+        authenticatorData: String(body.authenticatorData),
+        clientDataJSON: String(body.clientDataJSON),
+        signature: String(body.signature),
+        expectedChallenge: chal.challenge,
+        expectedOrigin: reqUrl.origin,
+        expectedRpId: reqUrl.hostname,
+      })
+      if (!verifiedStaff) {
+        const errRes = NextResponse.json(
+          { ok: false, error: 'WebAuthn Passkey assertion verification failed.' },
+          { status: 401 }
+        )
+        clearBackofficePasskeyChallengeCookie(errRes)
+        return errRes
+      }
+      const sid = createStaffSessionId(verifiedStaff.id)
+      const res = NextResponse.json({ ok: true })
+      clearBackofficePasskeyChallengeCookie(res)
+      clearBackofficeMfaChallengeCookie(res)
+      setBackofficeSessionCookie(res, sid)
+      return res
+    }
+
+    if (process.env.NODE_ENV === 'production') {
       return NextResponse.json(
         {
           ok: false,
           error:
-            'No Backoffice Passkey is registered yet (Backoffice auth is 100% isolated from end-user Dashboard Passkeys). Sign in once with your First-Time Owner temporary password or Google account, then register your Backoffice Passkey in Account Security.',
+            'A verified WebAuthn Passkey assertion is required in production. Use your registered Passkey prompt, or sign in with Google / Password + 2FA.',
         },
-        { status: 400 }
+        { status: 401 }
       )
+    }
+    const staff = getStaffAccountRecord(identifier)
+    if (!staff) {
+      return NextResponse.json({ ok: false, error: 'Invalid staff credentials.' }, { status: 401 })
     }
     const sid = createStaffSessionId(staff.id)
     const res = NextResponse.json({ ok: true })
@@ -10876,7 +11831,39 @@ export async function POST(
   }
 
   if (action === 'forgot') {
-    return NextResponse.json({ ok: true })
+    const email = String(body.email ?? '').trim().toLowerCase()
+    const staff = email ? getStaffAccountByEmail(email) : null
+    if (!staff) {
+      return NextResponse.json({ ok: true })
+    }
+    const resetToken = createBackofficePasswordResetToken(staff)
+    const reqUrl = new URL(request.url)
+    const resetUrl = new URL(\`/reset?token=\${encodeURIComponent(resetToken)}\`, reqUrl.origin).toString()
+    const resendKey = process.env.RESEND_API_KEY?.trim() || ''
+    const resendFrom = process.env.RESEND_FROM_EMAIL?.trim() || ''
+    let deliveredLive = false
+    if (resendKey && resendFrom) {
+      const emailRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000),
+        headers: {
+          Authorization: \`Bearer \${resendKey}\`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: resendFrom,
+          to: [staff.email],
+          subject: \`Reset your \${staff.totpIssuer} password\`,
+          text: \`Reset your Backoffice password (link expires in 15 minutes): \${resetUrl}\`,
+        }),
+      }).catch(() => null)
+      deliveredLive = Boolean(emailRes?.ok)
+    }
+    return NextResponse.json({
+      ok: true,
+      ...(process.env.NODE_ENV !== 'production' && !deliveredLive ? { devResetToken: resetToken } : {}),
+    })
   }
 
   if (action === 'reset') {
@@ -10887,10 +11874,20 @@ export async function POST(
         { status: 400 }
       )
     }
-    const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : undefined
-    const targetStaff = getStaffAccountRecord(identifier)
+    let targetStaff: ReturnType<typeof getStaffAccountRecord> = null
+    try {
+      targetStaff = await consumeBackofficePasswordResetToken(body.token)
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Unable to verify password reset token.' },
+        { status: 503 }
+      )
+    }
     if (!targetStaff) {
-      return NextResponse.json({ ok: false, error: 'Staff account not found.' }, { status: 404 })
+      return NextResponse.json(
+        { ok: false, error: 'Invalid or expired password reset token.' },
+        { status: 401 }
+      )
     }
     try {
       await updateStaffPassword(password, targetStaff)
@@ -10999,6 +11996,131 @@ export async function POST(
     } catch (err) {
       return NextResponse.json(
         { ok: false, error: err instanceof Error ? err.message : 'Unable to disable 2FA.' },
+        { status: 503 }
+      )
+    }
+  }
+
+  if (action === 'enroll-phone-send') {
+    const viewer = await getServerBackofficeViewer()
+    if (!viewer.authenticated || !viewer.authorized || !viewer.user) {
+      return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
+    }
+    const targetStaff = getStaffAccountRecord(viewer.user.id)
+    if (!targetStaff) {
+      return NextResponse.json({ ok: false, error: 'Staff account not found.' }, { status: 404 })
+    }
+    const rawChannel = String(body.channel ?? '').trim().toLowerCase()
+    const channel =
+      rawChannel === 'sms' || rawChannel === 'whatsapp' || rawChannel === 'telegram'
+        ? rawChannel
+        : null
+    if (!channel) {
+      return NextResponse.json({ ok: false, error: 'Unsupported phone OTP channel.' }, { status: 400 })
+    }
+    const rawPhone = String(body.phoneE164 ?? '').trim()
+    try {
+      const sent = await sendBackofficePhoneEnrollmentOtp(targetStaff, rawPhone, channel)
+      if (!sent.ok) {
+        return NextResponse.json({ ok: false, error: sent.error }, { status: sent.status })
+      }
+      const res = NextResponse.json({
+        ok: true,
+        phoneE164: sent.phoneE164,
+        channel,
+        ...(sent.devPreview && process.env.NODE_ENV !== 'production' ? { devCode: sent.code } : {}),
+      })
+      setBackofficePhoneEnrollCookie(res, targetStaff, sent.phoneE164, channel, sent.code)
+      return res
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Unable to send verification OTP.' },
+        { status: 503 }
+      )
+    }
+  }
+
+  if (action === 'enroll-phone-verify') {
+    const viewer = await getServerBackofficeViewer()
+    if (!viewer.authenticated || !viewer.authorized || !viewer.user) {
+      return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
+    }
+    const targetStaff = getStaffAccountRecord(viewer.user.id)
+    if (!targetStaff) {
+      return NextResponse.json({ ok: false, error: 'Staff account not found.' }, { status: 404 })
+    }
+    const code = String(body.code ?? '').trim()
+    if (!code) {
+      return NextResponse.json({ ok: false, error: 'Verification code is required.' }, { status: 400 })
+    }
+    const jar = await cookies()
+    const rawEnroll = jar.get(BACKOFFICE_PHONE_ENROLL_COOKIE)?.value
+    try {
+      const result = await confirmBackofficePhoneEnrollment(rawEnroll, targetStaff.id, code)
+      if (result.status === 'locked') {
+        const lockedRes = NextResponse.json(
+          {
+            ok: false,
+            error: 'Too many failed verification attempts. Temporarily locked for 15 minutes.',
+          },
+          { status: 429 }
+        )
+        clearBackofficePhoneEnrollCookie(lockedRes)
+        return lockedRes
+      }
+      if (result.status !== 'ok') {
+        return NextResponse.json(
+          { ok: false, error: 'Invalid or expired phone verification code.' },
+          { status: 400 }
+        )
+      }
+      const res = NextResponse.json({
+        ok: true,
+        phoneE164: result.phoneE164,
+        verifiedPhoneChannels: result.verifiedPhoneChannels,
+      })
+      clearBackofficePhoneEnrollCookie(res)
+      return res
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Unable to verify phone enrollment.' },
+        { status: 503 }
+      )
+    }
+  }
+
+  if (action === 'unenroll-phone-channel') {
+    const viewer = await getServerBackofficeViewer()
+    if (!viewer.authenticated || !viewer.authorized || !viewer.user) {
+      return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
+    }
+    const targetStaff = getStaffAccountRecord(viewer.user.id)
+    if (!targetStaff) {
+      return NextResponse.json({ ok: false, error: 'Staff account not found.' }, { status: 404 })
+    }
+    const rawChannel = String(body.channel ?? '').trim().toLowerCase()
+    const channel =
+      rawChannel === 'sms' || rawChannel === 'whatsapp' || rawChannel === 'telegram'
+        ? rawChannel
+        : null
+    if (!channel) {
+      return NextResponse.json({ ok: false, error: 'Unsupported phone OTP channel.' }, { status: 400 })
+    }
+    try {
+      const updated = await removeBackofficePhoneChannel(channel, targetStaff)
+      if (!updated) {
+        return NextResponse.json({ ok: false, error: 'Staff account not found.' }, { status: 404 })
+      }
+      const res = NextResponse.json({
+        ok: true,
+        phoneE164: updated.phoneE164,
+        verifiedPhoneChannels: updated.verifiedPhoneChannels,
+      })
+      clearBackofficePhoneEnrollCookie(res)
+      return res
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Unable to update phone channel.' },
         { status: 503 }
       )
     }
