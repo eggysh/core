@@ -3962,10 +3962,12 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.doesNotMatch(sessionServer, /TELEGRAM_STAFF_CHAT_ID/)
   assert.match(sessionServer, /STAFF_OTP_SEND_LUA/)
   assert.match(sessionServer, /STAFF_MFA_CONSUME_CHALLENGE_LUA/)
+  assert.match(sessionServer, /parsePendingMfaChallengePayload\(rawCookie\)/)
   assert.match(sessionServer, /patchMode == 'replace_totp'/)
   assert.match(sessionServer, /op == 'reserve'/)
   assert.match(sessionServer, /op === 'release'/)
   assert.match(authRoute, /action === 'enable-totp'/)
+  assert.match(authRoute, /disableStaffTotp\(code, targetStaff\)/)
   assert.match(authRoute, /setBackofficeSessionCookie\(res, nextSid\)/)
   assert.match(securityTab, /\/api\/auth\/enable-totp/)
 
