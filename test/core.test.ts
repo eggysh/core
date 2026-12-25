@@ -3966,7 +3966,7 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(sessionServer, /STAFF_MFA_CONSUME_CHALLENGE_LUA/)
   assert.match(sessionServer, /OK_IDEMPOTENT/)
   assert.match(sessionServer, /bo:staff:mfa_rc_chal:/)
-  assert.match(sessionServer, /parsePendingMfaChallengePayload\(rawCookie\)/)
+  assert.match(sessionServer, /parsePendingMfaChallengePayload\(rawCookie/)
   assert.match(sessionServer, /patchMode == 'replace_totp'/)
   assert.match(sessionServer, /elseif op == 'append_passkey' then/)
   assert.match(sessionServer, /elseif op == 'update_passkey_sign_count' then/)
@@ -4121,17 +4121,20 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   )
   assert.ok(sessionServer.includes("elseif op == 'consume_phone_otp_challenge' then"))
 
-  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + strictExactIp '1' forwarding
+  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + strictExactIp '1' forwarding + hosted CGNAT strict '0' sync
   assert.ok(provisionBackoffice.includes("explicitProcessCgnat === '0' || explicitProcessCgnat === '1'"))
   assert.ok(provisionBackoffice.includes("allowCgnatAsn === '0'"))
   assert.ok(provisionBackoffice.includes("strictExactIp === '1'"))
+  assert.ok(provisionBackoffice.includes("vercelAllowCgnat === '1' && strictExactIp === '0'"))
   assert.ok(!provisionBackoffice.includes("strictExactIp === '0' || strictExactIp === '1'"))
 
-  // 8. Review 6504717373 rollback safety, 24h unack recovery receipt, atomic attempt release, & zero pre-auth passkey enumeration
-  assert.ok(sessionServer.includes("liveRec['webauthnPasskeys'] = liveWebauthn"))
-  assert.ok(sessionServer.includes('bo:staff:mfa_rc_unack:'))
-  assert.ok(sessionServer.includes('STAFF_ACK_RECOVERY_RECEIPT_LUA'))
-  assert.ok(sessionServer.includes('await acknowledgeStaffRecoveryReceipt(staffAccount.id, sid)'))
+  // 8. Review 6505241679 separate bo:staff:webauthn_passkeys store, atomic enroll CAS, same-challenge recovery receipt, & discoverable primary passkeys
+  assert.ok(sessionServer.includes("'bo:staff:webauthn_passkeys'"))
+  assert.ok(sessionServer.includes('WEBAUTHN_STORE_PATH'))
+  assert.ok(!sessionServer.includes('bo:staff:mfa_rc_unack:'))
+  assert.ok(!sessionServer.includes('acknowledgeStaffRecoveryReceipt'))
+  assert.ok(sessionServer.includes('ERR_ENROLL_AUTH_STALE'))
+  assert.ok(sessionServer.includes('MFA_RECOVERY_RECEIPT_TTL_SEC'))
   assert.ok(sessionServer.includes('local function releaseMfaAttemptKeys('))
   assert.ok(sessionServer.includes('local consumedKey = KEYS[6]'))
   assert.ok(sessionServer.includes('(revokedStaffBeforeMs.get(account.id) ?? 0) + 1'))
@@ -4140,6 +4143,11 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.ok(
     authRoute.includes('const allowCredentials = pendingMfa ? listPasskeyAllowCredentials(pendingMfa.staffId) : []')
   )
+  assert.ok(securityTab.includes("residentKey: 'required'"))
+  assert.ok(securityTab.includes('requireResidentKey: true'))
+  assert.ok(sessionServer.includes('existingIssuedAtMs?: number'))
+  assert.ok(sessionServer.includes("return 'MISMATCH'"))
+  assert.ok(authRoute.includes('pending.issuedAtMs'))
 
   const secretPolicy = await import('../src/blueprints/secret-env-policy.ts')
   assert.equal(secretPolicy.PUBLIC_PLAIN_ENV_KEYS.has('BACKOFFICE_TAILSCALE_STRICT_EXACT_IP'), true)
