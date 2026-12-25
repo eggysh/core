@@ -3962,7 +3962,8 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(bootstrapScriptSource, /join\(ROOT, 'apps', 'backoffice', '\.env'\)/)
     assert.match(bootstrapScriptSource, /join\(ROOT, '\.env\.local'\)/)
     assert.match(bootstrapScriptSource, /assertStaffStoreExcludedFromDockerContext/)
-    assert.match(bootstrapScriptSource, /Cannot bootstrap local file-backed Backoffice owner while UPSTASH_REDIS_REST_URL/)
+    assert.match(bootstrapScriptSource, /Cannot run file-backed Backoffice owner bootstrap while UPSTASH_REDIS_REST_URL/)
+    assert.match(bootstrapScriptSource, /\.commit\.json/)
     assert.match(bootstrapScriptSource, /canRollbackSafely/)
     assert.match(bootstrapScriptSource, /restoreAtomic0600/)
     const { buildBackendDockerignoreContent } = await import('../src/backend-preset.ts')
@@ -4403,9 +4404,11 @@ test('createGitopsGitHubClient findCommentWithMarker supports authorLogin, exclu
   }
 })
 
-test('bootstrap-backoffice-owner.mjs enforces local store alignment with Upstash, never mutates hosted Redis, rotates retired local IDs/passkeys, and honors explicit --no-bootstrap-owner hash', async () => {
+test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash across local and production modes, retires auth factors on --production --reset, omits local store creds on --no-bootstrap-owner, and recovers commit markers', async () => {
   const { execFile } = await import('node:child_process')
+  const { createHash, generateKeyPairSync, sign: cryptoSign } = await import('node:crypto')
   const { createServer } = await import('node:http')
+  const { pathToFileURL } = await import('node:url')
   const { promisify } = await import('node:util')
   const execFileAsync = promisify(execFile)
   const boScaffoldMod = await import('../src/blueprints/backoffice-scaffold.ts')
@@ -4416,6 +4419,7 @@ test('bootstrap-backoffice-owner.mjs enforces local store alignment with Upstash
   const provScriptPath = join(scriptsDir, 'provision-backoffice.mjs')
   const storePath = join(bootDir, '.eggy-backoffice-staff.json')
   const webauthnPath = `${storePath}.webauthn.json`
+  const commitMarkerPath = `${storePath}.commit.json`
   const ownerEnvPath = join(bootDir, '.env.backoffice-owner.local')
   writeFileSync(
     scriptPath,
@@ -4446,68 +4450,39 @@ test('bootstrap-backoffice-owner.mjs enforces local store alignment with Upstash
   const upstashUrl = `http://127.0.0.1:${addr.port}`
 
   try {
-    // 1. Local bootstrap & provision --no-vercel MUST reject when active Upstash credentials are configured (zero Redis requests, zero local file mutations)
-    await assert.rejects(
-      () =>
-        execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
-          cwd: bootDir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            UPSTASH_REDIS_REST_URL: upstashUrl,
-            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-            RESEND_API_KEY: '',
-          },
-        }),
-      /Cannot bootstrap local file-backed Backoffice owner while UPSTASH_REDIS_REST_URL/
-    )
-    await assert.rejects(
-      () =>
-        execFileAsync(process.execPath, [provScriptPath, '--no-vercel', '--email', 'owner@acme.example'], {
-          cwd: bootDir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            UPSTASH_REDIS_REST_URL: upstashUrl,
-            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-            RESEND_API_KEY: '',
-          },
-        }),
-      /Cannot bootstrap local file-backed Backoffice owner while UPSTASH_REDIS_REST_URL/
-    )
-    assert.equal(redisRequestCount, 0, 'local bootstrap and --no-vercel must never contact hosted Upstash Redis')
-    assert.equal(existsSync(storePath), false, 'rejected local bootstrap must not write local staff store')
-
-    // 2. Production bootstrap (--production) also makes ZERO Upstash Redis writes (Authority(HEAD) <= Authority(merge-base))
-    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
-      cwd: bootDir,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        UPSTASH_REDIS_REST_URL: upstashUrl,
-        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-        RESEND_API_KEY: '',
-      },
-    })
-    assert.equal(redisRequestCount, 0, '--production bootstrap must never mutate hosted Upstash Redis')
-    assert.equal(existsSync(storePath), true)
-    assert.equal(existsSync(ownerEnvPath), true)
-    const initialSnap = JSON.parse(readFileSync(storePath, 'utf8')) as {
-      staff: Array<{ id: string; totpSecretHex: string }>
+    // 1. Both local AND --production / --reset invocations MUST reject when active Upstash credentials are configured (zero Redis requests, zero local file mutations)
+    for (const [cmdScript, cmdArgs, extraEnv] of [
+      [scriptPath, ['--email', 'owner@acme.example'], {}],
+      [scriptPath, ['--production', '--email', 'owner@acme.example', '--reset'], {}],
+      [provScriptPath, ['--no-vercel', '--email', 'owner@acme.example'], {}],
+      [
+        provScriptPath,
+        ['--vercel', '--reset-owner', '--email', 'owner@acme.example'],
+        { VERCEL_TOKEN: 'vtok_test_reject' },
+      ],
+    ] as Array<[string, string[], Record<string, string>]>) {
+      await assert.rejects(
+        () =>
+          execFileAsync(process.execPath, [cmdScript, ...cmdArgs], {
+            cwd: bootDir,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              UPSTASH_REDIS_REST_URL: upstashUrl,
+              UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+              RESEND_API_KEY: '',
+              ...extraEnv,
+            },
+          }),
+        /Cannot run file-backed Backoffice owner bootstrap while UPSTASH_REDIS_REST_URL/
+      )
     }
-    const initialOwnerId = initialSnap.staff[0]!.id
-    const initialTotp = initialSnap.staff[0]!.totpSecretHex
-    assert.equal(initialOwnerId, 'bo_owner_01')
+    assert.equal(redisRequestCount, 0, 'rejected bootstrap invocations must never contact Upstash Redis')
+    assert.equal(existsSync(storePath), false, 'rejected bootstrap must not write local staff store')
+    assert.equal(existsSync(ownerEnvPath), false, 'rejected bootstrap must not write owner env')
 
-    // 3. Local --reset allocates fresh bo_owner_02, records revokedStaffBefore.bo_owner_01, rotates TOTP, and prunes bo_owner_01 passkeys from .webauthn.json
-    writeFileSync(
-      webauthnPath,
-      JSON.stringify({
-        bo_owner_01: [{ id: 'cred_old', credentialId: 'cred_old', publicKeySpkiBase64: 'abc', counter: 1 }],
-      }),
-      'utf8'
-    )
-    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example', '--reset'], {
+    // 2. File-backed --production setup (without Upstash) succeeds and --production --reset retires prior owner password & P-256 passkey in the runtime
+    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
       cwd: bootDir,
       encoding: 'utf8',
       env: {
@@ -4517,20 +4492,223 @@ test('bootstrap-backoffice-owner.mjs enforces local store alignment with Upstash
         RESEND_API_KEY: '',
       },
     })
-    const resetSnap = JSON.parse(readFileSync(storePath, 'utf8')) as {
+    assert.equal(existsSync(storePath), true)
+    assert.equal(existsSync(ownerEnvPath), true)
+    const initialOwnerEnv = readFileSync(ownerEnvPath, 'utf8')
+    const tempPassword1 = /^BACKOFFICE_OWNER_TEMP_PASSWORD=(.+)$/m.exec(initialOwnerEnv)?.[1]?.trim() || ''
+    assert.ok(tempPassword1.length >= 24)
+    const initialSnap = JSON.parse(readFileSync(storePath, 'utf8')) as {
       staff: Array<{ id: string; totpSecretHex: string }>
-      removedStaffIds: string[]
-      revokedStaffBefore: Record<string, number>
     }
-    assert.equal(resetSnap.staff[0]?.id, 'bo_owner_02', '--reset must allocate a brand-new owner ID')
-    assert.notEqual(resetSnap.staff[0]?.totpSecretHex, initialTotp, '--reset must rotate totpSecretHex')
-    assert.ok(resetSnap.removedStaffIds.includes('bo_owner_01'))
-    assert.ok(Number(resetSnap.revokedStaffBefore.bo_owner_01) > 0)
-    const resetWa = JSON.parse(readFileSync(webauthnPath, 'utf8')) as Record<string, unknown>
-    assert.equal(Object.prototype.hasOwnProperty.call(resetWa, 'bo_owner_01'), false, '--reset must prune retired owner passkeys')
+    const initialOwnerId = initialSnap.staff[0]!.id
+    const initialTotp = initialSnap.staff[0]!.totpSecretHex
+    assert.equal(initialOwnerId, 'bo_owner_01')
 
-    // 4. provision-backoffice.mjs --no-bootstrap-owner preserves an explicit process.env.BACKOFFICE_OWNER_PASSWORD_HASH even when a local temp record exists
-    const explicitHash = 'scrypt$16384$8$1$explicitsalt01$explicithash01'
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+    const spkiB64Url = publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+    writeFileSync(
+      webauthnPath,
+      JSON.stringify({
+        bo_owner_01: [
+          {
+            id: 'cred_prod_old',
+            credentialId: 'cred_prod_old',
+            label: 'Prod MacBook',
+            publicKeySpkiBase64: spkiB64Url,
+            signCount: 1,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      }),
+      'utf8'
+    )
+
+    const buildSignedPasskeyAssertion = (signCount: number, challenge: string) => {
+      const clientDataBuf = Buffer.from(
+        JSON.stringify({
+          type: 'webauthn.get',
+          challenge,
+          origin: 'https://backoffice.acme.example',
+        }),
+        'utf8'
+      )
+      const rpHash = createHash('sha256').update('backoffice.acme.example').digest()
+      const cntBuf = Buffer.alloc(4)
+      cntBuf.writeUInt32BE(signCount, 0)
+      const authDataBuf = Buffer.concat([rpHash, Buffer.from([0x05]), cntBuf])
+      const signedPayload = Buffer.concat([authDataBuf, createHash('sha256').update(clientDataBuf).digest()])
+      const sigBuf = cryptoSign('sha256', signedPayload, privateKey)
+      return {
+        credentialId: 'cred_prod_old',
+        authenticatorData: authDataBuf.toString('base64url'),
+        clientDataJSON: clientDataBuf.toString('base64url'),
+        signature: sigBuf.toString('base64url'),
+        expectedChallenge: challenge,
+        expectedOrigin: 'https://backoffice.acme.example',
+        expectedRpId: 'backoffice.acme.example',
+      }
+    }
+
+    const scaffoldFiles = boScaffoldMod.buildRunnableBackofficeAppFiles({
+      brandName: 'Acme',
+      repoName: 'acme-app',
+      description: 'Acme Backoffice',
+      defaultTheme: 'dark',
+      backofficeOrigin: 'https://backoffice.acme.example',
+      prodOrigin: 'https://acme.example',
+      shadcn: createDefaultShadcnConfiguration(),
+    })
+    const sessionServerSrc =
+      scaffoldFiles.find(([p]) => p === 'apps/backoffice/lib/backoffice-session-server.ts')?.[1] || ''
+    const bodyStartIdx = sessionServerSrc.indexOf('export const BACKOFFICE_SESSION_COOKIE')
+    assert.ok(bodyStartIdx > 0)
+    const authHarnessTs = join(bootDir, 'prod-reset-auth-harness.ts')
+    writeFileSync(
+      authHarnessTs,
+      `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, scryptSync, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
+        `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
+        `import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+        `import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'\n` +
+        `const cache = <T extends (...args: any[]) => any>(fn: T): T => fn\n` +
+        `const cookies = async () => ({ get: () => undefined, set: () => {}, delete: () => {} })\n` +
+        `const NextResponse = { json: (body: unknown, init?: { status?: number }) => ({ body, status: init?.status ?? 200 }) }\n` +
+        `const generateNumericOtpCode = () => '123456'\n` +
+        `const generateRecoveryCodes = () => ['AAAA-BBBB', 'CCCC-DDDD']\n` +
+        `const generateTotpSecretHex = () => '0123456789abcdef0123456789abcdef01234567'\n` +
+        `const hashPasswordScrypt = (pw: string) => {\n` +
+        `  const salt = randomBytes(16)\n` +
+        `  const d = scryptSync(pw, salt, 64, { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 }).toString('hex')\n` +
+        `  return \`scrypt$16384$8$1$\${salt.toString('hex')}$\${d}\`\n` +
+        `}\n` +
+        `const verifyPasswordScrypt = (pw: string, hash: string) => {\n` +
+        `  const parts = String(hash || '').split('$')\n` +
+        `  if (parts.length !== 6 || parts[0] !== 'scrypt') return false\n` +
+        `  const expected = Buffer.from(parts[5]!, 'hex')\n` +
+        `  const actual = scryptSync(pw, Buffer.from(parts[4]!, 'hex'), expected.length, { N: Number(parts[1]), r: Number(parts[2]), p: Number(parts[3]), maxmem: 32 * 1024 * 1024 })\n` +
+        `  return actual.length === expected.length && timingSafeEqual(actual, expected)\n` +
+        `}\n` +
+        `const hashRecoveryCode = (c: string) => createHash('sha256').update(c).digest('hex')\n` +
+        `const isSameOriginRequest = () => true\n` +
+        `const signHmacSessionToken = () => 'tok'\n` +
+        `const verifyHmacSessionToken = () => null\n` +
+        `const verifyTotpCode = () => true\n` +
+        `const createInitialBackofficeSnapshot = () => ({ staff: [], users: [], cookies: [], cookieSessions: [], cookieReceipts: [], emails: [], alerts: [], watchdogServices: [], tickets: [], incidents: [], audits: [], notifications: [] } as any)\n` +
+        `type BackofficeActiveSessionCookieRow = any\n` +
+        `type BackofficeAuditRow = any\n` +
+        `type BackofficeCookieConsentRow = any\n` +
+        `type BackofficeCookieReceiptRow = any\n` +
+        `type BackofficeEmailRow = any\n` +
+        `type BackofficeSnapshot = any\n` +
+        `type BackofficeStaffRow = any\n` +
+        `type BackofficeThirdPartyAlertRow = any\n` +
+        `type BackofficeThirdPartyWatchdogRow = any\n` +
+        `type BackofficeUserRow = any\n` +
+        `type BackofficeViewer = any\n` +
+        `type PhoneOtpChannel = 'whatsapp' | 'telegram' | 'sms'\n` +
+        `type StaffRole = 'superadmin' | 'admin' | 'support' | 'readonly'\n` +
+        `const resolveBackofficeOrigin = () => 'https://backoffice.acme.example'\n` +
+        `const SITE_NAME = 'Acme Backoffice'\n` +
+        `void dnsResolveMx; void createHmac; void createPublicKey; void timingSafeEqual; void verifyCryptoSignature; void cookies; void NextResponse; void generateNumericOtpCode; void generateRecoveryCodes; void generateTotpSecretHex; void hashPasswordScrypt; void hashRecoveryCode; void isSameOriginRequest; void signHmacSessionToken; void verifyHmacSessionToken; void verifyTotpCode; void createInitialBackofficeSnapshot; void resolveBackofficeOrigin\n` +
+        sessionServerSrc.slice(bodyStartIdx),
+      'utf8'
+    )
+
+    const prevStoreEnv = process.env.BACKOFFICE_STAFF_STORE_PATH
+    const prevUpstashUrl = process.env.UPSTASH_REDIS_REST_URL
+    const prevUpstashTok = process.env.UPSTASH_REDIS_REST_TOKEN
+    const prevOwnerEmail = process.env.BACKOFFICE_OWNER_EMAIL
+    const prevOwnerHash = process.env.BACKOFFICE_OWNER_PASSWORD_HASH
+    process.env.BACKOFFICE_STAFF_STORE_PATH = storePath
+    delete process.env.UPSTASH_REDIS_REST_URL
+    delete process.env.UPSTASH_REDIS_REST_TOKEN
+    process.env.BACKOFFICE_OWNER_EMAIL = 'owner@acme.example'
+    delete process.env.BACKOFFICE_OWNER_PASSWORD_HASH
+    try {
+      const preResetMod = (await import(pathToFileURL(authHarnessTs).href)) as {
+        ensureStaffStateHydrated: () => Promise<void>
+        getStaffAccountByEmail: (email: string) => { id: string; passwordHash: string } | null
+        verifyStaffPassword: (password: string, account: { id: string; passwordHash: string }) => boolean
+        listPasskeyAllowCredentials: (identifier?: string) => Array<{ id: string; type: 'public-key' }>
+        verifyStaffPasskeyAssertion: (params: Record<string, string>) => Promise<{ id: string } | null>
+      }
+      await preResetMod.ensureStaffStateHydrated()
+      const preOwner = preResetMod.getStaffAccountByEmail('owner@acme.example')
+      assert.equal(preOwner?.id, 'bo_owner_01')
+      assert.equal(preResetMod.verifyStaffPassword(tempPassword1, preOwner!), true)
+      const prePasskeyAuth = await preResetMod.verifyStaffPasskeyAssertion(
+        buildSignedPasskeyAssertion(2, 'chal_pre_reset_1')
+      )
+      assert.equal(prePasskeyAuth?.id, 'bo_owner_01', 'passkey must authenticate before --production --reset')
+
+      // Execute file-backed --production --reset and verify actual runtime authentication outcome
+      await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example', '--reset'], {
+        cwd: bootDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          UPSTASH_REDIS_REST_URL: '',
+          UPSTASH_REDIS_REST_TOKEN: '',
+          RESEND_API_KEY: '',
+        },
+      })
+      const postResetOwnerEnv = readFileSync(ownerEnvPath, 'utf8')
+      const tempPassword2 = /^BACKOFFICE_OWNER_TEMP_PASSWORD=(.+)$/m.exec(postResetOwnerEnv)?.[1]?.trim() || ''
+      assert.ok(tempPassword2.length >= 24 && tempPassword2 !== tempPassword1)
+
+      const resetSnap = JSON.parse(readFileSync(storePath, 'utf8')) as {
+        staff: Array<{ id: string; totpSecretHex: string }>
+        removedStaffIds: string[]
+        revokedStaffBefore: Record<string, number>
+      }
+      assert.equal(resetSnap.staff[0]?.id, 'bo_owner_02', '--production --reset must allocate a fresh owner ID')
+      assert.notEqual(resetSnap.staff[0]?.totpSecretHex, initialTotp, '--production --reset must rotate totpSecretHex')
+      assert.ok(resetSnap.removedStaffIds.includes('bo_owner_01'))
+      assert.ok(Number(resetSnap.revokedStaffBefore.bo_owner_01) > 0)
+      assert.equal(existsSync(commitMarkerPath), false, 'commit marker must be removed after clean commit')
+
+      const postResetMod = (await import(`${pathToFileURL(authHarnessTs).href}?afterProdReset=1`)) as typeof preResetMod
+      await postResetMod.ensureStaffStateHydrated()
+      const postOwner = postResetMod.getStaffAccountByEmail('owner@acme.example')
+      assert.equal(postOwner?.id, 'bo_owner_02')
+      assert.equal(
+        postResetMod.verifyStaffPassword(tempPassword1, postOwner!),
+        false,
+        'previous owner password must fail authentication after --production --reset'
+      )
+      assert.equal(
+        postResetMod.verifyStaffPassword(tempPassword2, postOwner!),
+        true,
+        'new owner temporary password must authenticate after --production --reset'
+      )
+      assert.deepEqual(
+        postResetMod.listPasskeyAllowCredentials('bo_owner_01'),
+        [],
+        'retired owner must have zero allowed passkey credentials after --production --reset'
+      )
+      const postPasskeyAuth = await postResetMod.verifyStaffPasskeyAssertion(
+        buildSignedPasskeyAssertion(3, 'chal_post_reset_2')
+      )
+      assert.equal(
+        postPasskeyAuth,
+        null,
+        'previous owner passkey assertion must be rejected after --production --reset'
+      )
+    } finally {
+      if (prevStoreEnv === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+      else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStoreEnv
+      if (prevUpstashUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL
+      else process.env.UPSTASH_REDIS_REST_URL = prevUpstashUrl
+      if (prevUpstashTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN
+      else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpstashTok
+      if (prevOwnerEmail === undefined) delete process.env.BACKOFFICE_OWNER_EMAIL
+      else process.env.BACKOFFICE_OWNER_EMAIL = prevOwnerEmail
+      if (prevOwnerHash === undefined) delete process.env.BACKOFFICE_OWNER_PASSWORD_HASH
+      else process.env.BACKOFFICE_OWNER_PASSWORD_HASH = prevOwnerHash
+    }
+
+    // 3. provision-backoffice.mjs --no-bootstrap-owner must NOT publish credentials from local .eggy-backoffice-staff.json when .env.backoffice-owner.local is absent
+    rmSync(ownerEnvPath, { force: true })
+    rmSync(join(bootDir, '.env'), { force: true })
     await execFileAsync(
       process.execPath,
       [provScriptPath, '--no-vercel', '--no-bootstrap-owner', '--email', 'owner@acme.example'],
@@ -4539,17 +4717,70 @@ test('bootstrap-backoffice-owner.mjs enforces local store alignment with Upstash
         encoding: 'utf8',
         env: {
           ...process.env,
-          BACKOFFICE_OWNER_PASSWORD_HASH: explicitHash,
+          BACKOFFICE_OWNER_PASSWORD_HASH: '',
+          BACKOFFICE_OWNER_TOTP_SECRET_HEX: '',
           UPSTASH_REDIS_REST_URL: '',
           UPSTASH_REDIS_REST_TOKEN: '',
         },
       }
     )
     const writtenDotEnv = readFileSync(join(bootDir, '.env'), 'utf8')
-    assert.ok(
-      writtenDotEnv.includes(`BACKOFFICE_OWNER_PASSWORD_HASH=${explicitHash}`),
-      '--no-bootstrap-owner must preserve explicit process.env.BACKOFFICE_OWNER_PASSWORD_HASH'
+    assert.equal(
+      /^BACKOFFICE_OWNER_PASSWORD_HASH=/m.test(writtenDotEnv),
+      false,
+      '--no-bootstrap-owner must omit BACKOFFICE_OWNER_PASSWORD_HASH when .env.backoffice-owner.local is absent'
     )
+    assert.equal(
+      /^BACKOFFICE_OWNER_TOTP_SECRET_HEX=/m.test(writtenDotEnv),
+      false,
+      '--no-bootstrap-owner must omit BACKOFFICE_OWNER_TOTP_SECRET_HEX when .env.backoffice-owner.local is absent'
+    )
+
+    // 4. Commit-marker recovery rolls forward an interrupted commit matching authoritative STAFF_STORE_PATH and fails closed on corrupted marker
+    const currentStaffRaw = readFileSync(storePath, 'utf8')
+    const currentMfaRaw = readFileSync(`${storePath}.mfa.json`, 'utf8')
+    writeFileSync(
+      commitMarkerPath,
+      JSON.stringify({
+        staffRaw: currentStaffRaw,
+        mfaRaw: currentMfaRaw,
+        ownerEnvRaw: 'BACKOFFICE_OWNER_EMAIL=owner@acme.example\n',
+        webauthnRaw: '{}\n',
+        prevStaffRaw: null,
+        prevMfaRaw: null,
+        prevOwnerEnvRaw: null,
+        prevWebauthnRaw: null,
+      }),
+      'utf8'
+    )
+    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: '',
+        UPSTASH_REDIS_REST_TOKEN: '',
+        RESEND_API_KEY: '',
+      },
+    })
+    assert.equal(existsSync(commitMarkerPath), false, 'reconciled commit marker must be cleaned up')
+
+    writeFileSync(commitMarkerPath, '{corrupted', 'utf8')
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            UPSTASH_REDIS_REST_URL: '',
+            UPSTASH_REDIS_REST_TOKEN: '',
+            RESEND_API_KEY: '',
+          },
+        }),
+      /Incomplete owner bootstrap commit marker/
+    )
+    assert.equal(existsSync(commitMarkerPath), true, 'corrupted commit marker must be preserved on fail-closed abort')
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
     rmSync(bootDir, { recursive: true, force: true })
