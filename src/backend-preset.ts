@@ -727,7 +727,110 @@ CMD ${startCmd}
 `
 }
 
-export function buildBackendDockerignoreContent(): string {
+function parseDockerignoreEnvStylePathValue(raw: string): string {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  const quote = trimmed[0]
+  if (quote === '"' || quote === "'") {
+    let end = -1
+    for (let i = 1; i < trimmed.length; i += 1) {
+      if (quote === '"' && trimmed[i] === '\\') {
+        i += 1
+        continue
+      }
+      if (trimmed[i] === quote) {
+        end = i
+        break
+      }
+    }
+    if (end > 0) {
+      const rest = trimmed.slice(end + 1).trim()
+      if (!rest || rest.startsWith('#')) {
+        return trimmed.slice(1, end).trim()
+      }
+    }
+    return trimmed.replace(/^['"]|['"]$/g, '').trim()
+  }
+  return trimmed.replace(/\s+#.*$/, '').trim()
+}
+
+function collapseLexicalSegments(raw: string): { escapedAboveRoot: boolean; segments: string[] } {
+  const parts = raw.split('/')
+  const segments: string[] = []
+  for (const seg of parts) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') {
+      if (segments.length === 0) {
+        return { escapedAboveRoot: true, segments: [] }
+      }
+      segments.pop()
+      continue
+    }
+    segments.push(seg)
+  }
+  return { escapedAboveRoot: false, segments }
+}
+
+function resolveDockerignoreConfiguredStaffStoreRelPath(
+  rawStorePath?: string,
+  contextRoot?: string
+): string | null {
+  const cleaned = parseDockerignoreEnvStylePathValue(rawStorePath || '')
+  if (!cleaned) return null
+  const isAbs = cleaned.startsWith('/') || /^[A-Za-z]:[\\/]/.test(cleaned)
+  let relCandidate: string
+  if (isAbs) {
+    const cleanRoot = String(contextRoot || '').trim()
+    if (!cleanRoot) {
+      throw new Error(
+        'contextRoot is required when backofficeStaffStorePath is an absolute path.'
+      )
+    }
+    const rootCollapsed = collapseLexicalSegments(cleanRoot.replace(/\\/g, '/')).segments
+    const targetCollapsed = collapseLexicalSegments(cleaned.replace(/\\/g, '/')).segments
+    if (
+      targetCollapsed.length < rootCollapsed.length ||
+      rootCollapsed.some((seg, idx) => targetCollapsed[idx] !== seg)
+    ) {
+      return null
+    }
+    relCandidate = targetCollapsed.slice(rootCollapsed.length).join('/')
+    if (!relCandidate) {
+      throw new Error(
+        'BACKOFFICE_STAFF_STORE_PATH must not resolve to the Docker build context root.'
+      )
+    }
+  } else {
+    const collapsed = collapseLexicalSegments(cleaned)
+    if (collapsed.escapedAboveRoot) return null
+    relCandidate = collapsed.segments.join('/')
+    if (!relCandidate) {
+      throw new Error(
+        'BACKOFFICE_STAFF_STORE_PATH must not resolve to the Docker build context root.'
+      )
+    }
+  }
+  if (
+    /[\r\n*?[\]\\]/.test(relCandidate) ||
+    relCandidate.startsWith('!') ||
+    relCandidate.startsWith('#') ||
+    relCandidate.trim() !== relCandidate
+  ) {
+    throw new Error(
+      'BACKOFFICE_STAFF_STORE_PATH contains characters that cannot be safely represented in .dockerignore.'
+    )
+  }
+  if (relCandidate === '.eggy-backoffice-staff.json') return null
+  return relCandidate
+}
+
+export function buildBackendDockerignoreContent(
+  options?: string | { backofficeStaffStorePath?: string; contextRoot?: string }
+): string {
+  const rawStorePath = typeof options === 'string' ? options : options?.backofficeStaffStorePath
+  const contextRoot = typeof options === 'object' && options !== null ? options.contextRoot : undefined
+  const configuredRel = resolveDockerignoreConfiguredStaffStoreRelPath(rawStorePath, contextRoot)
+  const configuredBlock = configuredRel ? `${configuredRel}\n${configuredRel}.*\n` : ''
   return `.git
 .github
 .githooks
@@ -741,7 +844,7 @@ export function buildBackendDockerignoreContent(): string {
 **/.eggy-backoffice-staff.json
 **/.eggy-backoffice-staff.json.*
 **/*.pending-owner.json
-.eggy-platform-telemetry.json
+${configuredBlock}.eggy-platform-telemetry.json
 *.pem
 *.key
 *.p8

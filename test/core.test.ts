@@ -4298,11 +4298,15 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   )
   assert.ok(sessionServer.includes("elseif op == 'consume_phone_otp_challenge' then"))
 
-  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + strictExactIp '1' forwarding (never template default '0')
+  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + legacy alias compatibility + strictExactIp '1' forwarding (never template default '0')
   assert.ok(provisionBackoffice.includes("explicitProcessCgnat === '0' || explicitProcessCgnat === '1'"))
   assert.ok(provisionBackoffice.includes("allowCgnatAsn === '0'"))
   assert.ok(provisionBackoffice.includes("strictExactIp === '0' || strictExactIp === '1'"))
-  assert.ok(!provisionBackoffice.includes('EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN'))
+  assert.ok(
+    provisionBackoffice.includes(
+      "pick('BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN', 'EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN')"
+    )
+  )
 
   // 8. Review 6505802564 atomic owner reset, passkey session CAS, permanent-password fallback, cross-process file lock, & persisted local receipts
   assert.ok(ownerBootSrc.includes('const replacedOwnerId ='))
@@ -4693,6 +4697,241 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
     assert.throws(() => {
       execFileSync(process.execPath, [join(repoDir, 'scripts', 'verify-security.mjs')], { cwd: repoDir, stdio: 'pipe' })
     }, /local runtime staff\/session\/telemetry store must never be tracked in Git/)
+
+    // 5. Docker build-context exclusion: verify-security.mjs rejects unignored custom store when .dockerignore exists, and passes when excluded
+    const { buildBackendDockerignoreContent } = await import('../src/backend-preset.ts')
+    execFileSync('git', ['reset', '--', 'prod-store/staff.json'], { cwd: repoDir, stdio: 'pipe' })
+    writeFileSync(join(repoDir, '.dockerignore'), buildBackendDockerignoreContent(), 'utf8')
+    assert.throws(() => {
+      execFileSync(process.execPath, [join(repoDir, 'scripts', 'verify-security.mjs')], { cwd: repoDir, stdio: 'pipe' })
+    }, /must exclude configured BACKOFFICE_STAFF_STORE_PATH/)
+    const customDockerignore = buildBackendDockerignoreContent({
+      backofficeStaffStorePath: 'prod-store/staff.json # local override',
+    })
+    assert.match(customDockerignore, /^prod-store\/staff\.json$/m)
+    assert.match(customDockerignore, /^prod-store\/staff\.json\.\*$/m)
+    assert.throws(
+      () => buildBackendDockerignoreContent({ backofficeStaffStorePath: '.' }),
+      /must not resolve to the Docker build context root/
+    )
+    writeFileSync(join(repoDir, '.dockerignore'), customDockerignore, 'utf8')
+    execFileSync(process.execPath, [join(repoDir, 'scripts', 'verify-security.mjs')], { cwd: repoDir, stdio: 'pipe' })
+    rmSync(join(repoDir, '.dockerignore'), { force: true })
+    rmSync(join(repoDir, '.env.production'), { force: true })
+
+    // 6. POSIX literal backslash filename (data\staff.json and sub\.env) without Git C-quoting under BOTH Node and no-Node shell fallback
+    if (process.platform !== 'win32') {
+      const bsStoreName = 'data\\staff.json'
+      const bsEnvName = 'sub\\.env'
+      writeFileSync(join(repoDir, bsStoreName), '{"staff":[]}\n', 'utf8')
+      writeFileSync(join(repoDir, bsEnvName), 'SECRET=1\n', 'utf8')
+      writeFileSync(join(repoDir, '.env'), `BACKOFFICE_STAFF_STORE_PATH=${bsStoreName} # inline comment\n`, 'utf8')
+      execFileSync('git', ['add', '-f', bsStoreName], { cwd: repoDir, stdio: 'pipe' })
+      assert.throws(() => {
+        execFileSync(hookPath, [], { cwd: repoDir, stdio: 'pipe', env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' } })
+      }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+      assert.throws(() => {
+        execFileSync(hookPath, [], {
+          cwd: repoDir,
+          stdio: 'pipe',
+          env: { PATH: noNodePath, HOME: process.env.HOME || repoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+        })
+      }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+      execFileSync('git', ['reset', '--', bsStoreName], { cwd: repoDir, stdio: 'pipe' })
+      execFileSync('git', ['add', '-f', bsEnvName], { cwd: repoDir, stdio: 'pipe' })
+      assert.throws(() => {
+        execFileSync(hookPath, [], { cwd: repoDir, stdio: 'pipe', env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' } })
+      }, /refusing to commit sensitive files/)
+      assert.throws(() => {
+        execFileSync(hookPath, [], {
+          cwd: repoDir,
+          stdio: 'pipe',
+          env: { PATH: noNodePath, HOME: process.env.HOME || repoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+        })
+      }, /refusing to commit sensitive files/)
+      execFileSync('git', ['reset', '--', bsEnvName], { cwd: repoDir, stdio: 'pipe' })
+    }
+
+    // 7. Large commit (>3,500 staged files, ~210 KiB of paths) must pass on stdin without ARG_MAX / E2BIG
+    rmSync(join(repoDir, '.env'), { force: true })
+    const bulkBlob = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: repoDir,
+      input: 'ok\n',
+      encoding: 'utf8',
+    }).trim()
+    const indexLines: string[] = []
+    for (let i = 0; i < 3500; i += 1) {
+      indexLines.push(`100644 ${bulkBlob}\tbulk-dir-level-one/bulk-dir-level-two/file-entry-number-${String(i).padStart(4, '0')}.txt`)
+    }
+    execFileSync('git', ['update-index', '--index-info'], {
+      cwd: repoDir,
+      input: `${indexLines.join('\n')}\n`,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    execFileSync(hookPath, [], { cwd: repoDir, stdio: 'pipe', env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' } })
+
+    // 8. Bootstrap inline # comment stripping + legacy ad05d8e pending-owner journal migration & Docker build-context guard
+    const boScaffoldMod = await import('../src/blueprints/backoffice-scaffold.ts')
+    const bootDir = mkdtempSync(join(tmpdir(), 'eggy-boot-comment-legacy-'))
+    try {
+      mkdirSync(join(bootDir, 'scripts'), { recursive: true })
+      mkdirSync(join(bootDir, 'custom-dir'), { recursive: true })
+      const bootScript = join(bootDir, 'scripts', 'bootstrap-backoffice-owner.mjs')
+      writeFileSync(
+        bootScript,
+        boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+          brandName: 'Acme',
+          backofficeOrigin: 'https://backoffice.acme.example',
+        }),
+        'utf8'
+      )
+      writeFileSync(
+        join(bootDir, '.env'),
+        'BACKOFFICE_STAFF_STORE_PATH=custom-dir/staff.json # local custom store\n',
+        'utf8'
+      )
+      // Unignored custom store with .dockerignore must fail closed
+      writeFileSync(join(bootDir, '.dockerignore'), buildBackendDockerignoreContent(), 'utf8')
+      assert.throws(() => {
+        execFileSync(process.execPath, [bootScript, '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          stdio: 'pipe',
+        })
+      }, /does not exclude 'custom-dir\/staff\.json'/)
+
+      // Exclude custom store in .dockerignore and pre-seed legacy ad05d8e journal
+      writeFileSync(
+        join(bootDir, '.dockerignore'),
+        buildBackendDockerignoreContent({ backofficeStaffStorePath: 'custom-dir/staff.json' }),
+        'utf8'
+      )
+      const { createHash } = await import('node:crypto')
+      const customStoreAbs = join(bootDir, 'custom-dir', 'staff.json')
+      const hashedRootJournalPath = join(
+        bootDir,
+        `.eggy-backoffice-staff.json.pending-owner.${createHash('sha256').update(customStoreAbs).digest('hex').slice(0, 12)}.json`
+      )
+      const legacyJournalPath = join(bootDir, 'custom-dir', 'staff.json.pending-owner.json')
+      const legacyHash =
+        'scrypt$16384$8$1$00112233445566778899aabbccddeeff$11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff'
+      // 8a. Local-only run removes stale legacy ad05d8e journal without creating an orphaned root journal
+      writeFileSync(
+        legacyJournalPath,
+        JSON.stringify({
+          operationId: 'legacy-op-1',
+          ownerId: 'bo_owner_01',
+          ownerEmail: 'owner@acme.example',
+          tempPassword: 'LegacyRecoveredPassword123',
+          passwordHash: legacyHash,
+          totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
+        }),
+        'utf8'
+      )
+      execFileSync(process.execPath, [bootScript, '--email', 'owner@acme.example'], {
+        cwd: bootDir,
+        stdio: 'pipe',
+      })
+      assert.equal(existsSync(customStoreAbs), true)
+      assert.equal(existsSync(join(bootDir, 'custom-dir', 'staff.json # local custom store')), false)
+      assert.equal(existsSync(legacyJournalPath), false, 'legacy ad05d8e journal must be removed')
+      assert.equal(existsSync(hashedRootJournalPath), false, 'local-only run must not leave orphaned root journal')
+
+      // 8b. Redis run reconciles live committed legacy ad05d8e journal without rotating owner password and removes legacy journal
+      const { createServer } = await import('node:http')
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      const execFileAsync = promisify(execFile)
+      const liveRedisOwner = {
+        id: 'bo_owner_01',
+        name: 'Project Owner',
+        username: 'owner',
+        email: 'owner@acme.example',
+        role: 'superadmin',
+        passwordHash: legacyHash,
+        mustChangePassword: true,
+        totpEnabled: false,
+        totpIssuer: 'Acme Backoffice',
+        totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
+        recoveryCodeHashes: [],
+        passkeys: [],
+        phoneE164: '',
+        verifiedPhoneChannels: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }
+      const mockRedis = createServer((req, res) => {
+        res.setHeader('Content-Type', 'application/json')
+        if (req.url === '/pipeline') {
+          res.end(
+            JSON.stringify([
+              { result: ['bo_owner_01', JSON.stringify(liveRedisOwner)] },
+              { result: [] },
+            ])
+          )
+          return
+        }
+        res.end(JSON.stringify({ result: 'OK' }))
+      })
+      await new Promise<void>((r) => mockRedis.listen(0, '127.0.0.1', () => r()))
+      try {
+        const addr = mockRedis.address()
+        const port = typeof addr === 'object' && addr ? addr.port : 0
+        writeFileSync(
+          legacyJournalPath,
+          JSON.stringify({
+            operationId: 'legacy-op-redis-1',
+            ownerId: 'bo_owner_01',
+            ownerEmail: 'owner@acme.example',
+            tempPassword: 'LegacyRecoveredPassword123',
+            passwordHash: legacyHash,
+            totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
+            createdAtMs: Date.now(),
+          }),
+          'utf8'
+        )
+        await execFileAsync(process.execPath, [bootScript, '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          env: {
+            ...process.env,
+            UPSTASH_REDIS_REST_URL: `http://127.0.0.1:${port}`,
+            UPSTASH_REDIS_REST_TOKEN: 'test-token',
+          },
+        })
+      } finally {
+        await new Promise<void>((r) => mockRedis.close(() => r()))
+      }
+      assert.equal(existsSync(legacyJournalPath), false, 'legacy ad05d8e journal must be removed after Redis reconciliation')
+      assert.equal(existsSync(hashedRootJournalPath), false, 'migrated root journal must be cleaned up after reconciliation')
+      const committed = JSON.parse(readFileSync(customStoreAbs, 'utf8')) as {
+        staff: Array<{ email: string; passwordHash: string }>
+      }
+      assert.equal(
+        committed.staff[0]?.passwordHash,
+        legacyHash,
+        'Redis rerun must reconcile legacy ad05d8e journal passwordHash instead of rotating'
+      )
+
+      // 9. Verify sessionServer commits STAFF_STORE_PATH first and reconciles unspent recovery code hashes against sidecar receipts
+      const sessionFiles = boScaffoldMod.buildRunnableBackofficeAppFiles({
+        brandName: 'Acme',
+        repoName: 'acme-app',
+        description: 'Acme Backoffice',
+        defaultTheme: 'dark',
+        backofficeOrigin: 'https://backoffice.acme.example',
+        prodOrigin: 'https://acme.example',
+        shadcn: createDefaultShadcnConfiguration(),
+      })
+      const sessionServerSrc =
+        sessionFiles.find(([p]) => p === 'apps/backoffice/lib/backoffice-session-server.ts')?.[1] || ''
+      const staffRenameIdx = sessionServerSrc.indexOf('renameSync(staffTmp, STAFF_STORE_PATH)')
+      const mfaRenameIdx = sessionServerSrc.indexOf('renameSync(mfaTmp, MFA_STATE_STORE_PATH)')
+      const waRenameIdx = sessionServerSrc.indexOf('renameSync(waTmp, WEBAUTHN_STORE_PATH)')
+      assert.ok(staffRenameIdx > 0 && mfaRenameIdx > staffRenameIdx && waRenameIdx > mfaRenameIdx)
+      assert.ok(sessionServerSrc.includes('const hasUnspentCodeInStaff = liveAccount.recoveryCodeHashes.some('))
+      assert.ok(sessionServerSrc.includes('assertStaffStoreExcludedFromDockerContext(WORKSPACE_ROOT, STAFF_STORE_PATH)'))
+    } finally {
+      rmSync(bootDir, { recursive: true, force: true })
+    }
   } finally {
     rmSync(repoDir, { recursive: true, force: true })
   }

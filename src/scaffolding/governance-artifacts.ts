@@ -1326,7 +1326,9 @@ changelog:
             path: '.dockerignore',
             category: 'config',
             description: 'Excludes secrets, git metadata, and local build caches from Docker build context.',
-            content: buildBackendDockerignoreContent()
+            content: buildBackendDockerignoreContent({
+              backofficeStaffStorePath: cfg.backofficeStaffStorePath
+            })
           },
           {
             path: 'coolify.compose.yaml',
