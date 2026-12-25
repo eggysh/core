@@ -4958,6 +4958,52 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
         assert.equal(existsSync(join(hashBootDir, 'data', 'staff # prod.json')), true)
         assert.equal(existsSync(join(hashBootDir, 'data', 'staff')), false)
 
+        // 10b. Bootstrap readDotEnv must NEVER load inactive-environment Upstash credentials (neither dev<-prod nor prod<-dev)
+        writeFileSync(
+          join(hashBootDir, '.env.production'),
+          'UPSTASH_REDIS_REST_URL=http://127.0.0.1:1\nUPSTASH_REDIS_REST_TOKEN=wrong-prod-tok\n',
+          'utf8'
+        )
+        writeFileSync(
+          join(hashBootDir, 'apps', 'backoffice', '.env.production'),
+          'UPSTASH_REDIS_REST_URL=http://127.0.0.1:1\nUPSTASH_REDIS_REST_TOKEN=wrong-prod-app-tok\n',
+          'utf8'
+        )
+        execFileSync(process.execPath, [hashBootScript, '--email', 'owner@acme.example'], {
+          cwd: hashBootDir,
+          stdio: 'pipe',
+          env: {
+            ...process.env,
+            NODE_ENV: 'development',
+            UPSTASH_REDIS_REST_URL: '',
+            UPSTASH_REDIS_REST_TOKEN: '',
+          },
+        })
+        rmSync(join(hashBootDir, '.env.production'), { force: true })
+        rmSync(join(hashBootDir, 'apps', 'backoffice', '.env.production'), { force: true })
+        writeFileSync(
+          join(hashBootDir, '.env.development'),
+          'UPSTASH_REDIS_REST_URL=http://127.0.0.1:1\nUPSTASH_REDIS_REST_TOKEN=wrong-dev-tok\n',
+          'utf8'
+        )
+        writeFileSync(
+          join(hashBootDir, 'apps', 'backoffice', '.env.development'),
+          'UPSTASH_REDIS_REST_URL=http://127.0.0.1:1\nUPSTASH_REDIS_REST_TOKEN=wrong-dev-app-tok\n',
+          'utf8'
+        )
+        execFileSync(process.execPath, [hashBootScript, '--production', '--email', 'owner@acme.example'], {
+          cwd: hashBootDir,
+          stdio: 'pipe',
+          env: {
+            ...process.env,
+            NODE_ENV: 'production',
+            UPSTASH_REDIS_REST_URL: '',
+            UPSTASH_REDIS_REST_TOKEN: '',
+          },
+        })
+        rmSync(join(hashBootDir, '.env.development'), { force: true })
+        rmSync(join(hashBootDir, 'apps', 'backoffice', '.env.development'), { force: true })
+
         // 11. Leaf symlink inside Docker build context pointing outside must be rejected by both bootstrap and verify-security.mjs
         const outsideDir = mkdtempSync(join(tmpdir(), 'eggy-outside-store-'))
         try {
