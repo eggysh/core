@@ -3953,11 +3953,12 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(sessionServer, /MFA_STATE_STORE_PATH/)
     assert.match(sessionServer, /loadLocalMfaReplayStateFromDisk/)
     assert.match(sessionServer, /loadLocalMfaReplayStateFromDisk\(isStrictDurable\)\n\s+loadLocalWebauthnPasskeysFromDisk\(isStrictDurable\)/)
-    assert.match(sessionServer, /assertHeld\(\)\n\s+writeFileAtomicSync\(STAFF_STORE_PATH, serializeStaffState\(\)\)\n\s+assertHeld\(\)\n\s+writeFileAtomicSync\(MFA_STATE_STORE_PATH, serializeMfaReplayState\(\)\)/)
+    assert.match(sessionServer, /commitLocalStaffAndSidecarsSync/)
+    assert.match(sessionServer, /ERR_TOTP_SECRET_INVALID/)
     assert.match(sessionServer, /rec\.expiresAtMs <= nowMs \|\| removedStaffIds\.has\(rec\.staffId\)/)
     assert.match(sessionServer, /stripped\.length >= 2 && \/\^\[A-Z2-7\]\+\$\/i\.test\(stripped\) \? stripped\.toUpperCase\(\) : ''/)
     assert.equal(sessionServer.includes('eggy-backoffice-totp-fallback'), false)
-    assert.match(sessionServer, /liveAccount\.totpEnabled && verifyTotpCode\(/)
+    assert.match(sessionServer, /derivedTotpSecret && verifyTotpCode\(/)
     assert.match(sessionServer, /APP_URL: configuredBackofficeUrl/)
     assert.match(sessionServer, /cutoff !== undefined && parsed\.issuedAtMs !== undefined && parsed\.issuedAtMs <= cutoff/)
     assert.match(sessionServer, /\[\^?0-9a-f\]\+\$\/i/)
@@ -3966,9 +3967,12 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(bootstrapScriptSource, /if type\(liveRec\['totpSecretHex'\]\) ~= 'string' or liveRec\['totpSecretHex'\] == '' then/)
     assert.match(bootstrapScriptSource, /redisRawById\.has\(pendingOwnerId\)/)
     assert.match(bootstrapScriptSource, /canRollbackSafely/)
+    assert.match(bootstrapScriptSource, /currentJournal\?\.operationId === activeJournalOperationId/)
     const { buildVerifySecurityScriptMjs } = await import('../src/blueprints/autopilot-and-tests.ts')
     const verifySecScript = buildVerifySecurityScriptMjs('acme-app')
     assert.match(verifySecScript, /FORBIDDEN_TRACKED_RUNTIME_STORE_RE/)
+    assert.match(verifySecScript, /collectConfiguredStaffStoreRelPaths/)
+    assert.match(verifySecScript, /git ls-files failed; tracked-file checks could not run\./)
     assert.match(verifySecScript, /eggy-backoffice-staff/)
 
     // Live-PID lock older than 30s must NOT be broken by bootstrap (prevents overwriting a resumed owner/runtime write)
@@ -4596,5 +4600,46 @@ test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with rev
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
     rmSync(bootDir, { recursive: true, force: true })
+  }
+})
+
+test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE_STAFF_STORE_PATH & sidecars without false positives on directory suffixes', async () => {
+  const { chmodSync, mkdirSync } = await import('node:fs')
+  const { buildVerifySecurityScriptMjs } = await import('../src/blueprints/autopilot-and-tests.ts')
+  const { buildPreCommitHookContent } = await import('../src/scaffolding/workflows-and-hooks.ts')
+  const repoDir = mkdtempSync(join(tmpdir(), 'eggy-custom-staff-store-guard-'))
+  try {
+    mkdirSync(join(repoDir, 'scripts'), { recursive: true })
+    mkdirSync(join(repoDir, '.githooks'), { recursive: true })
+    mkdirSync(join(repoDir, 'data'), { recursive: true })
+    mkdirSync(join(repoDir, '.eggy-backoffice-staff.json.old'), { recursive: true })
+    writeFileSync(join(repoDir, 'scripts', 'verify-security.mjs'), buildVerifySecurityScriptMjs('demo-app'), 'utf8')
+    const hookPath = join(repoDir, '.githooks', 'pre-commit')
+    writeFileSync(hookPath, buildPreCommitHookContent(['main', 'dev', 'hotfix', 'release']), 'utf8')
+    chmodSync(hookPath, 0o755)
+    writeFileSync(join(repoDir, '.env'), 'BACKOFFICE_STAFF_STORE_PATH=data/backoffice-staff.json\n', 'utf8')
+    writeFileSync(join(repoDir, '.eggy-backoffice-staff.json.old', 'README.md'), '# docs\n', 'utf8')
+    writeFileSync(join(repoDir, 'data', 'backoffice-staff.json'), '{"staff":[]}\n', 'utf8')
+    writeFileSync(join(repoDir, 'data', 'backoffice-staff.json.mfa.json'), '{}\n', 'utf8')
+
+    execFileSync('git', ['init', '-b', 'feat/custom-store'], { cwd: repoDir, stdio: 'pipe' })
+    execFileSync('git', ['config', 'user.email', 'test@eggy.example'], { cwd: repoDir, stdio: 'pipe' })
+    execFileSync('git', ['config', 'user.name', 'Eggy Test'], { cwd: repoDir, stdio: 'pipe' })
+
+    // 1. Directory suffix (.eggy-backoffice-staff.json.old/README.md) must NOT false-positive
+    execFileSync('git', ['add', '.eggy-backoffice-staff.json.old/README.md'], { cwd: repoDir, stdio: 'pipe' })
+    execFileSync(process.execPath, [join(repoDir, 'scripts', 'verify-security.mjs')], { cwd: repoDir, stdio: 'pipe' })
+    execFileSync(hookPath, [], { cwd: repoDir, stdio: 'pipe', env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' } })
+
+    // 2. Configured BACKOFFICE_STAFF_STORE_PATH and its sidecar must be blocked by BOTH pre-commit and verify-security.mjs
+    execFileSync('git', ['add', '-f', 'data/backoffice-staff.json.mfa.json'], { cwd: repoDir, stdio: 'pipe' })
+    assert.throws(() => {
+      execFileSync(hookPath, [], { cwd: repoDir, stdio: 'pipe', env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' } })
+    }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+    assert.throws(() => {
+      execFileSync(process.execPath, [join(repoDir, 'scripts', 'verify-security.mjs')], { cwd: repoDir, stdio: 'pipe' })
+    }, /local runtime staff\/session\/telemetry store must never be tracked in Git/)
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true })
   }
 })

@@ -1157,11 +1157,54 @@ if [ -n "$added_lines" ] && command -v node >/dev/null 2>&1; then
   fi
 fi
 
-sensitive_files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRT | grep -Ei '(^|/)(\\.env(\\..+)?|[^/]+\\.env|\\.dev\\.vars|master\\.key|\\.netrc|\\.pypirc|\\.git-credentials|\\.htpasswd|kubeconfig|\\.eggy-local-session\\.enc|\\.eggy-backoffice-staff\\.json(\\..+)?|\\.eggy-platform-telemetry\\.json|(credentials|auth)\\.json|[^/]*(service-account|firebase-adminsdk)[^/]*\\.json|[^/]*\\.(pem|key|p8|p12|pfx|keystore|jks|kdbx|ovpn|ppk|tfstate)|[^/]*\\.tfstate\\.backup|id_(rsa|dsa|ed25519|ed25519_sk|ecdsa|ecdsa_sk))$' | grep -Eiv '(^|/)(\\.env|[^/]+\\.env)\\.(example|sample|template)$' || true)
+sensitive_files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRT | grep -Ei '(^|/)(\\.env(\\..+)?|[^/]+\\.env|\\.dev\\.vars|master\\.key|\\.netrc|\\.pypirc|\\.git-credentials|\\.htpasswd|kubeconfig|\\.eggy-local-session\\.enc|\\.eggy-backoffice-staff\\.json(\\.[^/]+)?|\\.eggy-platform-telemetry\\.json|(credentials|auth)\\.json|[^/]*(service-account|firebase-adminsdk)[^/]*\\.json|[^/]*\\.(pem|key|p8|p12|pfx|keystore|jks|kdbx|ovpn|ppk|tfstate)|[^/]*\\.tfstate\\.backup|id_(rsa|dsa|ed25519|ed25519_sk|ecdsa|ecdsa_sk))$' | grep -Eiv '(^|/)(\\.env|[^/]+\\.env)\\.(example|sample|template)$' || true)
 if [ -n "$sensitive_files" ]; then
   echo "eggy: refusing to commit sensitive files:" >&2
   echo "$sensitive_files" >&2
   exit 1
+fi
+
+staged_files=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRT || true)
+if [ -n "$staged_files" ]; then
+  custom_store_hits=""
+  if command -v node >/dev/null 2>&1; then
+    custom_store_hits=$(printf '%s\\n' "$staged_files" | node -e 'const fs=require("node:fs"),path=require("node:path");const root=process.cwd(),rels=new Set();const add=(v)=>{const t=String(v||"").trim().replace(/^["\\x27]|["\\x27]$/g,"").trim();if(!t)return;const r=path.relative(root,path.resolve(root,t)).replace(/\\\\/g,"/");if(r&&r!=="."&&r!==".."&&!r.startsWith("../")&&!path.isAbsolute(r))rels.add(r);};add(process.env.BACKOFFICE_STAFF_STORE_PATH);for(const f of [".env",".env.local","apps/backoffice/.env","apps/backoffice/.env.local"]){const p=path.join(root,f);if(!fs.existsSync(p))continue;for(const line of fs.readFileSync(p,"utf8").split(/\\r?\\n/)){const s=line.trim();if(!s||s.startsWith("#"))continue;const m=/^(?:export\\s+)?BACKOFFICE_STAFF_STORE_PATH\\s*=\\s*(.*)$/.exec(s);if(m){const v=m[1].trim();add((v.startsWith("\\"")&&v.endsWith("\\""))||(v.startsWith("\\x27")&&v.endsWith("\\x27"))?v.slice(1,-1):v.replace(/\\s+#.*$/,""));}}}if(rels.size===0)process.exit(0);let d="";process.stdin.on("data",(c)=>{d+=c;});process.stdin.on("end",()=>{const hits=d.split(/\\r?\\n/).filter(Boolean).filter((f)=>{const n=f.replace(/\\\\/g,"/");for(const c of rels){if(n===c||(n.startsWith(c+".")&&!n.slice(c.length+1).includes("/")))return true;}return false;});if(hits.length)process.stdout.write(hits.join("\\n"));});' || true)
+  else
+    cfg_paths="\${BACKOFFICE_STAFF_STORE_PATH:-}"
+    for envf in .env .env.local apps/backoffice/.env apps/backoffice/.env.local; do
+      if [ -f "$envf" ]; then
+        val=$(grep -E '^[[:space:]]*(export[[:space:]]+)?BACKOFFICE_STAFF_STORE_PATH[[:space:]]*=' "$envf" | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/^["'"'"']//; s/["'"'"']$//; s|^\\./||' || true)
+        [ -n "$val" ] && cfg_paths="$cfg_paths
+$val"
+      fi
+    done
+    while IFS= read -r cfg_p; do
+      cfg_p=$(printf '%s' "$cfg_p" | sed -E 's|^\\./||')
+      [ -z "$cfg_p" ] && continue
+      case "$cfg_p" in /*|../*|..) continue ;; esac
+      while IFS= read -r sf; do
+        [ -z "$sf" ] && continue
+        case "$sf" in
+          "$cfg_p"|"$cfg_p".*)
+            suffix="\${sf#"$cfg_p".}"
+            if [ "$sf" = "$cfg_p" ] || [ "\${suffix#*/}" = "$suffix" ]; then
+              custom_store_hits="$custom_store_hits
+$sf"
+            fi
+            ;;
+        esac
+      done <<EOF
+$staged_files
+EOF
+    done <<EOF
+$cfg_paths
+EOF
+  fi
+  if [ -n "$custom_store_hits" ]; then
+    echo "eggy: refusing to commit configured BACKOFFICE_STAFF_STORE_PATH or sidecar files:" >&2
+    printf '%s\\n' "$custom_store_hits" >&2
+    exit 1
+  fi
 fi
 
 if [ "\${EGGY_VERIFIERS_ALREADY_RAN:-0}" != "1" ]; then
