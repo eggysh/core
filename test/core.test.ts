@@ -4499,7 +4499,7 @@ test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with rev
       }),
       'utf8'
     )
-    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
       cwd: bootDir,
       encoding: 'utf8',
       env: {
@@ -4555,7 +4555,7 @@ test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with rev
       }),
       'utf8'
     )
-    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
       cwd: bootDir,
       encoding: 'utf8',
       env: {
@@ -4590,7 +4590,7 @@ test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with rev
       }),
       'utf8'
     )
-    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example', '--reset'], {
+    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example', '--reset'], {
       cwd: bootDir,
       encoding: 'utf8',
       env: {
@@ -4608,6 +4608,107 @@ test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with rev
       staleOldTotp,
       '--reset must rotate to a brand-new totpSecretHex instead of inheriting pre-reset pending-owner.json secret'
     )
+
+    // 4. Local-only bootstrap & provisioner (--no-vercel) must NEVER touch hosted Upstash Redis or delete an active hosted journal,
+    //    and --production --defer-journal-cleanup retains the journal across retries until --complete-journal completes Vercel handoff
+    const deferRes1 = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--production', '--defer-journal-cleanup', '--email', 'owner@acme.example'],
+      {
+        cwd: bootDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          UPSTASH_REDIS_REST_URL: upstashUrl,
+          UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+          BACKOFFICE_VPN_HEADER_SECRET: 'v'.repeat(48),
+          RESEND_API_KEY: '',
+        },
+      }
+    )
+    const deferJson1 = JSON.parse(deferRes1.stdout.trim().split(/\r?\n/).pop() || '{}') as {
+      journalOperationId?: string
+      pendingJournalRetained?: boolean
+    }
+    assert.equal(evalCount, 3, 'first --production --defer-journal-cleanup run commits once to Upstash')
+    assert.equal(deferJson1.pendingJournalRetained, true, 'deferred journal must remain on disk until Vercel sync finishes')
+    assert.ok(deferJson1.journalOperationId && deferJson1.journalOperationId.length > 0)
+    assert.equal(existsSync(pendingPath), true)
+    const committedEnvBeforeRetry = readFileSync(ownerEnvPath, 'utf8')
+
+    // Local-only bootstrap (without --production) & provision --no-vercel must make ZERO Upstash calls and leave pendingPath intact
+    const provScriptPath = join(bootDir, 'scripts', 'provision-backoffice.mjs')
+    mkdirSync(join(bootDir, 'scripts'), { recursive: true })
+    writeFileSync(join(bootDir, 'scripts', 'bootstrap-backoffice-owner.mjs'), readFileSync(scriptPath, 'utf8'), 'utf8')
+    writeFileSync(
+      provScriptPath,
+      boScaffoldMod.buildBackofficeProvisionScriptMjs({
+        brandName: 'Acme',
+        repoName: 'acme-app',
+        backofficeOrigin: 'https://backoffice.acme.example',
+      }),
+      'utf8'
+    )
+    const evalCountBeforeLocal = evalCount
+    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: upstashUrl,
+        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+        RESEND_API_KEY: '',
+      },
+    })
+    await execFileAsync(process.execPath, [provScriptPath, '--no-vercel', '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: upstashUrl,
+        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+        RESEND_API_KEY: '',
+      },
+    })
+    assert.equal(evalCount, evalCountBeforeLocal, 'local-only bootstrap and --no-vercel provisioning must NEVER write to hosted Upstash Redis')
+    assert.equal(existsSync(pendingPath), true, 'local-only runs must preserve pending hosted Vercel handoff journal')
+
+    // Retrying --production --defer-journal-cleanup (simulating interrupted Vercel sync retry) must NOT rotate Redis again
+    const deferRes2 = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--production', '--defer-journal-cleanup', '--email', 'owner@acme.example'],
+      {
+        cwd: bootDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          UPSTASH_REDIS_REST_URL: upstashUrl,
+          UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+          RESEND_API_KEY: '',
+        },
+      }
+    )
+    const deferJson2 = JSON.parse(deferRes2.stdout.trim().split(/\r?\n/).pop() || '{}') as {
+      journalOperationId?: string
+    }
+    assert.equal(evalCount, 3, 'retrying deferred Vercel handoff must reconcile from pending journal with ZERO extra Redis EVALs')
+    assert.equal(deferJson2.journalOperationId, deferJson1.journalOperationId)
+    assert.equal(
+      readFileSync(ownerEnvPath, 'utf8'),
+      committedEnvBeforeRetry,
+      'reconciled retry must restore the exact committed passwordHash, tempPassword, and vpnSecret'
+    )
+
+    // Completing the Vercel handoff via --complete-journal removes pendingPath cleanly
+    await execFileAsync(
+      process.execPath,
+      [scriptPath, '--production', '--complete-journal', deferJson1.journalOperationId!],
+      {
+        cwd: bootDir,
+        encoding: 'utf8',
+      }
+    )
+    assert.equal(existsSync(pendingPath), false, '--complete-journal must remove pending journal after Vercel sync completes')
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
     rmSync(bootDir, { recursive: true, force: true })
@@ -4828,7 +4929,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
         }),
         'utf8'
       )
-      execFileSync(process.execPath, [bootScript, '--email', 'owner@acme.example'], {
+      execFileSync(process.execPath, [bootScript, '--production', '--email', 'owner@acme.example'], {
         cwd: bootDir,
         stdio: 'pipe',
       })
@@ -4890,7 +4991,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           }),
           'utf8'
         )
-        await execFileAsync(process.execPath, [bootScript, '--email', 'owner@acme.example'], {
+        await execFileAsync(process.execPath, [bootScript, '--production', '--email', 'owner@acme.example'], {
           cwd: bootDir,
           env: {
             ...process.env,
