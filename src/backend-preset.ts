@@ -738,6 +738,9 @@ export function buildBackendDockerignoreContent(): string {
 .eggy-local-session.enc
 .eggy-backoffice-staff.json
 .eggy-backoffice-staff.json.*
+**/.eggy-backoffice-staff.json
+**/.eggy-backoffice-staff.json.*
+**/*.pending-owner.json
 .eggy-platform-telemetry.json
 *.pem
 *.key

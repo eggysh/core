@@ -3954,6 +3954,7 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(sessionServer, /loadLocalMfaReplayStateFromDisk/)
     assert.match(sessionServer, /loadLocalMfaReplayStateFromDisk\(isStrictDurable\)\n\s+loadLocalWebauthnPasskeysFromDisk\(isStrictDurable\)/)
     assert.match(sessionServer, /commitLocalStaffAndSidecarsSync/)
+    assert.match(sessionServer, /new AggregateError\(/)
     assert.match(sessionServer, /ERR_TOTP_SECRET_INVALID/)
     assert.match(sessionServer, /rec\.expiresAtMs <= nowMs \|\| removedStaffIds\.has\(rec\.staffId\)/)
     assert.match(sessionServer, /stripped\.length >= 2 && \/\^\[A-Z2-7\]\+\$\/i\.test\(stripped\) \? stripped\.toUpperCase\(\) : ''/)
@@ -3968,6 +3969,11 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(bootstrapScriptSource, /redisRawById\.has\(pendingOwnerId\)/)
     assert.match(bootstrapScriptSource, /canRollbackSafely/)
     assert.match(bootstrapScriptSource, /currentJournal\?\.operationId === activeJournalOperationId/)
+    assert.match(bootstrapScriptSource, /\.pending-owner\.\$\{createHash\('sha256'\)/)
+    const { buildBackendDockerignoreContent } = await import('../src/backend-preset.ts')
+    const backendDockerignore = buildBackendDockerignoreContent()
+    assert.match(backendDockerignore, /^\*\*\/\*\.pending-owner\.json$/m)
+    assert.match(backendDockerignore, /^\*\*\/\.eggy-backoffice-staff\.json\.\*$/m)
     const { buildVerifySecurityScriptMjs } = await import('../src/blueprints/autopilot-and-tests.ts')
     const verifySecScript = buildVerifySecurityScriptMjs('acme-app')
     assert.match(verifySecScript, /FORBIDDEN_TRACKED_RUNTIME_STORE_RE/)
@@ -4633,6 +4639,54 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
 
     // 2. Configured BACKOFFICE_STAFF_STORE_PATH and its sidecar must be blocked by BOTH pre-commit and verify-security.mjs
     execFileSync('git', ['add', '-f', 'data/backoffice-staff.json.mfa.json'], { cwd: repoDir, stdio: 'pipe' })
+    assert.throws(() => {
+      execFileSync(hookPath, [], { cwd: repoDir, stdio: 'pipe', env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' } })
+    }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+    assert.throws(() => {
+      execFileSync(process.execPath, [join(repoDir, 'scripts', 'verify-security.mjs')], { cwd: repoDir, stdio: 'pipe' })
+    }, /local runtime staff\/session\/telemetry store must never be tracked in Git/)
+
+    // 3. Both Node branch AND no-Node POSIX shell fallback must normalize absolute in-repo paths (including macOS /var -> /private/var symlinks) & parent-segment paths, and allow outside-repo paths
+    const noNodePath = '/usr/bin:/bin'
+    writeFileSync(join(repoDir, '.env'), `BACKOFFICE_STAFF_STORE_PATH=${join(repoDir, 'data', 'backoffice-staff.json')}\n`, 'utf8')
+    assert.throws(() => {
+      execFileSync(hookPath, [], {
+        cwd: repoDir,
+        stdio: 'pipe',
+        env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+      })
+    }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+    assert.throws(() => {
+      execFileSync(process.execPath, [join(repoDir, 'scripts', 'verify-security.mjs')], { cwd: repoDir, stdio: 'pipe' })
+    }, /local runtime staff\/session\/telemetry store must never be tracked in Git/)
+    assert.throws(() => {
+      execFileSync(hookPath, [], {
+        cwd: repoDir,
+        stdio: 'pipe',
+        env: { PATH: noNodePath, HOME: process.env.HOME || repoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+      })
+    }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+    writeFileSync(join(repoDir, '.env'), 'BACKOFFICE_STAFF_STORE_PATH=apps/../data/backoffice-staff.json\n', 'utf8')
+    assert.throws(() => {
+      execFileSync(hookPath, [], {
+        cwd: repoDir,
+        stdio: 'pipe',
+        env: { PATH: noNodePath, HOME: process.env.HOME || repoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+      })
+    }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+    writeFileSync(join(repoDir, '.env'), 'BACKOFFICE_STAFF_STORE_PATH=/var/lib/eggy/outside-staff.json\n', 'utf8')
+    execFileSync(hookPath, [], {
+      cwd: repoDir,
+      stdio: 'pipe',
+      env: { PATH: noNodePath, HOME: process.env.HOME || repoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+    })
+
+    // 4. Next.js .env.production configured BACKOFFICE_STAFF_STORE_PATH must be blocked by BOTH pre-commit and verify-security.mjs
+    mkdirSync(join(repoDir, 'prod-store'), { recursive: true })
+    writeFileSync(join(repoDir, 'prod-store', 'staff.json'), '{"staff":[]}\n', 'utf8')
+    writeFileSync(join(repoDir, '.env.production'), 'BACKOFFICE_STAFF_STORE_PATH=prod-store/staff.json\n', 'utf8')
+    execFileSync('git', ['reset', '--', 'data/backoffice-staff.json.mfa.json'], { cwd: repoDir, stdio: 'pipe' })
+    execFileSync('git', ['add', '-f', 'prod-store/staff.json'], { cwd: repoDir, stdio: 'pipe' })
     assert.throws(() => {
       execFileSync(hookPath, [], { cwd: repoDir, stdio: 'pipe', env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' } })
     }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
