@@ -586,19 +586,43 @@ export function buildCodeRabbitYamlContent(options: {
 language: "en-US"
 early_access: false
 reviews:
-  profile: "chill"
-  request_changes_workflow: ${isProCapable ? 'true' : 'false'}
+  profile: "quiet"
+  auto_approvals:
+    enabled: ${isProCapable ? 'true' : 'false'}${
+      isProCapable
+        ? '\n    min_blocking_severity: "major"\n    approve_on_skipped_review: true'
+        : ''
+    }
   high_level_summary: true
   poem: false
   review_status: true
-  collapse_walkthrough: false
+  collapse_walkthrough: true
+  abort_on_close: true
+  path_filters:
+    - "!**/dist/**"
+    - "!**/.next/**"
+    - "!**/coverage/**"
+    - "!**/pnpm-lock.yaml"
+    - "!**/package-lock.json"
+    - "!**/yarn.lock"
   auto_review:
     enabled: true
     drafts: ${reviewer.reviewDrafts ? 'true' : 'false'}
     base_branches:
 ${uniqueBranchPatterns.join('\n')}
+  tools:
+    dotenvLint:
+      enabled: false
+    languagetool:
+      enabled: false
 chat:
   auto_reply: true
+knowledge_base:
+  code_guidelines:
+    enabled: true
+  learnings:
+    scope: "global"
+  automatic_linking_mode: "auto"
 `
 }
 

@@ -17,7 +17,10 @@ import {
   parseEd25519SigningPrivateKey,
   resolveCloudTagSignerConfig,
 } from '../src/cloud-tag-signer.ts'
-import { buildFeaturesGuideMarkdown } from '../src/features-preset.ts'
+import {
+  buildCodeRabbitYamlContent,
+  buildFeaturesGuideMarkdown,
+} from '../src/features-preset.ts'
 import * as DistributionModule from '../src/distribution/index.ts'
 import * as EnumsModule from '../src/enums/index.ts'
 import {
@@ -3829,8 +3832,36 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.equal(deduped.staff.length, 2)
     assert.equal(deduped.staff[0]?.id, 'bo_owner_01')
     assert.equal(deduped.staff[0]?.email, 'old@acme.example')
-    assert.equal(deduped.staff[1]?.id, 'bo_staff_2')
+    assert.equal(deduped.staff[1]?.id, 'bo_staff_1')
     assert.equal(deduped.staff[1]?.email, 'analyst@acme.example')
+
+    // Generated IDs never collide with an existing bo_staff_1 entry
+    writeFileSync(
+      storePath,
+      JSON.stringify([
+        { id: 'bo_staff_1', email: 'first@acme.example', role: 'support', passwordHash: 'scrypt$16384$8$1$00$00' },
+        { email: 'second@acme.example', role: 'support', passwordHash: 'scrypt$16384$8$1$11$11' },
+      ]),
+      'utf8'
+    )
+    execFileSync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+    })
+    const noCollision = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<{ id: string; email: string }>
+    }
+    const ids = noCollision.staff.map((s) => s.id)
+    assert.equal(new Set(ids).size, noCollision.staff.length)
+    assert.ok(ids.includes('bo_staff_1'))
+    assert.ok(ids.includes('bo_staff_2'))
+
+    // Scaffold MFA verification must bind pending challenge cookie and require explicit staffId in createStaffSessionId
+    assert.match(sessionServer, /verifyAndCompleteStaffMfaChallenge/)
+    assert.match(sessionServer, /export function createStaffSessionId\(staffId: string\): string/)
+    assert.match(authRoute, /setBackofficeMfaChallengeCookie\(res, staff\)/)
+    assert.match(authRoute, /verifyAndCompleteStaffMfaChallenge\(rawChallenge, code\)/)
+    assert.match(authRoute, /createStaffSessionId\(verifiedStaffId\)/)
 
     // Unreadable/corrupted staff store aborts without overwriting existing file
     writeFileSync(storePath, '{corrupted', 'utf8')
@@ -3845,4 +3876,61 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   } finally {
     rmSync(bootDir, { recursive: true, force: true })
   }
+})
+
+test('buildCodeRabbitYamlContent and core .coderabbit.yaml use quiet major-blocking v2 auto-approvals without deprecated keys', () => {
+  const proYaml = buildCodeRabbitYamlContent({
+    reviewer: { provider: 'coderabbit', plan: 'free', reviewDrafts: false },
+    mainBranch: 'main',
+    devBranch: 'dev',
+    releaseBranch: 'release/v*',
+    hotfixBranch: 'hotfix/v*',
+    isPublic: true,
+  })
+  assert.match(proYaml, /profile:\s*"quiet"/)
+  assert.match(proYaml, /auto_approvals:\n\s+enabled:\s*true\n\s+min_blocking_severity:\s*"major"\n\s+approve_on_skipped_review:\s*true/)
+  assert.match(proYaml, /collapse_walkthrough:\s*true/)
+  assert.match(proYaml, /abort_on_close:\s*true/)
+  assert.match(proYaml, /\^release\/v\.\+\$/)
+  assert.match(proYaml, /\^hotfix\/v\.\+\$/)
+  assert.match(proYaml, /dotenvLint:\n\s+enabled:\s*false/)
+  assert.match(proYaml, /languagetool:\n\s+enabled:\s*false/)
+  assert.match(proYaml, /learnings:\n\s+scope:\s*"global"/)
+  assert.doesNotMatch(proYaml, /request_changes_workflow/)
+
+  const privateFreeYaml = buildCodeRabbitYamlContent({
+    reviewer: { provider: 'coderabbit', plan: 'free', reviewDrafts: false },
+    mainBranch: 'main',
+    devBranch: 'dev',
+    isPublic: false,
+  })
+  assert.match(privateFreeYaml, /auto_approvals:\n\s+enabled:\s*false/)
+  assert.doesNotMatch(privateFreeYaml, /min_blocking_severity/)
+
+  const repoCrYaml = readFileSync(join(process.cwd(), '.coderabbit.yaml'), 'utf8')
+  assert.match(repoCrYaml, /profile:\s*"quiet"/)
+  assert.match(repoCrYaml, /min_blocking_severity:\s*"major"/)
+  assert.match(repoCrYaml, /\^release\/v\.\+\$/)
+  assert.match(repoCrYaml, /\^hotfix\/v\.\+\$/)
+  assert.doesNotMatch(repoCrYaml, /request_changes_workflow/)
+  assert.doesNotMatch(repoCrYaml, /eggysh\/platform/)
+})
+
+test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1 opt-in and supports --allow-cgnat-asn', async () => {
+  const boScaffoldMod = await import('../src/blueprints/backoffice-scaffold.ts')
+  const provSrc = boScaffoldMod.buildBackofficeProvisionScriptMjs({
+    brandName: 'Acme',
+    repoName: 'acme-app',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  const blueprintMd = boScaffoldMod.buildBackofficeBlueprintMarkdown({
+    brandName: 'Acme',
+    repoName: 'acme-app',
+    presetCode: 'b44FiwNyC',
+    defaultTheme: 'dark',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(provSrc, /--allow-cgnat-asn/)
+  assert.match(blueprintMd, /BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1/)
+  assert.match(blueprintMd, /--allow-cgnat-asn/)
 })
