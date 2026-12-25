@@ -3931,17 +3931,12 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'analyst@acme.example')?.totpEnabled, true)
     assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'cto@acme.example')?.id, 'bo_cto_99')
 
-    // Bootstrap script must pre-read Upstash Redis /pipeline, fail-closed on retired IDs, enforce CAS & pending-owner journal reconciliation, and preserve live-PID locks
+    // Bootstrap script must keep hosted Upstash Redis untouched (local-file only), reject local bootstrap when Upstash credentials are active, and preserve live-PID locks & atomic rollback
     const bootstrapScriptSource = readFileSync(scriptPath, 'utf8')
-    assert.match(bootstrapScriptSource, /\/pipeline/)
-    assert.match(bootstrapScriptSource, /ERR_OWNER_ID_ALREADY_RETIRED/)
-    assert.match(bootstrapScriptSource, /ERR_BOOTSTRAP_STALE_READ/)
-    assert.match(bootstrapScriptSource, /ERR_OWNER_ID_CONFLICT/)
-    assert.match(bootstrapScriptSource, /pending-owner\.json/)
+    assert.doesNotMatch(bootstrapScriptSource, /\/pipeline/)
+    assert.doesNotMatch(bootstrapScriptSource, /bo:staff:accounts/)
+    assert.doesNotMatch(bootstrapScriptSource, /pending-owner\.json/)
     assert.match(bootstrapScriptSource, /hasValidOwnerPid \? isLockPidDead\(ownerPid\) : ageMs > 30000/)
-    assert.match(bootstrapScriptSource, /string\.match\(eid, '\^bo_owner_%d\+\$'\)/)
-    assert.match(bootstrapScriptSource, /redis\.call\('SMEMBERS', removedKey\)/)
-    assert.match(bootstrapScriptSource, /isInvitedUuidId/)
     assert.match(bootstrapScriptSource, /restoreAtomic0600/)
     assert.match(bootstrapScriptSource, /resolveWorkspaceRoot/)
     assert.match(sessionServer, /verifyActorAndResolveRole/)
@@ -3966,11 +3961,10 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(sessionServer, /resolveBackofficeWorkspaceRoot/)
     assert.match(bootstrapScriptSource, /join\(ROOT, 'apps', 'backoffice', '\.env'\)/)
     assert.match(bootstrapScriptSource, /join\(ROOT, '\.env\.local'\)/)
-    assert.match(bootstrapScriptSource, /if type\(liveRec\['totpSecretHex'\]\) ~= 'string' or liveRec\['totpSecretHex'\] == '' then/)
-    assert.match(bootstrapScriptSource, /redisRawById\.has\(pendingOwnerId\)/)
+    assert.match(bootstrapScriptSource, /assertStaffStoreExcludedFromDockerContext/)
+    assert.match(bootstrapScriptSource, /Cannot bootstrap local file-backed Backoffice owner while UPSTASH_REDIS_REST_URL/)
     assert.match(bootstrapScriptSource, /canRollbackSafely/)
-    assert.match(bootstrapScriptSource, /currentJournal\?\.operationId === activeJournalOperationId/)
-    assert.match(bootstrapScriptSource, /\.pending-owner\.\$\{createHash\('sha256'\)/)
+    assert.match(bootstrapScriptSource, /restoreAtomic0600/)
     const { buildBackendDockerignoreContent } = await import('../src/backend-preset.ts')
     const backendDockerignore = buildBackendDockerignoreContent()
     assert.match(backendDockerignore, /^\*\*\/\*\.pending-owner\.json$/m)
@@ -4409,16 +4403,19 @@ test('createGitopsGitHubClient findCommentWithMarker supports authorLogin, exclu
   }
 })
 
-test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with revokedStaffBefore and never resurrects superseded credentials or pre-reset TOTP', async () => {
+test('bootstrap-backoffice-owner.mjs enforces local store alignment with Upstash, never mutates hosted Redis, rotates retired local IDs/passkeys, and honors explicit --no-bootstrap-owner hash', async () => {
   const { execFile } = await import('node:child_process')
   const { createServer } = await import('node:http')
   const { promisify } = await import('node:util')
   const execFileAsync = promisify(execFile)
   const boScaffoldMod = await import('../src/blueprints/backoffice-scaffold.ts')
-  const bootDir = mkdtempSync(join(tmpdir(), 'eggy-bo-pending-reconcile-'))
-  const scriptPath = join(bootDir, 'bootstrap-backoffice-owner.mjs')
+  const bootDir = mkdtempSync(join(tmpdir(), 'eggy-bo-local-align-'))
+  const scriptsDir = join(bootDir, 'scripts')
+  mkdirSync(scriptsDir, { recursive: true })
+  const scriptPath = join(scriptsDir, 'bootstrap-backoffice-owner.mjs')
+  const provScriptPath = join(scriptsDir, 'provision-backoffice.mjs')
   const storePath = join(bootDir, '.eggy-backoffice-staff.json')
-  const pendingPath = `${storePath}.pending-owner.json`
+  const webauthnPath = `${storePath}.webauthn.json`
   const ownerEnvPath = join(bootDir, '.env.backoffice-owner.local')
   writeFileSync(
     scriptPath,
@@ -4428,77 +4425,60 @@ test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with rev
     }),
     'utf8'
   )
-
-  const liveHash = 'scrypt$16384$8$1$livesalt01$livehash01'
-  const liveTotp = 'a'.repeat(40)
-  const retiredCutoffMs = 1_766_600_000_000
-  let redisAccounts: Record<string, string> = {
-    bo_owner_02: JSON.stringify({
-      id: 'bo_owner_02',
-      email: 'owner@acme.example',
-      role: 'superadmin',
-      passwordHash: liveHash,
-      mustChangePassword: true,
-      totpSecretHex: liveTotp,
-      recoveryCodeHashes: [],
-      passkeys: [],
-      verifiedPhoneChannels: [],
+  writeFileSync(
+    provScriptPath,
+    boScaffoldMod.buildBackofficeProvisionScriptMjs({
+      brandName: 'Acme',
+      repoName: 'acme-app',
+      backofficeOrigin: 'https://backoffice.acme.example',
     }),
-  }
-  const redisRemoved: string[] = ['bo_owner_01']
-  let evalCount = 0
-  const evalRecords: Array<Record<string, unknown>> = []
+    'utf8'
+  )
 
-  const server = createServer((req, res) => {
-    const chunks: Buffer[] = []
-    req.on('data', (c: Buffer) => chunks.push(c))
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8')
-      if (req.url === '/pipeline') {
-        const flat: string[] = []
-        for (const [k, v] of Object.entries(redisAccounts)) flat.push(k, v)
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify([{ result: flat }, { result: redisRemoved }]))
-        return
-      }
-      if (req.url === '/' && req.method === 'POST') {
-        evalCount += 1
-        const argv = JSON.parse(raw) as string[]
-        const newId = String(argv[8] || '')
-        const payload = String(argv[9] || '{}')
-        evalRecords.push(JSON.parse(payload) as Record<string, unknown>)
-        redisAccounts = { [newId]: payload }
-        res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ result: payload }))
-        return
-      }
-      res.writeHead(404)
-      res.end('{}')
-    })
+  let redisRequestCount = 0
+  const server = createServer((_req, res) => {
+    redisRequestCount += 1
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ result: 'OK' }))
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const addr = server.address() as { port: number }
   const upstashUrl = `http://127.0.0.1:${addr.port}`
 
   try {
-    // 1. Live-matching pending-owner.json reconciles cleanly without a 2nd EVAL and populates revokedStaffBefore
-    writeFileSync(
-      pendingPath,
-      JSON.stringify({
-        version: 1,
-        operationId: 'op_live_1',
-        ownerEmail: 'owner@acme.example',
-        shouldReset: false,
-        ownerId: 'bo_owner_02',
-        tempPassword: 'LiveReconcileTempPass1234',
-        passwordHash: liveHash,
-        totpSecretHex: liveTotp,
-        preserveOwnerIdentity: false,
-        retiredOwnerIds: ['bo_owner_01'],
-        createdAtMs: retiredCutoffMs,
-      }),
-      'utf8'
+    // 1. Local bootstrap & provision --no-vercel MUST reject when active Upstash credentials are configured (zero Redis requests, zero local file mutations)
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            UPSTASH_REDIS_REST_URL: upstashUrl,
+            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+            RESEND_API_KEY: '',
+          },
+        }),
+      /Cannot bootstrap local file-backed Backoffice owner while UPSTASH_REDIS_REST_URL/
     )
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [provScriptPath, '--no-vercel', '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            UPSTASH_REDIS_REST_URL: upstashUrl,
+            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+            RESEND_API_KEY: '',
+          },
+        }),
+      /Cannot bootstrap local file-backed Backoffice owner while UPSTASH_REDIS_REST_URL/
+    )
+    assert.equal(redisRequestCount, 0, 'local bootstrap and --no-vercel must never contact hosted Upstash Redis')
+    assert.equal(existsSync(storePath), false, 'rejected local bootstrap must not write local staff store')
+
+    // 2. Production bootstrap (--production) also makes ZERO Upstash Redis writes (Authority(HEAD) <= Authority(merge-base))
     await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
       cwd: bootDir,
       encoding: 'utf8',
@@ -4509,206 +4489,67 @@ test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with rev
         RESEND_API_KEY: '',
       },
     })
-    assert.equal(evalCount, 0, 'reconciliation of live Redis record must skip a 2nd EVAL')
-    assert.equal(existsSync(pendingPath), false, 'reconciled journal must be removed after local publish')
-    const reconciledStore = JSON.parse(readFileSync(storePath, 'utf8')) as {
+    assert.equal(redisRequestCount, 0, '--production bootstrap must never mutate hosted Upstash Redis')
+    assert.equal(existsSync(storePath), true)
+    assert.equal(existsSync(ownerEnvPath), true)
+    const initialSnap = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<{ id: string; totpSecretHex: string }>
+    }
+    const initialOwnerId = initialSnap.staff[0]!.id
+    const initialTotp = initialSnap.staff[0]!.totpSecretHex
+    assert.equal(initialOwnerId, 'bo_owner_01')
+
+    // 3. Local --reset allocates fresh bo_owner_02, records revokedStaffBefore.bo_owner_01, rotates TOTP, and prunes bo_owner_01 passkeys from .webauthn.json
+    writeFileSync(
+      webauthnPath,
+      JSON.stringify({
+        bo_owner_01: [{ id: 'cred_old', credentialId: 'cred_old', publicKeySpkiBase64: 'abc', counter: 1 }],
+      }),
+      'utf8'
+    )
+    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example', '--reset'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: '',
+        UPSTASH_REDIS_REST_TOKEN: '',
+        RESEND_API_KEY: '',
+      },
+    })
+    const resetSnap = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<{ id: string; totpSecretHex: string }>
+      removedStaffIds: string[]
       revokedStaffBefore: Record<string, number>
     }
-    assert.equal(
-      reconciledStore.revokedStaffBefore.bo_owner_01,
-      retiredCutoffMs,
-      'reconciled local store must populate revokedStaffBefore for retiredOwnerIds'
-    )
+    assert.equal(resetSnap.staff[0]?.id, 'bo_owner_02', '--reset must allocate a brand-new owner ID')
+    assert.notEqual(resetSnap.staff[0]?.totpSecretHex, initialTotp, '--reset must rotate totpSecretHex')
+    assert.ok(resetSnap.removedStaffIds.includes('bo_owner_01'))
+    assert.ok(Number(resetSnap.revokedStaffBefore.bo_owner_01) > 0)
+    const resetWa = JSON.parse(readFileSync(webauthnPath, 'utf8')) as Record<string, unknown>
+    assert.equal(Object.prototype.hasOwnProperty.call(resetWa, 'bo_owner_01'), false, '--reset must prune retired owner passkeys')
 
-    // 2. Stale pending-owner.json whose passwordHash was superseded in live Redis must NEVER be resurrected on normal bootstrap or leak pre-reset TOTP on --reset
-    const permanentHash = 'scrypt$16384$8$1$permsalt02$permhash02'
-    const staleOldTempPw = 'StaleRetiredTempPass9999'
-    const staleOldHash = 'scrypt$16384$8$1$stalesalt$stalehash'
-    const staleOldTotp = 'b'.repeat(40)
-    redisAccounts = {
-      bo_owner_02: JSON.stringify({
-        id: 'bo_owner_02',
-        email: 'owner@acme.example',
-        role: 'superadmin',
-        passwordHash: permanentHash,
-        mustChangePassword: false,
-        totpSecretHex: staleOldTotp,
-        recoveryCodeHashes: [],
-        passkeys: [],
-        verifiedPhoneChannels: [],
-      }),
-    }
-    writeFileSync(
-      pendingPath,
-      JSON.stringify({
-        version: 1,
-        operationId: 'op_stale_1',
-        ownerEmail: 'owner@acme.example',
-        shouldReset: false,
-        ownerId: 'bo_owner_02',
-        tempPassword: staleOldTempPw,
-        passwordHash: staleOldHash,
-        totpSecretHex: staleOldTotp,
-        preserveOwnerIdentity: false,
-        retiredOwnerIds: ['bo_owner_01'],
-        createdAtMs: retiredCutoffMs,
-      }),
-      'utf8'
-    )
-    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
-      cwd: bootDir,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        UPSTASH_REDIS_REST_URL: upstashUrl,
-        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-        RESEND_API_KEY: '',
-      },
-    })
-    assert.equal(evalCount, 1, 'superseded pending journal must not prevent minting a fresh temporary password')
-    const envAfterNormal = readFileSync(ownerEnvPath, 'utf8')
-    assert.ok(
-      !envAfterNormal.includes(staleOldTempPw) && !envAfterNormal.includes(staleOldHash),
-      'must never resurrect retired password from superseded pending-owner.json'
-    )
-
-    // 3. --reset with stale non-reset pending-owner.json must rotate bo_owner_02 -> bo_owner_03 with a brand-new totpSecretHex
-    writeFileSync(
-      pendingPath,
-      JSON.stringify({
-        version: 1,
-        operationId: 'op_stale_reset_1',
-        ownerEmail: 'owner@acme.example',
-        shouldReset: false,
-        ownerId: 'bo_owner_02',
-        tempPassword: staleOldTempPw,
-        passwordHash: staleOldHash,
-        totpSecretHex: staleOldTotp,
-        preserveOwnerIdentity: false,
-        retiredOwnerIds: ['bo_owner_01'],
-        createdAtMs: retiredCutoffMs,
-      }),
-      'utf8'
-    )
-    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example', '--reset'], {
-      cwd: bootDir,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        UPSTASH_REDIS_REST_URL: upstashUrl,
-        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-        RESEND_API_KEY: '',
-      },
-    })
-    assert.equal(evalCount, 2)
-    const lastEvalRecord = evalRecords.at(-1)
-    assert.equal(lastEvalRecord?.id, 'bo_owner_03')
-    assert.notEqual(
-      lastEvalRecord?.totpSecretHex,
-      staleOldTotp,
-      '--reset must rotate to a brand-new totpSecretHex instead of inheriting pre-reset pending-owner.json secret'
-    )
-
-    // 4. Local-only bootstrap & provisioner (--no-vercel) must NEVER touch hosted Upstash Redis or delete an active hosted journal,
-    //    and --production --defer-journal-cleanup retains the journal across retries until --complete-journal completes Vercel handoff
-    const deferRes1 = await execFileAsync(
-      process.execPath,
-      [scriptPath, '--production', '--defer-journal-cleanup', '--email', 'owner@acme.example'],
-      {
-        cwd: bootDir,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          UPSTASH_REDIS_REST_URL: upstashUrl,
-          UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-          BACKOFFICE_VPN_HEADER_SECRET: 'v'.repeat(48),
-          RESEND_API_KEY: '',
-        },
-      }
-    )
-    const deferJson1 = JSON.parse(deferRes1.stdout.trim().split(/\r?\n/).pop() || '{}') as {
-      journalOperationId?: string
-      pendingJournalRetained?: boolean
-    }
-    assert.equal(evalCount, 3, 'first --production --defer-journal-cleanup run commits once to Upstash')
-    assert.equal(deferJson1.pendingJournalRetained, true, 'deferred journal must remain on disk until Vercel sync finishes')
-    assert.ok(deferJson1.journalOperationId && deferJson1.journalOperationId.length > 0)
-    assert.equal(existsSync(pendingPath), true)
-    const committedEnvBeforeRetry = readFileSync(ownerEnvPath, 'utf8')
-
-    // Local-only bootstrap (without --production) & provision --no-vercel must make ZERO Upstash calls and leave pendingPath intact
-    const provScriptPath = join(bootDir, 'scripts', 'provision-backoffice.mjs')
-    mkdirSync(join(bootDir, 'scripts'), { recursive: true })
-    writeFileSync(join(bootDir, 'scripts', 'bootstrap-backoffice-owner.mjs'), readFileSync(scriptPath, 'utf8'), 'utf8')
-    writeFileSync(
-      provScriptPath,
-      boScaffoldMod.buildBackofficeProvisionScriptMjs({
-        brandName: 'Acme',
-        repoName: 'acme-app',
-        backofficeOrigin: 'https://backoffice.acme.example',
-      }),
-      'utf8'
-    )
-    const evalCountBeforeLocal = evalCount
-    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
-      cwd: bootDir,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        UPSTASH_REDIS_REST_URL: upstashUrl,
-        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-        RESEND_API_KEY: '',
-      },
-    })
-    await execFileAsync(process.execPath, [provScriptPath, '--no-vercel', '--email', 'owner@acme.example'], {
-      cwd: bootDir,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        UPSTASH_REDIS_REST_URL: upstashUrl,
-        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-        RESEND_API_KEY: '',
-      },
-    })
-    assert.equal(evalCount, evalCountBeforeLocal, 'local-only bootstrap and --no-vercel provisioning must NEVER write to hosted Upstash Redis')
-    assert.equal(existsSync(pendingPath), true, 'local-only runs must preserve pending hosted Vercel handoff journal')
-
-    // Retrying --production --defer-journal-cleanup (simulating interrupted Vercel sync retry) must NOT rotate Redis again
-    const deferRes2 = await execFileAsync(
-      process.execPath,
-      [scriptPath, '--production', '--defer-journal-cleanup', '--email', 'owner@acme.example'],
-      {
-        cwd: bootDir,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          UPSTASH_REDIS_REST_URL: upstashUrl,
-          UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-          RESEND_API_KEY: '',
-        },
-      }
-    )
-    const deferJson2 = JSON.parse(deferRes2.stdout.trim().split(/\r?\n/).pop() || '{}') as {
-      journalOperationId?: string
-    }
-    assert.equal(evalCount, 3, 'retrying deferred Vercel handoff must reconcile from pending journal with ZERO extra Redis EVALs')
-    assert.equal(deferJson2.journalOperationId, deferJson1.journalOperationId)
-    assert.equal(
-      readFileSync(ownerEnvPath, 'utf8'),
-      committedEnvBeforeRetry,
-      'reconciled retry must restore the exact committed passwordHash, tempPassword, and vpnSecret'
-    )
-
-    // Completing the Vercel handoff via --complete-journal removes pendingPath cleanly
+    // 4. provision-backoffice.mjs --no-bootstrap-owner preserves an explicit process.env.BACKOFFICE_OWNER_PASSWORD_HASH even when a local temp record exists
+    const explicitHash = 'scrypt$16384$8$1$explicitsalt01$explicithash01'
     await execFileAsync(
       process.execPath,
-      [scriptPath, '--production', '--complete-journal', deferJson1.journalOperationId!],
+      [provScriptPath, '--no-vercel', '--no-bootstrap-owner', '--email', 'owner@acme.example'],
       {
         cwd: bootDir,
         encoding: 'utf8',
+        env: {
+          ...process.env,
+          BACKOFFICE_OWNER_PASSWORD_HASH: explicitHash,
+          UPSTASH_REDIS_REST_URL: '',
+          UPSTASH_REDIS_REST_TOKEN: '',
+        },
       }
     )
-    assert.equal(existsSync(pendingPath), false, '--complete-journal must remove pending journal after Vercel sync completes')
+    const writtenDotEnv = readFileSync(join(bootDir, '.env'), 'utf8')
+    assert.ok(
+      writtenDotEnv.includes(`BACKOFFICE_OWNER_PASSWORD_HASH=${explicitHash}`),
+      '--no-bootstrap-owner must preserve explicit process.env.BACKOFFICE_OWNER_PASSWORD_HASH'
+    )
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
     rmSync(bootDir, { recursive: true, force: true })
@@ -4901,117 +4742,19 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
         })
       }, /does not exclude 'custom-dir\/staff\.json'/)
 
-      // Exclude custom store in .dockerignore and pre-seed legacy ad05d8e journal
+      // Exclude custom store in .dockerignore and verify inline # comment stripping in .env
       writeFileSync(
         join(bootDir, '.dockerignore'),
         buildBackendDockerignoreContent({ backofficeStaffStorePath: 'custom-dir/staff.json' }),
         'utf8'
       )
-      const { createHash } = await import('node:crypto')
       const customStoreAbs = join(bootDir, 'custom-dir', 'staff.json')
-      const hashedRootJournalPath = join(
-        bootDir,
-        `.eggy-backoffice-staff.json.pending-owner.${createHash('sha256').update(customStoreAbs).digest('hex').slice(0, 12)}.json`
-      )
-      const legacyJournalPath = join(bootDir, 'custom-dir', 'staff.json.pending-owner.json')
-      const legacyHash =
-        'scrypt$16384$8$1$00112233445566778899aabbccddeeff$11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff'
-      // 8a. Local-only run removes stale legacy ad05d8e journal without creating an orphaned root journal
-      writeFileSync(
-        legacyJournalPath,
-        JSON.stringify({
-          operationId: 'legacy-op-1',
-          ownerId: 'bo_owner_01',
-          ownerEmail: 'owner@acme.example',
-          tempPassword: 'LegacyRecoveredPassword123',
-          passwordHash: legacyHash,
-          totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
-        }),
-        'utf8'
-      )
-      execFileSync(process.execPath, [bootScript, '--production', '--email', 'owner@acme.example'], {
+      execFileSync(process.execPath, [bootScript, '--email', 'owner@acme.example'], {
         cwd: bootDir,
         stdio: 'pipe',
       })
       assert.equal(existsSync(customStoreAbs), true)
       assert.equal(existsSync(join(bootDir, 'custom-dir', 'staff.json # local custom store')), false)
-      assert.equal(existsSync(legacyJournalPath), false, 'legacy ad05d8e journal must be removed')
-      assert.equal(existsSync(hashedRootJournalPath), false, 'local-only run must not leave orphaned root journal')
-
-      // 8b. Redis run reconciles live committed legacy ad05d8e journal without rotating owner password and removes legacy journal
-      const { createServer } = await import('node:http')
-      const { execFile } = await import('node:child_process')
-      const { promisify } = await import('node:util')
-      const execFileAsync = promisify(execFile)
-      const liveRedisOwner = {
-        id: 'bo_owner_01',
-        name: 'Project Owner',
-        username: 'owner',
-        email: 'owner@acme.example',
-        role: 'superadmin',
-        passwordHash: legacyHash,
-        mustChangePassword: true,
-        totpEnabled: false,
-        totpIssuer: 'Acme Backoffice',
-        totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
-        recoveryCodeHashes: [],
-        passkeys: [],
-        phoneE164: '',
-        verifiedPhoneChannels: [],
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      }
-      const mockRedis = createServer((req, res) => {
-        res.setHeader('Content-Type', 'application/json')
-        if (req.url === '/pipeline') {
-          res.end(
-            JSON.stringify([
-              { result: ['bo_owner_01', JSON.stringify(liveRedisOwner)] },
-              { result: [] },
-            ])
-          )
-          return
-        }
-        res.end(JSON.stringify({ result: 'OK' }))
-      })
-      await new Promise<void>((r) => mockRedis.listen(0, '127.0.0.1', () => r()))
-      try {
-        const addr = mockRedis.address()
-        const port = typeof addr === 'object' && addr ? addr.port : 0
-        writeFileSync(
-          legacyJournalPath,
-          JSON.stringify({
-            operationId: 'legacy-op-redis-1',
-            ownerId: 'bo_owner_01',
-            ownerEmail: 'owner@acme.example',
-            tempPassword: 'LegacyRecoveredPassword123',
-            passwordHash: legacyHash,
-            totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
-            createdAtMs: Date.now(),
-          }),
-          'utf8'
-        )
-        await execFileAsync(process.execPath, [bootScript, '--production', '--email', 'owner@acme.example'], {
-          cwd: bootDir,
-          env: {
-            ...process.env,
-            UPSTASH_REDIS_REST_URL: `http://127.0.0.1:${port}`,
-            UPSTASH_REDIS_REST_TOKEN: 'test-token',
-          },
-        })
-      } finally {
-        await new Promise<void>((r) => mockRedis.close(() => r()))
-      }
-      assert.equal(existsSync(legacyJournalPath), false, 'legacy ad05d8e journal must be removed after Redis reconciliation')
-      assert.equal(existsSync(hashedRootJournalPath), false, 'migrated root journal must be cleaned up after reconciliation')
-      const committed = JSON.parse(readFileSync(customStoreAbs, 'utf8')) as {
-        staff: Array<{ email: string; passwordHash: string }>
-      }
-      assert.equal(
-        committed.staff[0]?.passwordHash,
-        legacyHash,
-        'Redis rerun must reconcile legacy ad05d8e journal passwordHash instead of rotating'
-      )
 
       // 9. Verify sessionServer commits STAFF_STORE_PATH first and reconciles unspent recovery code hashes against sidecar receipts
       const sessionFiles = boScaffoldMod.buildRunnableBackofficeAppFiles({
