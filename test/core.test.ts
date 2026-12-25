@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -3931,20 +3931,61 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'analyst@acme.example')?.totpEnabled, true)
     assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'cto@acme.example')?.id, 'bo_cto_99')
 
-    // Bootstrap script must pre-read Upstash Redis /pipeline, fail-closed on retired IDs, and scan HGETALL + SMEMBERS while excluding invited UUID staff IDs
+    // Bootstrap script must pre-read Upstash Redis /pipeline, fail-closed on retired IDs, enforce CAS & pending-owner journal reconciliation, and preserve live-PID locks
     const bootstrapScriptSource = readFileSync(scriptPath, 'utf8')
     assert.match(bootstrapScriptSource, /\/pipeline/)
     assert.match(bootstrapScriptSource, /ERR_OWNER_ID_ALREADY_RETIRED/)
+    assert.match(bootstrapScriptSource, /ERR_BOOTSTRAP_STALE_READ/)
+    assert.match(bootstrapScriptSource, /ERR_OWNER_ID_CONFLICT/)
+    assert.match(bootstrapScriptSource, /pending-owner\.json/)
+    assert.match(bootstrapScriptSource, /hasValidOwnerPid \? isLockPidDead\(ownerPid\) : ageMs > 30000/)
     assert.match(bootstrapScriptSource, /string\.match\(eid, '\^bo_owner_%d\+\$'\)/)
     assert.match(bootstrapScriptSource, /redis\.call\('SMEMBERS', removedKey\)/)
     assert.match(bootstrapScriptSource, /isInvitedUuidId/)
     assert.match(bootstrapScriptSource, /restoreAtomic0600/)
+    assert.match(bootstrapScriptSource, /resolveWorkspaceRoot/)
     assert.match(sessionServer, /verifyActorAndResolveRole/)
     assert.match(sessionServer, /interface StaffActorAuthGuard/)
     assert.match(sessionServer, /ERR_SUPERADMIN_REQUIRED/)
     assert.match(sessionServer, /initialBootstrapOwnerBaselineJson/)
     assert.match(sessionServer, /You cannot change your own Backoffice role\./)
     assert.match(sessionServer, /You cannot remove your own Backoffice account\./)
+    assert.match(sessionServer, /MFA_STATE_STORE_PATH/)
+    assert.match(sessionServer, /loadLocalMfaReplayStateFromDisk/)
+    assert.match(sessionServer, /loadLocalMfaReplayStateFromDisk\(isStrictDurable\)\n\s+loadLocalWebauthnPasskeysFromDisk\(isStrictDurable\)/)
+    assert.match(sessionServer, /assertHeld\(\)\n\s+writeFileAtomicSync\(STAFF_STORE_PATH, serializeStaffState\(\)\)\n\s+assertHeld\(\)\n\s+writeFileAtomicSync\(MFA_STATE_STORE_PATH, serializeMfaReplayState\(\)\)/)
+    assert.match(sessionServer, /rec\.expiresAtMs <= nowMs \|\| removedStaffIds\.has\(rec\.staffId\)/)
+    assert.match(sessionServer, /stripped\.length >= 2 && \/\^\[A-Z2-7\]\+\$\/i\.test\(stripped\) \? stripped\.toUpperCase\(\) : ''/)
+    assert.equal(sessionServer.includes('eggy-backoffice-totp-fallback'), false)
+    assert.match(sessionServer, /liveAccount\.totpEnabled && verifyTotpCode\(/)
+    assert.match(sessionServer, /APP_URL: configuredBackofficeUrl/)
+    assert.match(sessionServer, /cutoff !== undefined && parsed\.issuedAtMs !== undefined && parsed\.issuedAtMs <= cutoff/)
+    assert.match(sessionServer, /\[\^?0-9a-f\]\+\$\/i/)
+    assert.match(sessionServer, /resolveBackofficeWorkspaceRoot/)
+    assert.match(bootstrapScriptSource, /\[join\(ROOT, '\.env'\), join\(ROOT, '\.env\.local'\)\]/)
+    assert.match(bootstrapScriptSource, /if type\(liveRec\['totpSecretHex'\]\) ~= 'string' or liveRec\['totpSecretHex'\] == '' then/)
+    assert.match(bootstrapScriptSource, /redisRawById\.has\(pendingOwnerId\)/)
+    assert.match(bootstrapScriptSource, /canRollbackSafely/)
+    const { buildVerifySecurityScriptMjs } = await import('../src/blueprints/autopilot-and-tests.ts')
+    const verifySecScript = buildVerifySecurityScriptMjs('acme-app')
+    assert.match(verifySecScript, /FORBIDDEN_TRACKED_RUNTIME_STORE_RE/)
+    assert.match(verifySecScript, /eggy-backoffice-staff/)
+
+    // Live-PID lock older than 30s must NOT be broken by bootstrap (prevents overwriting a resumed owner/runtime write)
+    const lockFilePath = `${storePath}.lock`
+    writeFileSync(lockFilePath, `${process.pid}:${Date.now() - 120_000}:live_owner`, 'utf8')
+    assert.throws(
+      () => {
+        execFileSync(process.execPath, [scriptPath, '--email', 'analyst@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          stdio: 'pipe',
+        })
+      },
+      /Timed out waiting for exclusive lock/
+    )
+    assert.equal(existsSync(lockFilePath), true, 'live-PID lock must remain untouched')
+    rmSync(lockFilePath, { force: true })
 
     // Generated IDs never collide with an existing bo_staff_1 entry
     writeFileSync(
@@ -4350,5 +4391,210 @@ test('createGitopsGitHubClient findCommentWithMarker supports authorLogin, exclu
     assert.equal(missAuthor, null)
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test('bootstrap-backoffice-owner.mjs reconciles live pending-owner.json with revokedStaffBefore and never resurrects superseded credentials or pre-reset TOTP', async () => {
+  const { execFile } = await import('node:child_process')
+  const { createServer } = await import('node:http')
+  const { promisify } = await import('node:util')
+  const execFileAsync = promisify(execFile)
+  const boScaffoldMod = await import('../src/blueprints/backoffice-scaffold.ts')
+  const bootDir = mkdtempSync(join(tmpdir(), 'eggy-bo-pending-reconcile-'))
+  const scriptPath = join(bootDir, 'bootstrap-backoffice-owner.mjs')
+  const storePath = join(bootDir, '.eggy-backoffice-staff.json')
+  const pendingPath = `${storePath}.pending-owner.json`
+  const ownerEnvPath = join(bootDir, '.env.backoffice-owner.local')
+  writeFileSync(
+    scriptPath,
+    boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+      brandName: 'Acme',
+      backofficeOrigin: 'https://backoffice.acme.example',
+    }),
+    'utf8'
+  )
+
+  const liveHash = 'scrypt$16384$8$1$livesalt01$livehash01'
+  const liveTotp = 'a'.repeat(40)
+  const retiredCutoffMs = 1_766_600_000_000
+  let redisAccounts: Record<string, string> = {
+    bo_owner_02: JSON.stringify({
+      id: 'bo_owner_02',
+      email: 'owner@acme.example',
+      role: 'superadmin',
+      passwordHash: liveHash,
+      mustChangePassword: true,
+      totpSecretHex: liveTotp,
+      recoveryCodeHashes: [],
+      passkeys: [],
+      verifiedPhoneChannels: [],
+    }),
+  }
+  const redisRemoved: string[] = ['bo_owner_01']
+  let evalCount = 0
+  const evalRecords: Array<Record<string, unknown>> = []
+
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (req.url === '/pipeline') {
+        const flat: string[] = []
+        for (const [k, v] of Object.entries(redisAccounts)) flat.push(k, v)
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify([{ result: flat }, { result: redisRemoved }]))
+        return
+      }
+      if (req.url === '/' && req.method === 'POST') {
+        evalCount += 1
+        const argv = JSON.parse(raw) as string[]
+        const newId = String(argv[8] || '')
+        const payload = String(argv[9] || '{}')
+        evalRecords.push(JSON.parse(payload) as Record<string, unknown>)
+        redisAccounts = { [newId]: payload }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ result: payload }))
+        return
+      }
+      res.writeHead(404)
+      res.end('{}')
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address() as { port: number }
+  const upstashUrl = `http://127.0.0.1:${addr.port}`
+
+  try {
+    // 1. Live-matching pending-owner.json reconciles cleanly without a 2nd EVAL and populates revokedStaffBefore
+    writeFileSync(
+      pendingPath,
+      JSON.stringify({
+        version: 1,
+        operationId: 'op_live_1',
+        ownerEmail: 'owner@acme.example',
+        shouldReset: false,
+        ownerId: 'bo_owner_02',
+        tempPassword: 'LiveReconcileTempPass1234',
+        passwordHash: liveHash,
+        totpSecretHex: liveTotp,
+        preserveOwnerIdentity: false,
+        retiredOwnerIds: ['bo_owner_01'],
+        createdAtMs: retiredCutoffMs,
+      }),
+      'utf8'
+    )
+    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: upstashUrl,
+        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+        RESEND_API_KEY: '',
+      },
+    })
+    assert.equal(evalCount, 0, 'reconciliation of live Redis record must skip a 2nd EVAL')
+    assert.equal(existsSync(pendingPath), false, 'reconciled journal must be removed after local publish')
+    const reconciledStore = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      revokedStaffBefore: Record<string, number>
+    }
+    assert.equal(
+      reconciledStore.revokedStaffBefore.bo_owner_01,
+      retiredCutoffMs,
+      'reconciled local store must populate revokedStaffBefore for retiredOwnerIds'
+    )
+
+    // 2. Stale pending-owner.json whose passwordHash was superseded in live Redis must NEVER be resurrected on normal bootstrap or leak pre-reset TOTP on --reset
+    const permanentHash = 'scrypt$16384$8$1$permsalt02$permhash02'
+    const staleOldTempPw = 'StaleRetiredTempPass9999'
+    const staleOldHash = 'scrypt$16384$8$1$stalesalt$stalehash'
+    const staleOldTotp = 'b'.repeat(40)
+    redisAccounts = {
+      bo_owner_02: JSON.stringify({
+        id: 'bo_owner_02',
+        email: 'owner@acme.example',
+        role: 'superadmin',
+        passwordHash: permanentHash,
+        mustChangePassword: false,
+        totpSecretHex: staleOldTotp,
+        recoveryCodeHashes: [],
+        passkeys: [],
+        verifiedPhoneChannels: [],
+      }),
+    }
+    writeFileSync(
+      pendingPath,
+      JSON.stringify({
+        version: 1,
+        operationId: 'op_stale_1',
+        ownerEmail: 'owner@acme.example',
+        shouldReset: false,
+        ownerId: 'bo_owner_02',
+        tempPassword: staleOldTempPw,
+        passwordHash: staleOldHash,
+        totpSecretHex: staleOldTotp,
+        preserveOwnerIdentity: false,
+        retiredOwnerIds: ['bo_owner_01'],
+        createdAtMs: retiredCutoffMs,
+      }),
+      'utf8'
+    )
+    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: upstashUrl,
+        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+        RESEND_API_KEY: '',
+      },
+    })
+    assert.equal(evalCount, 1, 'superseded pending journal must not prevent minting a fresh temporary password')
+    const envAfterNormal = readFileSync(ownerEnvPath, 'utf8')
+    assert.ok(
+      !envAfterNormal.includes(staleOldTempPw) && !envAfterNormal.includes(staleOldHash),
+      'must never resurrect retired password from superseded pending-owner.json'
+    )
+
+    // 3. --reset with stale non-reset pending-owner.json must rotate bo_owner_02 -> bo_owner_03 with a brand-new totpSecretHex
+    writeFileSync(
+      pendingPath,
+      JSON.stringify({
+        version: 1,
+        operationId: 'op_stale_reset_1',
+        ownerEmail: 'owner@acme.example',
+        shouldReset: false,
+        ownerId: 'bo_owner_02',
+        tempPassword: staleOldTempPw,
+        passwordHash: staleOldHash,
+        totpSecretHex: staleOldTotp,
+        preserveOwnerIdentity: false,
+        retiredOwnerIds: ['bo_owner_01'],
+        createdAtMs: retiredCutoffMs,
+      }),
+      'utf8'
+    )
+    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example', '--reset'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: upstashUrl,
+        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+        RESEND_API_KEY: '',
+      },
+    })
+    assert.equal(evalCount, 2)
+    const lastEvalRecord = evalRecords.at(-1)
+    assert.equal(lastEvalRecord?.id, 'bo_owner_03')
+    assert.notEqual(
+      lastEvalRecord?.totpSecretHex,
+      staleOldTotp,
+      '--reset must rotate to a brand-new totpSecretHex instead of inheriting pre-reset pending-owner.json secret'
+    )
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    rmSync(bootDir, { recursive: true, force: true })
   }
 })
