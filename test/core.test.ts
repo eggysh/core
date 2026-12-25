@@ -4706,7 +4706,8 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
       else process.env.BACKOFFICE_OWNER_PASSWORD_HASH = prevOwnerHash
     }
 
-    // 3. provision-backoffice.mjs --no-bootstrap-owner must NOT publish credentials from local .eggy-backoffice-staff.json when .env.backoffice-owner.local is absent
+    // 3. provision-backoffice.mjs --no-bootstrap-owner must NOT publish credentials from local .eggy-backoffice-staff.json when .env.backoffice-owner.local is absent,
+    //    yet MUST honor an explicit BACKOFFICE_OWNER_PASSWORD_HASH override and reject malformed overrides
     rmSync(ownerEnvPath, { force: true })
     rmSync(join(bootDir, '.env'), { force: true })
     await execFileAsync(
@@ -4736,9 +4737,74 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
       '--no-bootstrap-owner must omit BACKOFFICE_OWNER_TOTP_SECRET_HEX when .env.backoffice-owner.local is absent'
     )
 
-    // 4. Commit-marker recovery rolls forward an interrupted commit matching authoritative STAFF_STORE_PATH and fails closed on corrupted marker
+    const explicitOverrideHash = 'scrypt$16384$8$1$explicitsalt01$explicithash01'
+    await execFileAsync(
+      process.execPath,
+      [provScriptPath, '--no-vercel', '--no-bootstrap-owner', '--email', 'owner@acme.example'],
+      {
+        cwd: bootDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          BACKOFFICE_OWNER_PASSWORD_HASH: explicitOverrideHash,
+          UPSTASH_REDIS_REST_URL: '',
+          UPSTASH_REDIS_REST_TOKEN: '',
+        },
+      }
+    )
+    assert.ok(
+      readFileSync(join(bootDir, '.env'), 'utf8').includes(`BACKOFFICE_OWNER_PASSWORD_HASH=${explicitOverrideHash}`),
+      '--no-bootstrap-owner must synchronize an explicit BACKOFFICE_OWNER_PASSWORD_HASH override'
+    )
+    await assert.rejects(
+      () =>
+        execFileAsync(
+          process.execPath,
+          [provScriptPath, '--no-vercel', '--no-bootstrap-owner', '--email', 'owner@acme.example'],
+          {
+            cwd: bootDir,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              BACKOFFICE_OWNER_PASSWORD_HASH: 'not-a-scrypt-hash',
+              UPSTASH_REDIS_REST_URL: '',
+              UPSTASH_REDIS_REST_TOKEN: '',
+            },
+          }
+        ),
+      /Invalid BACKOFFICE_OWNER_PASSWORD_HASH/
+    )
+    rmSync(join(bootDir, '.env'), { force: true })
+
+    // 4. Commit-marker recovery preserves runtime sidecar mutations committed after an interrupted bootstrap (both roll-forward & roll-back) and fails closed on corrupted marker
     const currentStaffRaw = readFileSync(storePath, 'utf8')
     const currentMfaRaw = readFileSync(`${storePath}.mfa.json`, 'utf8')
+    // 4a. Roll-forward: STAFF_STORE_PATH already matches marker.staffRaw, and runtime registered a passkey for bo_staff_02 + consumed an MFA challenge before recovery ran
+    writeFileSync(
+      webauthnPath,
+      `${JSON.stringify(
+        {
+          bo_owner_01: [{ id: 'cred_old_retired', credentialId: 'cred_old_retired', signCount: 1 }],
+          bo_staff_02: [{ id: 'cred_rf_after', credentialId: 'cred_rf_after', signCount: 1 }],
+        },
+        null,
+        2
+      )}\n`,
+      'utf8'
+    )
+    writeFileSync(
+      `${storePath}.mfa.json`,
+      `${JSON.stringify(
+        {
+          consumedMfaChallenges: { chal_rf_after: Date.now() + 60_000 },
+          consumedRecoveryReceipts: {},
+          usedPasswordResetJtis: {},
+        },
+        null,
+        2
+      )}\n`,
+      'utf8'
+    )
     writeFileSync(
       commitMarkerPath,
       JSON.stringify({
@@ -4746,10 +4812,11 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
         mfaRaw: currentMfaRaw,
         ownerEnvRaw: 'BACKOFFICE_OWNER_EMAIL=owner@acme.example\n',
         webauthnRaw: '{}\n',
+        prunedStaffIds: ['bo_owner_01'],
         prevStaffRaw: null,
         prevMfaRaw: null,
         prevOwnerEnvRaw: null,
-        prevWebauthnRaw: null,
+        prevWebauthnRaw: JSON.stringify({ bo_owner_01: [{ id: 'cred_old_retired' }] }),
       }),
       'utf8'
     )
@@ -4763,7 +4830,70 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
         RESEND_API_KEY: '',
       },
     })
-    assert.equal(existsSync(commitMarkerPath), false, 'reconciled commit marker must be cleaned up')
+    assert.equal(existsSync(commitMarkerPath), false, 'reconciled roll-forward commit marker must be cleaned up')
+    const waAfterRf = JSON.parse(readFileSync(webauthnPath, 'utf8')) as Record<string, Array<{ id: string }>>
+    assert.equal(waAfterRf.bo_owner_01, undefined, 'retired owner passkey must still be pruned on roll-forward recovery')
+    assert.equal(
+      waAfterRf.bo_staff_02?.[0]?.id,
+      'cred_rf_after',
+      'subsequent runtime passkey registration for bo_staff_02 must be preserved on roll-forward recovery'
+    )
+    const mfaAfterRf = JSON.parse(readFileSync(`${storePath}.mfa.json`, 'utf8')) as {
+      consumedMfaChallenges: Record<string, number>
+    }
+    assert.ok(
+      Number(mfaAfterRf.consumedMfaChallenges.chal_rf_after) > 0,
+      'subsequent runtime MFA challenge marker must be preserved on roll-forward recovery'
+    )
+
+    // 4b. Roll-back: bootstrap crashed before STAFF_STORE_PATH rename (diskStaffRaw === prevStaffRaw), and runtime registered a new passkey for bo_staff_02 before retry
+    const preRollbackStaffRaw = readFileSync(storePath, 'utf8')
+    const preRollbackMfaRaw = readFileSync(`${storePath}.mfa.json`, 'utf8')
+    writeFileSync(
+      webauthnPath,
+      `${JSON.stringify(
+        {
+          bo_staff_02: [
+            { id: 'cred_rf_after', credentialId: 'cred_rf_after', signCount: 1 },
+            { id: 'cred_rb_after', credentialId: 'cred_rb_after', signCount: 1 },
+          ],
+        },
+        null,
+        2
+      )}\n`,
+      'utf8'
+    )
+    writeFileSync(
+      commitMarkerPath,
+      JSON.stringify({
+        staffRaw: '{"staff":[]}\n',
+        mfaRaw: preRollbackMfaRaw,
+        ownerEnvRaw: 'BACKOFFICE_OWNER_EMAIL=owner@acme.example\n',
+        webauthnRaw: '{}\n',
+        prunedStaffIds: ['bo_owner_02'],
+        prevStaffRaw: preRollbackStaffRaw,
+        prevMfaRaw: preRollbackMfaRaw,
+        prevOwnerEnvRaw: readFileSync(ownerEnvPath, 'utf8'),
+        prevWebauthnRaw: `${JSON.stringify({ bo_staff_02: [{ id: 'cred_rf_after', credentialId: 'cred_rf_after', signCount: 1 }] }, null, 2)}\n`,
+      }),
+      'utf8'
+    )
+    await execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example', '--reset'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: '',
+        UPSTASH_REDIS_REST_TOKEN: '',
+        RESEND_API_KEY: '',
+      },
+    })
+    assert.equal(existsSync(commitMarkerPath), false, 'reconciled roll-back commit marker must be cleaned up')
+    const waAfterRb = JSON.parse(readFileSync(webauthnPath, 'utf8')) as Record<string, Array<{ id: string }>>
+    assert.ok(
+      waAfterRb.bo_staff_02?.some((pk) => pk.id === 'cred_rb_after'),
+      'subsequent runtime passkey registration for bo_staff_02 must be preserved on roll-back recovery'
+    )
 
     writeFileSync(commitMarkerPath, '{corrupted', 'utf8')
     await assert.rejects(
