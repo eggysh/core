@@ -777,20 +777,32 @@ function resolveDockerignoreConfiguredStaffStoreRelPath(
 ): string | null {
   const cleaned = parseDockerignoreEnvStylePathValue(rawStorePath || '')
   if (!cleaned) return null
-  const isAbs = cleaned.startsWith('/') || /^[A-Za-z]:[\\/]/.test(cleaned)
+  const isPosixAbs = (p: string) => p.startsWith('/')
+  const isWinAbs = (p: string) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
+  const cleanedPosixAbs = isPosixAbs(cleaned)
+  const cleanedWinAbs = isWinAbs(cleaned)
   let relCandidate: string
-  if (isAbs) {
+  if (cleanedPosixAbs || cleanedWinAbs) {
     const cleanRoot = String(contextRoot || '').trim()
-    if (!cleanRoot) {
+    const rootMatchesFlavor =
+      (cleanedPosixAbs && isPosixAbs(cleanRoot)) || (cleanedWinAbs && isWinAbs(cleanRoot))
+    if (!cleanRoot || !rootMatchesFlavor) {
       throw new Error(
-        'contextRoot is required when backofficeStaffStorePath is an absolute path.'
+        'An absolute contextRoot matching the path format is required when backofficeStaffStorePath is an absolute path.'
       )
     }
-    const rootCollapsed = collapseLexicalSegments(cleanRoot.replace(/\\/g, '/')).segments
-    const targetCollapsed = collapseLexicalSegments(cleaned.replace(/\\/g, '/')).segments
+    const normForSplit = (p: string) => (cleanedWinAbs ? p.replace(/\\/g, '/') : p)
+    const rootCollapsed = collapseLexicalSegments(normForSplit(cleanRoot)).segments
+    const targetCollapsed = collapseLexicalSegments(normForSplit(cleaned)).segments
     if (
       targetCollapsed.length < rootCollapsed.length ||
-      rootCollapsed.some((seg, idx) => targetCollapsed[idx] !== seg)
+      rootCollapsed.some((seg, idx) => {
+        const targetSeg = targetCollapsed[idx]!
+        if (idx === 0 && cleanedWinAbs && /^[A-Za-z]:$/.test(seg)) {
+          return targetSeg.toLowerCase() !== seg.toLowerCase()
+        }
+        return targetSeg !== seg
+      })
     ) {
       return null
     }
@@ -825,12 +837,30 @@ function resolveDockerignoreConfiguredStaffStoreRelPath(
 }
 
 export function buildBackendDockerignoreContent(
-  options?: string | { backofficeStaffStorePath?: string; contextRoot?: string }
+  options?:
+    | string
+    | {
+        backofficeStaffStorePath?: string
+        backofficeStaffStorePaths?: readonly string[]
+        contextRoot?: string
+      }
 ): string {
-  const rawStorePath = typeof options === 'string' ? options : options?.backofficeStaffStorePath
+  const rawStorePaths: string[] = []
+  if (typeof options === 'string') {
+    rawStorePaths.push(options)
+  } else if (options && typeof options === 'object') {
+    if (options.backofficeStaffStorePath) rawStorePaths.push(options.backofficeStaffStorePath)
+    if (Array.isArray(options.backofficeStaffStorePaths)) {
+      rawStorePaths.push(...options.backofficeStaffStorePaths)
+    }
+  }
   const contextRoot = typeof options === 'object' && options !== null ? options.contextRoot : undefined
-  const configuredRel = resolveDockerignoreConfiguredStaffStoreRelPath(rawStorePath, contextRoot)
-  const configuredBlock = configuredRel ? `${configuredRel}\n${configuredRel}.*\n` : ''
+  const configuredRels = new Set<string>()
+  for (const raw of rawStorePaths) {
+    const rel = resolveDockerignoreConfiguredStaffStoreRelPath(raw, contextRoot)
+    if (rel) configuredRels.add(rel)
+  }
+  const configuredBlock = [...configuredRels].map((rel) => `${rel}\n${rel}.*\n`).join('')
   return `.git
 .github
 .githooks

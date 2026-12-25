@@ -632,6 +632,7 @@ export interface EggyUserConfiguration {
   coolify?: CoolifyHostingConfiguration
   vercel?: VercelHostingConfiguration
   backofficeStaffStorePath?: string
+  backofficeStaffStoreContextRoot?: string
   publishPackage?: boolean
   npmRegistry?: 'npmjs' | 'github' | 'both'
   domains?: {
