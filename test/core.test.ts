@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -3964,7 +3964,8 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(sessionServer, /cutoff !== undefined && parsed\.issuedAtMs !== undefined && parsed\.issuedAtMs <= cutoff/)
     assert.match(sessionServer, /\[\^?0-9a-f\]\+\$\/i/)
     assert.match(sessionServer, /resolveBackofficeWorkspaceRoot/)
-    assert.match(bootstrapScriptSource, /\[join\(ROOT, '\.env'\), join\(ROOT, '\.env\.local'\)\]/)
+    assert.match(bootstrapScriptSource, /join\(ROOT, 'apps', 'backoffice', '\.env'\)/)
+    assert.match(bootstrapScriptSource, /join\(ROOT, '\.env\.local'\)/)
     assert.match(bootstrapScriptSource, /if type\(liveRec\['totpSecretHex'\]\) ~= 'string' or liveRec\['totpSecretHex'\] == '' then/)
     assert.match(bootstrapScriptSource, /redisRawById\.has\(pendingOwnerId\)/)
     assert.match(bootstrapScriptSource, /canRollbackSafely/)
@@ -3977,7 +3978,7 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     const { buildVerifySecurityScriptMjs } = await import('../src/blueprints/autopilot-and-tests.ts')
     const verifySecScript = buildVerifySecurityScriptMjs('acme-app')
     assert.match(verifySecScript, /FORBIDDEN_TRACKED_RUNTIME_STORE_RE/)
-    assert.match(verifySecScript, /collectConfiguredStaffStoreRelPaths/)
+    assert.match(verifySecScript, /collectConfiguredStaffStorePaths/)
     assert.match(verifySecScript, /git ls-files failed; tracked-file checks could not run\./)
     assert.match(verifySecScript, /eggy-backoffice-staff/)
 
@@ -4929,6 +4930,296 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
       assert.ok(staffRenameIdx > 0 && mfaRenameIdx > staffRenameIdx && waRenameIdx > mfaRenameIdx)
       assert.ok(sessionServerSrc.includes('const hasUnspentCodeInStaff = liveAccount.recoveryCodeHashes.some('))
       assert.ok(sessionServerSrc.includes('assertStaffStoreExcludedFromDockerContext(WORKSPACE_ROOT, STAFF_STORE_PATH)'))
+
+      // 10. Single-pass env parsing: quoted literal "data/staff # prod.json" in apps/backoffice/.env must NOT truncate on 2nd pass
+      const hashBootDir = mkdtempSync(join(tmpdir(), 'eggy-boot-hash-path-'))
+      try {
+        mkdirSync(join(hashBootDir, 'scripts'), { recursive: true })
+        mkdirSync(join(hashBootDir, 'apps', 'backoffice'), { recursive: true })
+        mkdirSync(join(hashBootDir, 'data'), { recursive: true })
+        const hashBootScript = join(hashBootDir, 'scripts', 'bootstrap-backoffice-owner.mjs')
+        writeFileSync(
+          hashBootScript,
+          boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+            brandName: 'Acme',
+            backofficeOrigin: 'https://backoffice.acme.example',
+          }),
+          'utf8'
+        )
+        writeFileSync(
+          join(hashBootDir, 'apps', 'backoffice', '.env'),
+          'BACKOFFICE_STAFF_STORE_PATH="data/staff # prod.json"\n',
+          'utf8'
+        )
+        execFileSync(process.execPath, [hashBootScript, '--email', 'owner@acme.example'], {
+          cwd: hashBootDir,
+          stdio: 'pipe',
+        })
+        assert.equal(existsSync(join(hashBootDir, 'data', 'staff # prod.json')), true)
+        assert.equal(existsSync(join(hashBootDir, 'data', 'staff')), false)
+
+        // 11. Leaf symlink inside Docker build context pointing outside must be rejected by both bootstrap and verify-security.mjs
+        const outsideDir = mkdtempSync(join(tmpdir(), 'eggy-outside-store-'))
+        try {
+          const outsideTarget = join(outsideDir, 'real-staff.json')
+          writeFileSync(outsideTarget, JSON.stringify({ staff: [] }), 'utf8')
+          const symlinkStore = join(hashBootDir, 'data', 'link.json')
+          symlinkSync(outsideTarget, symlinkStore)
+          writeFileSync(join(hashBootDir, '.dockerignore'), buildBackendDockerignoreContent(), 'utf8')
+          writeFileSync(
+            join(hashBootDir, 'apps', 'backoffice', '.env'),
+            'BACKOFFICE_STAFF_STORE_PATH=data/link.json\n',
+            'utf8'
+          )
+          assert.throws(() => {
+            execFileSync(process.execPath, [hashBootScript, '--email', 'owner@acme.example'], {
+              cwd: hashBootDir,
+              stdio: 'pipe',
+            })
+          }, /symbolic link inside the Docker build context/)
+
+          const verifySecPath = join(hashBootDir, 'scripts', 'verify-security.mjs')
+          writeFileSync(verifySecPath, buildVerifySecurityScriptMjs('demo-app'), 'utf8')
+          assert.throws(() => {
+            execFileSync(process.execPath, [verifySecPath], {
+              cwd: hashBootDir,
+              stdio: 'pipe',
+            })
+          }, /symbolic link inside the Docker build context/)
+        } finally {
+          rmSync(outsideDir, { recursive: true, force: true })
+        }
+      } finally {
+        rmSync(hashBootDir, { recursive: true, force: true })
+      }
+
+      // 12. No-Node POSIX sh pre-commit fallback must block staging a symlink target referenced by BACKOFFICE_STAFF_STORE_PATH
+      if (process.platform !== 'win32') {
+        const symRepoDir = mkdtempSync(join(tmpdir(), 'eggy-hook-sym-target-'))
+        try {
+          execFileSync('git', ['init', '-b', 'feat/test-sym'], { cwd: symRepoDir, stdio: 'pipe' })
+          mkdirSync(join(symRepoDir, 'data'), { recursive: true })
+          mkdirSync(join(symRepoDir, 'real-store'), { recursive: true })
+          const symHook = join(symRepoDir, 'pre-commit')
+          writeFileSync(symHook, buildPreCommitHookContent(['main', 'dev', 'hotfix', 'release']), { mode: 0o755 })
+          writeFileSync(join(symRepoDir, 'real-store', 'target.json'), '{"staff":[]}\n', 'utf8')
+          symlinkSync('../real-store/target.json', join(symRepoDir, 'data', 'link.json'))
+          execFileSync('git', ['add', '-f', 'real-store/target.json'], { cwd: symRepoDir, stdio: 'pipe' })
+          assert.throws(() => {
+            execFileSync(symHook, [], {
+              cwd: symRepoDir,
+              stdio: 'pipe',
+              env: {
+                PATH: noNodePath,
+                HOME: process.env.HOME || symRepoDir,
+                BACKOFFICE_STAFF_STORE_PATH: 'data/link.json',
+                EGGY_VERIFIERS_ALREADY_RAN: '1',
+              },
+            })
+          }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+        } finally {
+          rmSync(symRepoDir, { recursive: true, force: true })
+        }
+      }
+
+      // 13. Behavioral sidecar failure rollback & idempotent removeStaffMember retry in emitted backoffice-session-server.ts
+      const sessDir = mkdtempSync(join(tmpdir(), 'eggy-session-rollback-'))
+      try {
+        const { pathToFileURL } = await import('node:url')
+        const bodyStartIdx = sessionServerSrc.indexOf('export const BACKOFFICE_SESSION_COOKIE')
+        assert.ok(bodyStartIdx > 0, 'sessionServerSrc must export BACKOFFICE_SESSION_COOKIE')
+        const stubbedSessionSrc =
+          `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
+          `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
+          `import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync as rawRenameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+          `const renameSync = (src: string, dest: string) => {\n` +
+          `  if (process.env.TEST_FAIL_WEBAUTHN_RENAME === '1' && dest.endsWith('.webauthn.json')) {\n` +
+          `    throw Object.assign(new Error('Injected WebAuthn sidecar rename failure'), { code: 'EIO' })\n` +
+          `  }\n` +
+          `  return rawRenameSync(src, dest)\n` +
+          `}\n` +
+          `import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'\n` +
+          `const cache = <T extends (...args: any[]) => any>(fn: T): T => fn\n` +
+          `const cookies = async () => ({ get: () => undefined, set: () => {}, delete: () => {} })\n` +
+          `const NextResponse = { json: (body: unknown, init?: { status?: number }) => ({ body, status: init?.status ?? 200 }) }\n` +
+          `const generateNumericOtpCode = () => '123456'\n` +
+          `const generateRecoveryCodes = () => ['AAAA-BBBB', 'CCCC-DDDD']\n` +
+          `const generateTotpSecretHex = () => '0123456789abcdef0123456789abcdef01234567'\n` +
+          `const hashPasswordScrypt = (pw: string) => 'scrypt$16384$8$1$00112233445566778899aabbccddeeff$' + Buffer.from(pw).toString('hex').padEnd(128, '0').slice(0, 128)\n` +
+          `const hashRecoveryCode = (c: string) => createHash('sha256').update(c).digest('hex')\n` +
+          `const isSameOriginRequest = () => true\n` +
+          `const signHmacSessionToken = () => 'tok'\n` +
+          `const verifyHmacSessionToken = () => null\n` +
+          `const verifyPasswordScrypt = () => true\n` +
+          `const verifyTotpCode = () => true\n` +
+          `const createInitialBackofficeSnapshot = () => ({ staff: [], users: [], cookies: [], cookieSessions: [], cookieReceipts: [], emails: [], alerts: [], watchdogServices: [], tickets: [], incidents: [], audits: [], notifications: [] } as any)\n` +
+          `type BackofficeActiveSessionCookieRow = any\n` +
+          `type BackofficeAuditRow = any\n` +
+          `type BackofficeCookieConsentRow = any\n` +
+          `type BackofficeCookieReceiptRow = any\n` +
+          `type BackofficeEmailRow = any\n` +
+          `type BackofficeSnapshot = any\n` +
+          `type BackofficeStaffRow = any\n` +
+          `type BackofficeThirdPartyAlertRow = any\n` +
+          `type BackofficeThirdPartyWatchdogRow = any\n` +
+          `type BackofficeUserRow = any\n` +
+          `type BackofficeViewer = any\n` +
+          `type PhoneOtpChannel = 'whatsapp' | 'telegram' | 'sms'\n` +
+          `type StaffRole = 'superadmin' | 'admin' | 'support' | 'readonly'\n` +
+          `const resolveBackofficeOrigin = () => 'https://backoffice.acme.example'\n` +
+          `const SITE_NAME = 'Acme Backoffice'\n` +
+          `void dnsResolveMx; void createHmac; void createPublicKey; void timingSafeEqual; void verifyCryptoSignature; void cookies; void NextResponse; void generateNumericOtpCode; void generateRecoveryCodes; void generateTotpSecretHex; void hashRecoveryCode; void isSameOriginRequest; void signHmacSessionToken; void verifyHmacSessionToken; void verifyPasswordScrypt; void verifyTotpCode; void createInitialBackofficeSnapshot; void resolveBackofficeOrigin\n` +
+          sessionServerSrc.slice(bodyStartIdx)
+        const tempSessionTs = join(sessDir, 'session-server-harness.ts')
+        writeFileSync(tempSessionTs, stubbedSessionSrc, 'utf8')
+        const customStorePath = join(sessDir, 'staff-store.json')
+        const mfaDirObstacle = `${customStorePath}.mfa.json`
+        const waDirObstacle = `${customStorePath}.webauthn.json`
+        const seedOwner = {
+          id: 'bo_owner_01',
+          name: 'Owner',
+          username: 'owner',
+          email: 'owner@acme.example',
+          role: 'superadmin',
+          passwordHash:
+            'scrypt$16384$8$1$00112233445566778899aabbccddeeff$11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff',
+          mustChangePassword: false,
+          totpEnabled: true,
+          totpIssuer: 'Acme Backoffice',
+          totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
+          recoveryCodeHashes: [],
+          passkeys: [],
+          phoneE164: '',
+          verifiedPhoneChannels: [],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }
+        const seedSupport = {
+          ...seedOwner,
+          id: 'bo_staff_02',
+          name: 'Support',
+          username: 'support',
+          email: 'support@acme.example',
+          role: 'support',
+        }
+        writeFileSync(
+          customStorePath,
+          JSON.stringify({ staff: [seedOwner, seedSupport], removedStaffIds: [] }),
+          'utf8'
+        )
+        // Seed a valid WebAuthn sidecar keyed by staffId; leave MFA sidecar absent
+        writeFileSync(
+          waDirObstacle,
+          JSON.stringify({
+            bo_staff_02: [
+              {
+                id: 'cred_initial',
+                credentialId: 'cred_initial',
+                label: 'Laptop',
+                publicKeySpkiBase64: 'abc',
+                counter: 0,
+                createdAt: '2026-01-01T00:00:00.000Z',
+              },
+            ],
+          }),
+          'utf8'
+        )
+
+        const prevStoreEnv = process.env.BACKOFFICE_STAFF_STORE_PATH
+        const prevOwnerEmail = process.env.BACKOFFICE_OWNER_EMAIL
+        const prevOwnerHash = process.env.BACKOFFICE_OWNER_PASSWORD_HASH
+        const prevFailWa = process.env.TEST_FAIL_WEBAUTHN_RENAME
+        process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
+        process.env.BACKOFFICE_OWNER_EMAIL = 'owner@acme.example'
+        process.env.BACKOFFICE_OWNER_PASSWORD_HASH = seedOwner.passwordHash
+        delete process.env.TEST_FAIL_WEBAUTHN_RENAME
+        try {
+          const sessMod = (await import(pathToFileURL(tempSessionTs).href)) as {
+            inviteStaffMember: (
+              input: { name: string; email: string; role: string },
+              actorEmail: string,
+              actorRole?: string
+            ) => Promise<{ staff: { id: string; email: string } }>
+            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>
+          }
+          const inviteRes = await sessMod.inviteStaffMember(
+            {
+              name: 'Analyst',
+              email: 'analyst@acme.example',
+              role: 'readonly',
+            },
+            'owner@acme.example',
+            'superadmin'
+          )
+          assert.equal(inviteRes.staff.email, 'analyst@acme.example', 'inviteStaffMember must skip unchanged MFA sidecar rename')
+          assert.equal(existsSync(mfaDirObstacle), false, 'inviteStaffMember must not create unchanged MFA sidecar')
+
+          const beforeRemoveRaw = readFileSync(customStorePath, 'utf8')
+          process.env.TEST_FAIL_WEBAUTHN_RENAME = '1'
+          await assert.rejects(
+            () => sessMod.removeStaffMember('bo_staff_02', 'owner@acme.example', 'superadmin'),
+            (err: unknown) =>
+              err instanceof Error &&
+              /Durable staff storage/.test(err.message) &&
+              err.cause instanceof Error &&
+              err.cause.message === 'Injected WebAuthn sidecar rename failure'
+          )
+          delete process.env.TEST_FAIL_WEBAUTHN_RENAME
+          const afterRollback = JSON.parse(readFileSync(customStorePath, 'utf8')) as {
+            staff: Array<{ id: string }>
+            removedStaffIds?: string[]
+          }
+          assert.equal(
+            afterRollback.staff.some((s) => s.id === 'bo_staff_02'),
+            true,
+            'STAFF_STORE_PATH must be rolled back to include bo_staff_02 after WebAuthn sidecar failure'
+          )
+          assert.equal(JSON.parse(beforeRemoveRaw).staff.length, afterRollback.staff.length)
+
+          // Simulate process crash between STAFF_STORE_PATH commit (bo_staff_02 in removedStaffIds) and WEBAUTHN_STORE_PATH prune
+          writeFileSync(
+            customStorePath,
+            JSON.stringify({
+              staff: afterRollback.staff.filter((s) => s.id !== 'bo_staff_02'),
+              removedStaffIds: ['bo_staff_02'],
+            }),
+            'utf8'
+          )
+          writeFileSync(
+            waDirObstacle,
+            JSON.stringify({
+              bo_staff_02: [
+                {
+                  id: 'cred_orphaned',
+                  credentialId: 'cred_orphaned',
+                  label: 'Orphaned Key',
+                  publicKeySpkiBase64: 'abc',
+                  counter: 0,
+                  createdAt: '2026-01-01T00:00:00.000Z',
+                },
+              ],
+            }),
+            'utf8'
+          )
+          const restartedSessMod = (await import(`${pathToFileURL(tempSessionTs).href}?afterCrash=1`)) as {
+            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>
+          }
+          await restartedSessMod.removeStaffMember('bo_staff_02', 'owner@acme.example', 'superadmin')
+          const prunedWa = JSON.parse(readFileSync(waDirObstacle, 'utf8')) as Record<string, unknown>
+          assert.equal(Object.prototype.hasOwnProperty.call(prunedWa, 'bo_staff_02'), false, 'orphaned WebAuthn credential must be pruned on retry')
+        } finally {
+          if (prevStoreEnv === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+          else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStoreEnv
+          if (prevOwnerEmail === undefined) delete process.env.BACKOFFICE_OWNER_EMAIL
+          else process.env.BACKOFFICE_OWNER_EMAIL = prevOwnerEmail
+          if (prevOwnerHash === undefined) delete process.env.BACKOFFICE_OWNER_PASSWORD_HASH
+          else process.env.BACKOFFICE_OWNER_PASSWORD_HASH = prevOwnerHash
+          if (prevFailWa === undefined) delete process.env.TEST_FAIL_WEBAUTHN_RENAME
+          else process.env.TEST_FAIL_WEBAUTHN_RENAME = prevFailWa
+        }
+      } finally {
+        rmSync(sessDir, { recursive: true, force: true })
+      }
     } finally {
       rmSync(bootDir, { recursive: true, force: true })
     }
