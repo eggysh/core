@@ -3367,7 +3367,8 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   const envLines = buildBackofficeEnvLines({ backofficeOrigin: 'https://backoffice.acme.example' })
   assert.ok(envLines.includes('BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET='))
   assert.ok(envLines.includes('BACKOFFICE_OWNER_PASSWORD_HASH='))
-  assert.ok(envLines.includes('BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=0'))
+  assert.ok(envLines.includes('# BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1'))
+  assert.ok(envLines.includes('# BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1'))
 
   const provisionScript = buildBackofficeProvisionScriptMjs({
     brandName: 'Acme Cloud',
@@ -3741,12 +3742,13 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   assert.match(sessionServer, /ALREADY_MIGRATED/)
   assert.match(sessionServer, /const requestedId = \(account \?\? staffAccounts\[0\]\)\?\.id/)
   const authRoute = boFiles.get('apps/backoffice/app/api/auth/[action]/route.ts') || ''
-  assert.match(authRoute, /updateStaffPassword\(newPassword, targetStaff\)/)
+  assert.match(authRoute, /updateStaffPassword\(newPassword, targetStaff,/)
 
   // Backoffice owner bootstrap preserves other staff + revocations; provisioner syncs CGNAT opt-in; dockerignore excludes staff store
   const boScaffoldMod = await import('../src/blueprints/backoffice-scaffold.ts')
   const backendPresetMod = await import('../src/backend-preset.ts')
   assert.match(backendPresetMod.buildBackendDockerignoreContent(), /^\.eggy-backoffice-staff\.json$/m)
+  assert.match(backendPresetMod.buildBackendDockerignoreContent(), /^\.eggy-backoffice-staff\.json\.\*$/m)
   const provSrc = boScaffoldMod.buildBackofficeProvisionScriptMjs({
     brandName: 'Acme',
     repoName: 'acme',
@@ -3793,6 +3795,31 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
         removedStaffIds: ['bo_removed_99'],
         revokedStaffBefore: { bo_staff_02: 1700000000000 },
         revokedSessionIds: ['sid_revoked_1'],
+        consumedMfaChallenges: { chal_spent_1: Date.now() + 60_000 },
+        consumedRecoveryReceipts: {
+          chal_rc_owner: {
+            staffId: 'bo_owner_01',
+            codeHash: 'h_owner',
+            sid: 'sid_owner',
+            expiresAtMs: Date.now() + 60_000,
+          },
+          chal_rc_staff: {
+            staffId: 'bo_staff_02',
+            codeHash: 'h_staff',
+            sid: 'sid_staff',
+            expiresAtMs: Date.now() + 60_000,
+          },
+        },
+        usedPasswordResetJtis: { jti_used_1: Date.now() + 60_000 },
+      }),
+      'utf8'
+    )
+    const webauthnSidecarPath = `${storePath}.webauthn.json`
+    writeFileSync(
+      webauthnSidecarPath,
+      JSON.stringify({
+        bo_owner_01: [{ id: 'pk_1', credentialId: 'cred_old', publicKeySpkiBase64: 'spki', signCount: 1 }],
+        bo_staff_02: [{ id: 'pk_2', credentialId: 'cred_staff', publicKeySpkiBase64: 'spki2', signCount: 1 }],
       }),
       'utf8'
     )
@@ -3805,6 +3832,9 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
       removedStaffIds: string[]
       revokedStaffBefore: Record<string, number>
       revokedSessionIds: string[]
+      consumedMfaChallenges: Record<string, number>
+      consumedRecoveryReceipts: Record<string, { staffId: string }>
+      usedPasswordResetJtis: Record<string, number>
     }
     assert.equal(updated.staff.length, 2)
     assert.equal(updated.staff[0]?.id, 'bo_owner_01')
@@ -3812,12 +3842,53 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.deepEqual(updated.removedStaffIds, ['bo_removed_99'])
     assert.deepEqual(updated.revokedStaffBefore, { bo_staff_02: 1700000000000 })
     assert.deepEqual(updated.revokedSessionIds, ['sid_revoked_1'])
+    assert.ok(updated.consumedMfaChallenges.chal_spent_1 > 0)
+    assert.equal(updated.consumedRecoveryReceipts.chal_rc_owner?.staffId, 'bo_owner_01')
+    assert.equal(updated.consumedRecoveryReceipts.chal_rc_staff?.staffId, 'bo_staff_02')
+    assert.ok(updated.usedPasswordResetJtis.jti_used_1 > 0)
 
-    // Exact email match takes precedence over bo_owner_01 (no duplicate email collision) & ID-less legacy array records get stable IDs
+    // Owner replacement allocates fresh ID, retires old owner, removes old owner passkeys & receipt, and preserves other staff metadata
+    execFileSync(process.execPath, [scriptPath, '--email', 'successor@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+    })
+    const replaced = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<{ id: string; email: string }>
+      removedStaffIds: string[]
+      consumedMfaChallenges: Record<string, number>
+      consumedRecoveryReceipts: Record<string, { staffId: string }>
+    }
+    assert.equal(replaced.staff[0]?.email, 'successor@acme.example')
+    assert.notEqual(replaced.staff[0]?.id, 'bo_owner_01')
+    assert.ok(replaced.removedStaffIds.includes('bo_owner_01'))
+    assert.ok(replaced.consumedMfaChallenges.chal_spent_1 > 0)
+    assert.equal(replaced.consumedRecoveryReceipts.chal_rc_owner, undefined)
+    assert.equal(replaced.consumedRecoveryReceipts.chal_rc_staff?.staffId, 'bo_staff_02')
+    const updatedSidecar = JSON.parse(readFileSync(webauthnSidecarPath, 'utf8')) as Record<string, unknown>
+    assert.equal(updatedSidecar.bo_owner_01, undefined)
+    assert.ok(Array.isArray(updatedSidecar.bo_staff_02))
+
+    // 2nd owner rotation also replaces bo_owner_2 (never leaving prior owner active as superadmin)
+    const secondOwnerId = replaced.staff[0]!.id
+    execFileSync(process.execPath, [scriptPath, '--email', 'third@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+    })
+    const rotatedTwice = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<{ id: string; email: string; role: string }>
+      removedStaffIds: string[]
+    }
+    assert.equal(rotatedTwice.staff.length, 2)
+    assert.equal(rotatedTwice.staff[0]?.email, 'third@acme.example')
+    assert.notEqual(rotatedTwice.staff[0]?.id, secondOwnerId)
+    assert.ok(rotatedTwice.removedStaffIds.includes(secondOwnerId))
+
+    // Promoting an existing non-owner staff record to owner mints a fresh bo_owner_<N> identity, sets username='owner', retires old owner & old staff ID, and preserves invited bo_<uuid> superadmin colleagues
     writeFileSync(
       storePath,
       JSON.stringify([
         { id: 'bo_owner_01', email: 'old@acme.example', role: 'superadmin', passwordHash: 'scrypt$16384$8$1$00$00' },
+        { id: 'bo_cto_99', email: 'cto@acme.example', role: 'superadmin', passwordHash: 'scrypt$16384$8$1$22$22' },
         { email: 'analyst@acme.example', role: 'support', passwordHash: 'scrypt$16384$8$1$11$11' },
       ]),
       'utf8'
@@ -3827,13 +3898,53 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
       encoding: 'utf8',
     })
     const deduped = JSON.parse(readFileSync(storePath, 'utf8')) as {
-      staff: Array<{ id: string; email: string }>
+      staff: Array<{ id: string; email: string; role: string; username: string }>
+      removedStaffIds: string[]
+      revokedStaffBefore: Record<string, number>
     }
     assert.equal(deduped.staff.length, 2)
-    assert.equal(deduped.staff[0]?.id, 'bo_owner_01')
-    assert.equal(deduped.staff[0]?.email, 'old@acme.example')
-    assert.equal(deduped.staff[1]?.id, 'bo_staff_1')
-    assert.equal(deduped.staff[1]?.email, 'analyst@acme.example')
+    assert.equal(deduped.staff.find((s) => s.email === 'analyst@acme.example')?.id, 'bo_owner_02')
+    assert.equal(deduped.staff.find((s) => s.email === 'analyst@acme.example')?.role, 'superadmin')
+    assert.equal(deduped.staff.find((s) => s.email === 'analyst@acme.example')?.username, 'owner')
+    assert.equal(deduped.staff.find((s) => s.email === 'cto@acme.example')?.id, 'bo_cto_99')
+    assert.ok(deduped.removedStaffIds.includes('bo_owner_01'))
+    assert.ok(deduped.removedStaffIds.includes('bo_staff_1'))
+    assert.ok(!deduped.removedStaffIds.includes('bo_cto_99'))
+    assert.ok(deduped.revokedStaffBefore.bo_owner_01 > 0)
+    assert.ok(deduped.revokedStaffBefore.bo_staff_1 > 0)
+
+    // Idempotent re-run with same owner email preserves bo_owner_02 identity and invited bo_cto_99 superadmin colleague
+    const preRerunSnap = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<Record<string, unknown>>
+    }
+    const ownerEntry = preRerunSnap.staff.find((s) => s.id === 'bo_owner_02')!
+    ownerEntry.totpEnabled = true
+    writeFileSync(storePath, JSON.stringify(preRerunSnap, null, 2), 'utf8')
+    execFileSync(process.execPath, [scriptPath, '--email', 'analyst@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+    })
+    const afterSameOwnerRerun = JSON.parse(readFileSync(storePath, 'utf8')) as {
+      staff: Array<{ id: string; email: string; totpEnabled?: boolean }>
+    }
+    assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'analyst@acme.example')?.id, 'bo_owner_02')
+    assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'analyst@acme.example')?.totpEnabled, true)
+    assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'cto@acme.example')?.id, 'bo_cto_99')
+
+    // Bootstrap script must pre-read Upstash Redis /pipeline, fail-closed on retired IDs, and scan HGETALL + SMEMBERS while excluding invited UUID staff IDs
+    const bootstrapScriptSource = readFileSync(scriptPath, 'utf8')
+    assert.match(bootstrapScriptSource, /\/pipeline/)
+    assert.match(bootstrapScriptSource, /ERR_OWNER_ID_ALREADY_RETIRED/)
+    assert.match(bootstrapScriptSource, /string\.match\(eid, '\^bo_owner_%d\+\$'\)/)
+    assert.match(bootstrapScriptSource, /redis\.call\('SMEMBERS', removedKey\)/)
+    assert.match(bootstrapScriptSource, /isInvitedUuidId/)
+    assert.match(bootstrapScriptSource, /restoreAtomic0600/)
+    assert.match(sessionServer, /verifyActorAndResolveRole/)
+    assert.match(sessionServer, /interface StaffActorAuthGuard/)
+    assert.match(sessionServer, /ERR_SUPERADMIN_REQUIRED/)
+    assert.match(sessionServer, /initialBootstrapOwnerBaselineJson/)
+    assert.match(sessionServer, /You cannot change your own Backoffice role\./)
+    assert.match(sessionServer, /You cannot remove your own Backoffice account\./)
 
     // Generated IDs never collide with an existing bo_staff_1 entry
     writeFileSync(
@@ -3864,11 +3975,15 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(sessionServer, /isStaffMfaAccountLocked/)
     assert.match(sessionServer, /verifyAndCompleteStaffMfaChallenge/)
     assert.match(sessionServer, /export function createStaffSessionId\(staffId: string\): string/)
+    assert.match(sessionServer, /authGuard\?: StaffAuthGuard/)
+    assert.match(sessionServer, /status: 'auth_stale'/)
     assert.match(authRoute, /setBackofficeMfaChallengeCookie\(res, staff\)/)
     assert.match(authRoute, /verifyAndCompleteStaffMfaChallenge\(rawChallenge, code\)/)
     assert.match(authRoute, /verification\.status === 'locked'/)
     assert.match(authRoute, /deliverBackofficePhoneOtp\(pendingStaff, channel, code\)/)
     assert.match(authRoute, /createStaffSessionId\(verification\.staffId\)/)
+    assert.match(authRoute, /confirmBackofficePhoneEnrollment\(rawEnroll, targetStaff\.id, code, \{/)
+    assert.match(authRoute, /result\.status === 'auth_stale'/)
 
     // Unreadable/corrupted staff store aborts without overwriting existing file
     writeFileSync(storePath, '{corrupted', 'utf8')
@@ -3989,9 +4104,9 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(authRoute, /createBackofficePasswordResetToken/)
   assert.match(authRoute, /resetStaffPasswordWithToken\(body\.token, password\)/)
   assert.match(sessionServer, /export async function markBackofficePasswordResetTokenUsed/)
-  assert.match(authRoute, /excludeCredentials:\s*listAllRegisteredPasskeyCredentials\(\)/)
+  assert.match(authRoute, /excludeCredentials:\s*listPasskeyAllowCredentials\(viewer\.user\.id\)/)
   assert.match(authRoute, /ERR_MFA_RATE_LIMITED/)
-  assert.match(authRoute, /disableStaffTotp\(code, targetStaff\)/)
+  assert.match(authRoute, /disableStaffTotp\(code, targetStaff,/)
   assert.match(authRoute, /setBackofficeSessionCookie\(res, nextSid\)/)
   assert.match(authRoute, /BACKOFFICE_OAUTH_PKCE_COOKIE/)
   assert.match(googleCallback, /decryptJsonEnvelope/)
@@ -4014,8 +4129,19 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
     brandName: 'Acme',
     backofficeOrigin: 'https://backoffice.acme.example',
   })
-  assert.match(ownerBootSrc, /const preserveOwnerIdentity =/)
-  assert.match(ownerBootSrc, /if \(!preserveOwnerIdentity && replaceIdx >= 0\)/)
+  assert.match(ownerBootSrc, /preserveOwnerIdentity\s*=/)
+  assert.match(ownerBootSrc, /if \(!preserveOwnerIdentity && retiredOwnerIds\.length > 0\)/)
+  assert.match(sessionServer, /ERR_CANNOT_REMOVE_LAST_ADMIN/)
+  assert.match(sessionServer, /ERR_AUTH_STALE/)
+  assert.match(sessionServer, /ERR_MFA_AUTH_STALE/)
+  assert.match(sessionServer, /consume_totp_challenge/)
+  assert.match(sessionServer, /\/<\(\[\^>\\s\]\+@\[\^>\\s\]\+\)>\//)
+  assert.match(sessionServer, /\/google\\\.com\$\|googlemail\\\.com\$\/i/)
+  assert.match(sessionServer, /ERR_PASSKEY_AUTH_STALE/)
+  assert.match(sessionServer, /ERR_PASSKEY_REQUIRES_PERMANENT_PASSWORD/)
+  assert.match(sessionServer, /withExclusiveFileLockSync/)
+  assert.match(sessionServer, /writeFileAtomicSync/)
+  assert.match(authRoute, /listPasskeyAllowCredentials\(viewer\.user\.id\)/)
   assert.match(securityTab, /\/api\/auth\/enroll-phone-send/)
   assert.match(securityTab, /\/api\/auth\/enroll-phone-verify/)
   assert.match(securityTab, /\/api\/auth\/unenroll-phone-channel/)
@@ -4080,7 +4206,7 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.ok(!sessionServer.includes("patchMode == 'replace_phone'"))
   assert.ok(
     sessionServer.includes(
-      "if op == 'revoke_staff' or op == 'revoke_sid' or op == 'remove_account' or (op == 'upsert_account' and ARGV[5] == 'replace_password') then"
+      "elseif op == 'upsert_account' and ARGV[5] == 'replace_password' then"
     )
   )
 
@@ -4121,16 +4247,24 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   )
   assert.ok(sessionServer.includes("elseif op == 'consume_phone_otp_challenge' then"))
 
-  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + strictExactIp '1' forwarding + hosted CGNAT strict '0' sync
+  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + strictExactIp '1' forwarding (never template default '0')
   assert.ok(provisionBackoffice.includes("explicitProcessCgnat === '0' || explicitProcessCgnat === '1'"))
   assert.ok(provisionBackoffice.includes("allowCgnatAsn === '0'"))
-  assert.ok(provisionBackoffice.includes("strictExactIp === '1'"))
-  assert.ok(provisionBackoffice.includes("vercelAllowCgnat === '1' && strictExactIp === '0'"))
-  assert.ok(!provisionBackoffice.includes("strictExactIp === '0' || strictExactIp === '1'"))
+  assert.ok(provisionBackoffice.includes("strictExactIp === '0' || strictExactIp === '1'"))
+  assert.ok(!provisionBackoffice.includes('EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN'))
 
-  // 8. Review 6505241679 separate bo:staff:webauthn_passkeys store, atomic enroll CAS, same-challenge recovery receipt, & discoverable primary passkeys
+  // 8. Review 6505802564 atomic owner reset, passkey session CAS, permanent-password fallback, cross-process file lock, & persisted local receipts
+  assert.ok(ownerBootSrc.includes('const replacedOwnerId ='))
+  assert.ok(ownerBootSrc.includes('renameSync(webauthnTmpPath, webauthnPath)'))
+  assert.ok(!ownerBootSrc.includes('// Ignore malformed sidecar webauthn file during owner reset'))
   assert.ok(sessionServer.includes("'bo:staff:webauthn_passkeys'"))
   assert.ok(sessionServer.includes('WEBAUTHN_STORE_PATH'))
+  assert.ok(sessionServer.includes('withExclusiveFileLockSync'))
+  assert.ok(sessionServer.includes('writeFileAtomicSync'))
+  assert.ok(sessionServer.includes('consumedRecoveryReceipts: Object.fromEntries('))
+  assert.ok(sessionServer.includes('consumedMfaChallenges: Object.fromEntries('))
+  assert.ok(sessionServer.includes('ERR_PASSKEY_AUTH_STALE'))
+  assert.ok(sessionServer.includes('ERR_PASSKEY_REQUIRES_PERMANENT_PASSWORD'))
   assert.ok(!sessionServer.includes('bo:staff:mfa_rc_unack:'))
   assert.ok(!sessionServer.includes('acknowledgeStaffRecoveryReceipt'))
   assert.ok(sessionServer.includes('ERR_ENROLL_AUTH_STALE'))

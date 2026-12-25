@@ -737,7 +737,7 @@ export function buildBackendDockerignoreContent(): string {
 .deepsec
 .eggy-local-session.enc
 .eggy-backoffice-staff.json
-.eggy-backoffice-staff.json.webauthn.json
+.eggy-backoffice-staff.json.*
 .eggy-platform-telemetry.json
 *.pem
 *.key
