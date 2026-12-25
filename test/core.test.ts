@@ -3856,12 +3856,19 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.ok(ids.includes('bo_staff_1'))
     assert.ok(ids.includes('bo_staff_2'))
 
-    // Scaffold MFA verification must bind pending challenge cookie and require explicit staffId in createStaffSessionId
+    // Scaffold MFA verification must bind pending challenge cookie, enforce lockout, consume recovery codes atomically, and verify phone OTP delivery
+    assert.match(sessionServer, /STAFF_MFA_ATTEMPT_LUA/)
+    assert.match(sessionServer, /consume_recovery_code/)
+    assert.match(sessionServer, /ERR_RECOVERY_CODE_INVALID/)
+    assert.match(sessionServer, /deliverBackofficePhoneOtp/)
+    assert.match(sessionServer, /isStaffMfaAccountLocked/)
     assert.match(sessionServer, /verifyAndCompleteStaffMfaChallenge/)
     assert.match(sessionServer, /export function createStaffSessionId\(staffId: string\): string/)
     assert.match(authRoute, /setBackofficeMfaChallengeCookie\(res, staff\)/)
     assert.match(authRoute, /verifyAndCompleteStaffMfaChallenge\(rawChallenge, code\)/)
-    assert.match(authRoute, /createStaffSessionId\(verifiedStaffId\)/)
+    assert.match(authRoute, /verification\.status === 'locked'/)
+    assert.match(authRoute, /deliverBackofficePhoneOtp\(pendingStaff, channel, code\)/)
+    assert.match(authRoute, /createStaffSessionId\(verification\.staffId\)/)
 
     // Unreadable/corrupted staff store aborts without overwriting existing file
     writeFileSync(storePath, '{corrupted', 'utf8')
