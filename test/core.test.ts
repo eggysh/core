@@ -4062,9 +4062,8 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   }
   assert.ok(fetchedAuthActions.size >= 8, 'Expected generated Backoffice UI to wire /api/auth/* routes')
   for (const action of fetchedAuthActions) {
-    assert.match(
-      authRoute,
-      new RegExp(`action === '${action}'`),
+    assert.ok(
+      authRoute.includes(`action === '${action}'`),
       `Generated Backoffice UI calls /api/auth/${action} without a matching handler in route.ts`
     )
   }
