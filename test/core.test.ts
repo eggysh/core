@@ -4108,23 +4108,38 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.ok(sessionServer.includes('bo:staff:pwreset_budget:'))
   assert.ok(!sessionServer.includes("return reservePhoneOtpSendSlot(staffId, 'sms')"))
 
-  // 6. Login phone OTP bound to active phoneE164 & verified channels
+  // 6. Login phone OTP bound to active phoneE164 + delivering channel & atomically verified in Redis
   assert.ok(
-    sessionServer.includes('computePhoneOtpChallengeTag(account.id, `${activePhone}:${otpCode}`)')
+    sessionServer.includes(
+      'computePhoneOtpChallengeTag(account.id, `${otpChannel}:${activePhone}:${otpCode}`)'
+    )
   )
   assert.ok(
-    sessionServer.includes('computePhoneOtpChallengeTag(liveAccount.id, `${activePhone}:${cleanCode}`)')
+    sessionServer.includes(
+      'computePhoneOtpChallengeTag(liveAccount.id, `${pending.otpChannel}:${activePhone}:${cleanCode}`)'
+    )
   )
+  assert.ok(sessionServer.includes("elseif op == 'consume_phone_otp_challenge' then"))
 
-  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal (never file '1' promotion)
+  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + strictExactIp '1' forwarding
   assert.ok(provisionBackoffice.includes("explicitProcessCgnat === '0' || explicitProcessCgnat === '1'"))
   assert.ok(provisionBackoffice.includes("allowCgnatAsn === '0'"))
-  // 8. Gear-3 adversarial audit guards: strictExactIp never downgrades from local .env '0', atomic KEYS[6] MFA consume, same-ms clamp, passkey invalidates pending MFA
+  assert.ok(provisionBackoffice.includes("strictExactIp === '1'"))
   assert.ok(!provisionBackoffice.includes("strictExactIp === '0' || strictExactIp === '1'"))
+
+  // 8. Review 6504717373 rollback safety, 24h unack recovery receipt, atomic attempt release, & zero pre-auth passkey enumeration
+  assert.ok(sessionServer.includes("liveRec['webauthnPasskeys'] = liveWebauthn"))
+  assert.ok(sessionServer.includes('bo:staff:mfa_rc_unack:'))
+  assert.ok(sessionServer.includes('STAFF_ACK_RECOVERY_RECEIPT_LUA'))
+  assert.ok(sessionServer.includes('await acknowledgeStaffRecoveryReceipt(staffAccount.id, sid)'))
+  assert.ok(sessionServer.includes('local function releaseMfaAttemptKeys('))
   assert.ok(sessionServer.includes('local consumedKey = KEYS[6]'))
   assert.ok(sessionServer.includes('(revokedStaffBeforeMs.get(account.id) ?? 0) + 1'))
   assert.ok(authRoute.includes('checkPendingMfaChallengeAvailable(pendingStaff.id, pending.challengeId)'))
   assert.ok(authRoute.includes('invalidatePendingMfaChallenge(pendingMfa.challengeId)'))
+  assert.ok(
+    authRoute.includes('const allowCredentials = pendingMfa ? listPasskeyAllowCredentials(pendingMfa.staffId) : []')
+  )
 
   const secretPolicy = await import('../src/blueprints/secret-env-policy.ts')
   assert.equal(secretPolicy.PUBLIC_PLAIN_ENV_KEYS.has('BACKOFFICE_TAILSCALE_STRICT_EXACT_IP'), true)
