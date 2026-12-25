@@ -3954,6 +3954,7 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   })
   const sessionServer = scaffoldFiles.find(([p]) => p === 'apps/backoffice/lib/backoffice-session-server.ts')?.[1] || ''
   const authRoute = scaffoldFiles.find(([p]) => p === 'apps/backoffice/app/api/auth/[action]/route.ts')?.[1] || ''
+  const googleCallback = scaffoldFiles.find(([p]) => p === 'apps/backoffice/app/api/auth/callback/google/route.ts')?.[1] || ''
   const securityTab = scaffoldFiles.find(([p]) => p === 'apps/backoffice/components/views/security-tab.tsx')?.[1] || ''
   assert.match(sessionServer, /export function deriveStaffTotpBase32Secret/)
   assert.match(sessionServer, /verifyTotpCode\(\{\s*secret:\s*deriveStaffTotpBase32Secret\(liveAccount\.totpSecretHex\)/)
@@ -3962,6 +3963,8 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.doesNotMatch(sessionServer, /TELEGRAM_STAFF_CHAT_ID/)
   assert.match(sessionServer, /STAFF_OTP_SEND_LUA/)
   assert.match(sessionServer, /STAFF_MFA_CONSUME_CHALLENGE_LUA/)
+  assert.match(sessionServer, /OK_IDEMPOTENT/)
+  assert.match(sessionServer, /bo:staff:mfa_rc_chal:/)
   assert.match(sessionServer, /parsePendingMfaChallengePayload\(rawCookie\)/)
   assert.match(sessionServer, /patchMode == 'replace_totp'/)
   assert.match(sessionServer, /op == 'reserve'/)
@@ -3969,6 +3972,12 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(authRoute, /action === 'enable-totp'/)
   assert.match(authRoute, /disableStaffTotp\(code, targetStaff\)/)
   assert.match(authRoute, /setBackofficeSessionCookie\(res, nextSid\)/)
+  assert.match(authRoute, /BACKOFFICE_OAUTH_PKCE_COOKIE/)
+  assert.match(googleCallback, /decryptJsonEnvelope/)
+  assert.match(googleCallback, /https:\/\/oauth2\.googleapis\.com\/token/)
+  assert.match(googleCallback, /https:\/\/openidconnect\.googleapis\.com\/v1\/userinfo/)
+  assert.match(googleCallback, /getStaffAccountByEmail/)
+  assert.match(googleCallback, /staff\.totpEnabled/)
   assert.match(securityTab, /\/api\/auth\/enable-totp/)
 
   const secretPolicy = await import('../src/blueprints/secret-env-policy.ts')
