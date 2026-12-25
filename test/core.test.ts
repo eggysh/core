@@ -3895,7 +3895,7 @@ test('buildCodeRabbitYamlContent and core .coderabbit.yaml use quiet major-block
     isPublic: true,
   })
   assert.match(proYaml, /profile:\s*"quiet"/)
-  assert.match(proYaml, /auto_approvals:\n\s+enabled:\s*true\n\s+min_blocking_severity:\s*"major"\n\s+approve_on_skipped_review:\s*true/)
+  assert.match(proYaml, /auto_approvals:\n\s+enabled:\s*true\n\s+min_blocking_severity:\s*"major"\n\s+approve_on_skipped_review:\s*false/)
   assert.match(proYaml, /collapse_walkthrough:\s*true/)
   assert.match(proYaml, /abort_on_close:\s*true/)
   assert.match(proYaml, /\^release\/v\.\+\$/)
@@ -3938,6 +3938,35 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
     backofficeOrigin: 'https://backoffice.acme.example',
   })
   assert.match(provSrc, /--allow-cgnat-asn/)
+  assert.match(provSrc, /BACKOFFICE_TAILSCALE_STRICT_EXACT_IP/)
   assert.match(blueprintMd, /BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1/)
   assert.match(blueprintMd, /--allow-cgnat-asn/)
+
+  const scaffoldFiles = boScaffoldMod.buildRunnableBackofficeAppFiles({
+    brandName: 'Acme',
+    repoName: 'acme-app',
+    description: 'Acme Backoffice',
+    defaultTheme: 'dark',
+    backofficeOrigin: 'https://backoffice.acme.example',
+    prodOrigin: 'https://acme.example',
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const sessionServer = scaffoldFiles.find(([p]) => p === 'apps/backoffice/lib/backoffice-session-server.ts')?.[1] || ''
+  const authRoute = scaffoldFiles.find(([p]) => p === 'apps/backoffice/app/api/auth/[action]/route.ts')?.[1] || ''
+  const securityTab = scaffoldFiles.find(([p]) => p === 'apps/backoffice/components/views/security-tab.tsx')?.[1] || ''
+  assert.match(sessionServer, /export function deriveStaffTotpBase32Secret/)
+  assert.match(sessionServer, /verifyTotpCode\(\{\s*secret:\s*deriveStaffTotpBase32Secret\(liveAccount\.totpSecretHex\)/)
+  assert.doesNotMatch(sessionServer, /verifyTotpCode\(liveAccount\.totpSecretHex,/)
+  assert.match(sessionServer, /TWILIO_FROM_NUMBER/)
+  assert.doesNotMatch(sessionServer, /TELEGRAM_STAFF_CHAT_ID/)
+  assert.match(sessionServer, /STAFF_OTP_SEND_LUA/)
+  assert.match(sessionServer, /STAFF_MFA_CONSUME_CHALLENGE_LUA/)
+  assert.match(sessionServer, /op == 'reserve'/)
+  assert.match(sessionServer, /op === 'release'/)
+  assert.match(authRoute, /action === 'enable-totp'/)
+  assert.match(securityTab, /\/api\/auth\/enable-totp/)
+
+  const secretPolicy = await import('../src/blueprints/secret-env-policy.ts')
+  assert.equal(secretPolicy.PUBLIC_PLAIN_ENV_KEYS.has('BACKOFFICE_TAILSCALE_STRICT_EXACT_IP'), true)
+  assert.equal(secretPolicy.PUBLIC_PLAIN_ENV_KEYS.has('EGGY_BACKOFFICE_TAILSCALE_STRICT_EXACT_IP'), true)
 })
