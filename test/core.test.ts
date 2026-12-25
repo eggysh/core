@@ -3938,6 +3938,7 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
     backofficeOrigin: 'https://backoffice.acme.example',
   })
   assert.match(provSrc, /--allow-cgnat-asn/)
+  assert.match(provSrc, /--disallow-cgnat-asn/)
   assert.match(provSrc, /BACKOFFICE_TAILSCALE_STRICT_EXACT_IP/)
   assert.match(provSrc, /vercelEnvToSync/)
   assert.match(blueprintMd, /BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1/)
@@ -3968,9 +3969,14 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(sessionServer, /parsePendingMfaChallengePayload\(rawCookie\)/)
   assert.match(sessionServer, /patchMode == 'replace_totp'/)
   assert.match(sessionServer, /patchMode == 'replace_phone'/)
+  assert.match(sessionServer, /patchMode == 'replace_passkeys'/)
+  assert.match(sessionServer, /patchMode == 'replace_password'/)
+  assert.match(sessionServer, /patchMode == 'replace_role'/)
+  assert.match(sessionServer, /WHATSAPP_PHONE_NUMBER_ID/)
   assert.match(sessionServer, /export async function sendBackofficePhoneEnrollmentOtp/)
   assert.match(sessionServer, /export async function confirmBackofficePhoneEnrollment/)
   assert.match(sessionServer, /export async function removeBackofficePhoneChannel/)
+  assert.match(sessionServer, /export async function verifyBackofficePasswordResetToken/)
   assert.match(sessionServer, /op == 'reserve'/)
   assert.match(sessionServer, /op === 'release'/)
   assert.match(authRoute, /action === 'enable-totp'/)
@@ -3978,7 +3984,10 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(authRoute, /action === 'enroll-phone-verify'/)
   assert.match(authRoute, /action === 'unenroll-phone-channel'/)
   assert.match(authRoute, /createBackofficePasswordResetToken/)
-  assert.match(authRoute, /consumeBackofficePasswordResetToken\(body\.token\)/)
+  assert.match(authRoute, /verifyBackofficePasswordResetToken\(body\.token\)/)
+  assert.match(authRoute, /markBackofficePasswordResetTokenUsed/)
+  assert.match(authRoute, /excludeCredentials:\s*listAllRegisteredPasskeyCredentials\(\)/)
+  assert.match(authRoute, /ERR_MFA_RATE_LIMITED/)
   assert.match(authRoute, /disableStaffTotp\(code, targetStaff\)/)
   assert.match(authRoute, /setBackofficeSessionCookie\(res, nextSid\)/)
   assert.match(authRoute, /BACKOFFICE_OAUTH_PKCE_COOKIE/)
@@ -4115,7 +4124,7 @@ test('createGitopsGitHubClient findCommentWithMarker supports authorLogin, exclu
     assert.equal(excludedHit?.id, 103)
 
     const tokenHit = await gh.findCommentWithMarker(42, '<!-- eggy-app:review:abc123 -->', {
-      authorLoginMustInclude: 'eggy',
+      authorLoginMustInclude: 'eggy[bot]',
       bodyMustInclude: '@coderabbitai review',
     })
     assert.equal(tokenHit?.id, 103)

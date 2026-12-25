@@ -147,10 +147,11 @@ function isTrustedBotComment(
     if (!actualLogin || actualLogin !== expectedLogin) return false
   }
   if (options?.authorLoginMustInclude?.trim()) {
-    const requiredToken = options.authorLoginMustInclude.trim().toLowerCase()
-    if (!actualLogin || !actualLogin.includes(requiredToken)) return false
+    const requiredToken = normalizeBotLogin(options.authorLoginMustInclude)
+    if (!actualLogin || !requiredToken || !actualLogin.includes(requiredToken)) return false
   }
-  if (options?.excludeAuthorLogins?.length && actualLogin) {
+  if (options?.excludeAuthorLogins?.length) {
+    if (!actualLogin) return false
     const excluded = options.excludeAuthorLogins.some(
       (entry) => normalizeBotLogin(entry) === actualLogin
     )

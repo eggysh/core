@@ -594,6 +594,7 @@ async function main() {
   let existingRemovedStaffIds = []
   let existingRevokedStaffBefore = {}
   let existingRevokedSessionIds = []
+  const usedStaffIds = new Set()
   if (existsSync(STAFF_STORE_PATH)) {
     try {
       const parsed = JSON.parse(readFileSync(STAFF_STORE_PATH, 'utf8'))
@@ -614,12 +615,14 @@ async function main() {
       } else if (parsed && typeof parsed === 'object' && parsed.email) {
         rawStaff = [parsed]
       }
-      const usedStaffIds = new Set([
-        ...rawStaff
-          .filter((item) => typeof item.id === 'string' && item.id.trim())
-          .map((item) => item.id.trim()),
-        ...existingRemovedStaffIds.map((id) => id.trim()).filter(Boolean),
-      ])
+      for (const item of rawStaff) {
+        if (typeof item.id === 'string' && item.id.trim()) {
+          usedStaffIds.add(item.id.trim())
+        }
+      }
+      for (const id of existingRemovedStaffIds) {
+        if (id.trim()) usedStaffIds.add(id.trim())
+      }
       let nextGeneratedStaffNum = 1
       existingStaff = rawStaff.map((item) => {
         if (typeof item.id === 'string' && item.id.trim()) return item
@@ -678,8 +681,15 @@ async function main() {
     String(process.env.NEXT_PUBLIC_BACKOFFICE_URL || dotEnv.NEXT_PUBLIC_BACKOFFICE_URL || '').trim() ||
     DEFAULT_ORIGIN
 
+  const fallbackOwnerId = (() => {
+    if (!usedStaffIds.has('bo_owner_01')) return 'bo_owner_01'
+    let n = 2
+    while (usedStaffIds.has(\`bo_owner_\${n}\`)) n += 1
+    return \`bo_owner_\${n}\`
+  })()
+
   const record = {
-    id: (preserveOwnerIdentity && existingOwner?.id) || (replaceIdx >= 0 && existingStaff[replaceIdx]?.id) || 'bo_owner_01',
+    id: (preserveOwnerIdentity && existingOwner?.id) || (replaceIdx >= 0 && existingStaff[replaceIdx]?.id) || fallbackOwnerId,
     name: (preserveOwnerIdentity && existingOwner?.name) || 'Project Owner',
     username: (preserveOwnerIdentity && existingOwner?.username) || 'owner',
     email: ownerEmail,
@@ -1146,7 +1156,10 @@ async function main() {
   const verifyLive = args.includes('--verify-live')
   const bootstrapOwner = !args.includes('--no-bootstrap-owner')
   const resetOwner = args.includes('--reset-owner')
-  const allowCgnatAsnFlag = args.includes('--allow-cgnat-asn')
+  const allowCgnatAsnFlag = args.includes('--allow-cgnat-asn') || args.includes('--allow-cgnat-asn=1')
+  const disallowCgnatAsnFlag = args.includes('--disallow-cgnat-asn') || args.includes('--allow-cgnat-asn=0')
+  const strictExactIpFlag = args.includes('--strict-exact-ip') || args.includes('--strict-exact-ip=1')
+  const noStrictExactIpFlag = args.includes('--no-strict-exact-ip') || args.includes('--strict-exact-ip=0')
 
   const dotEnv = readEnvFile(ENV_PATH)
   const localEnv = readEnvFile(join(ROOT, '.env.local'))
@@ -1222,13 +1235,26 @@ async function main() {
     }
   }
 
-  const allowCgnatAsn = allowCgnatAsnFlag
-    ? '1'
-    : pick('BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN', 'EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN')
-  const strictExactIp = pick(
-    'BACKOFFICE_TAILSCALE_STRICT_EXACT_IP',
-    'EGGY_BACKOFFICE_TAILSCALE_STRICT_EXACT_IP'
-  )
+  const explicitProcessCgnat = (
+    process.env.BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN ??
+    process.env.EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN ??
+    ''
+  ).trim()
+  const explicitProcessStrict = (
+    process.env.BACKOFFICE_TAILSCALE_STRICT_EXACT_IP ??
+    process.env.EGGY_BACKOFFICE_TAILSCALE_STRICT_EXACT_IP ??
+    ''
+  ).trim()
+  const allowCgnatAsn = disallowCgnatAsnFlag
+    ? '0'
+    : allowCgnatAsnFlag
+      ? '1'
+      : pick('BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN', 'EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN')
+  const strictExactIp = noStrictExactIpFlag
+    ? '0'
+    : strictExactIpFlag
+      ? '1'
+      : pick('BACKOFFICE_TAILSCALE_STRICT_EXACT_IP', 'EGGY_BACKOFFICE_TAILSCALE_STRICT_EXACT_IP')
   const ownerEnv = readEnvFile(OWNER_ENV_PATH)
   const envToSync = {
     NEXT_PUBLIC_BACKOFFICE_URL: backofficeUrl,
@@ -1256,16 +1282,32 @@ async function main() {
     upsertEnvFile(ENV_PATH, envToSync)
   }
 
+  const vercelAllowCgnat = disallowCgnatAsnFlag
+    ? '0'
+    : allowCgnatAsnFlag
+      ? '1'
+      : explicitProcessCgnat === '0'
+        ? '0'
+        : ''
+  const vercelStrictExactIp = noStrictExactIpFlag
+    ? '0'
+    : strictExactIpFlag
+      ? '1'
+      : explicitProcessStrict === '0' || explicitProcessStrict === '1'
+        ? explicitProcessStrict
+        : strictExactIp === '1'
+          ? '1'
+          : ''
   const vercelEnvToSync = {
-    ...(strictExactIp === '1' ? { BACKOFFICE_TAILSCALE_STRICT_EXACT_IP: '1' } : {}),
     ...envToSync,
-    ...(allowCgnatAsnFlag ? { BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN: '1' } : {}),
   }
-  if (!allowCgnatAsnFlag) {
-    delete vercelEnvToSync.BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN
+  delete vercelEnvToSync.BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN
+  delete vercelEnvToSync.BACKOFFICE_TAILSCALE_STRICT_EXACT_IP
+  if (vercelStrictExactIp) {
+    vercelEnvToSync.BACKOFFICE_TAILSCALE_STRICT_EXACT_IP = vercelStrictExactIp
   }
-  if (strictExactIp !== '1') {
-    delete vercelEnvToSync.BACKOFFICE_TAILSCALE_STRICT_EXACT_IP
+  if (vercelAllowCgnat) {
+    vercelEnvToSync.BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN = vercelAllowCgnat
   }
 
   const syncedVercelKeys = []
@@ -3804,6 +3846,13 @@ elseif op == 'upsert_account' then
       elseif patchMode == 'replace_phone' then
         liveRec['phoneE164'] = incomingRec['phoneE164']
         liveRec['verifiedPhoneChannels'] = incomingRec['verifiedPhoneChannels']
+      elseif patchMode == 'replace_passkeys' then
+        liveRec['passkeys'] = incomingRec['passkeys']
+      elseif patchMode == 'replace_password' then
+        liveRec['passwordHash'] = incomingRec['passwordHash']
+        liveRec['mustChangePassword'] = incomingRec['mustChangePassword']
+      elseif patchMode == 'replace_role' then
+        liveRec['role'] = incomingRec['role']
       else
         for _, field in ipairs({
           'name',
@@ -4870,7 +4919,7 @@ export async function updateStaffMemberRole(
     const nextRecord: StaffAccountRecord = { ...target, role }
     try {
       await commitDurableStaffMutation(
-        ['upsert_account', nextRecord.id, JSON.stringify(nextRecord), '', ''],
+        ['upsert_account', nextRecord.id, JSON.stringify(nextRecord), '', 'replace_role'],
         () => {
           const liveIdx = staffAccounts.findIndex((s) => s.id === staffId)
           if (liveIdx >= 0) staffAccounts[liveIdx] = { ...staffAccounts[liveIdx]!, role }
@@ -5194,11 +5243,13 @@ export function getStaffAccountRecord(identifier?: string): StaffAccountRecord |
     const clean = identifier.trim().toLowerCase()
     return (
       staffAccounts.find(
-        (s) => s.email.toLowerCase() === clean || s.username.toLowerCase() === clean || s.id === identifier
+        (s) =>
+          !removedStaffIds.has(s.id) &&
+          (s.email.toLowerCase() === clean || s.username.toLowerCase() === clean || s.id === identifier)
       ) ?? null
     )
   }
-  return staffAccounts[0] ?? null
+  return staffAccounts.find((s) => !removedStaffIds.has(s.id)) ?? null
 }
 
 export function getStaffAccountByEmail(email: string): StaffAccountRecord | null {
@@ -5249,7 +5300,7 @@ export async function updateStaffPassword(
           liveAccount.id,
           JSON.stringify(nextRecord),
           String(cutoffMs),
-          '',
+          'replace_password',
           ...revokedLocal.map(([sid]) => sid),
         ],
         () => {
@@ -5298,9 +5349,15 @@ export async function enableStaffTotp(
     await ensureStaffStateHydrated()
     const liveAccount = staffAccounts.find((s) => s.id === requestedId)
     if (!liveAccount || removedStaffIds.has(liveAccount.id)) return null
+    const reservation = await runMfaAttemptOp('reserve', liveAccount.id)
+    if (reservation === 'LOCKED') {
+      throw new Error('ERR_MFA_RATE_LIMITED')
+    }
     if (!verifyTotpCode({ secret: deriveStaffTotpBase32Secret(liveAccount.totpSecretHex), code }).valid) {
+      if (reservation === 'RESERVED_LAST') throw new Error('ERR_MFA_RATE_LIMITED')
       return null
     }
+    await runMfaAttemptOp('release', liveAccount.id).catch(() => undefined)
     const prevEnabled = liveAccount.totpEnabled
     const prevHashes = liveAccount.recoveryCodeHashes
     const codes = generateRecoveryCodes(10)
@@ -5349,11 +5406,16 @@ export async function disableStaffTotp(
     await ensureStaffStateHydrated()
     const liveAccount = staffAccounts.find((s) => s.id === requestedId)
     if (!liveAccount || removedStaffIds.has(liveAccount.id)) return false
-    if (
-      liveAccount.totpEnabled &&
-      !verifyTotpCode({ secret: deriveStaffTotpBase32Secret(liveAccount.totpSecretHex), code }).valid
-    ) {
-      return false
+    if (liveAccount.totpEnabled) {
+      const reservation = await runMfaAttemptOp('reserve', liveAccount.id)
+      if (reservation === 'LOCKED') {
+        throw new Error('ERR_MFA_RATE_LIMITED')
+      }
+      if (!verifyTotpCode({ secret: deriveStaffTotpBase32Secret(liveAccount.totpSecretHex), code }).valid) {
+        if (reservation === 'RESERVED_LAST') throw new Error('ERR_MFA_RATE_LIMITED')
+        return false
+      }
+      await runMfaAttemptOp('release', liveAccount.id).catch(() => undefined)
     }
     const prevEnabled = liveAccount.totpEnabled
     const prevHashes = liveAccount.recoveryCodeHashes
@@ -5624,9 +5686,9 @@ export function createBackofficePasswordResetToken(account: StaffAccountRecord):
   return signHmacSessionToken(payload, resolveBackofficeSecret(), Date.now() + 15 * 60_000)
 }
 
-export async function consumeBackofficePasswordResetToken(
+export async function verifyBackofficePasswordResetToken(
   rawToken: unknown
-): Promise<StaffAccountRecord | null> {
+): Promise<{ account: StaffAccountRecord; jti: string } | null> {
   const token = String(rawToken ?? '').trim()
   if (!token) return null
   const payload = verifyHmacSessionToken(token, resolveBackofficeSecret())
@@ -5653,9 +5715,15 @@ export async function consumeBackofficePasswordResetToken(
   ) {
     return null
   }
-  const consumed = await consumeMfaChallengeOnce(\`pwreset:\${jti}\`)
-  if (consumed !== 'CONSUMED') return null
-  return liveAccount
+  return { account: liveAccount, jti }
+}
+
+export async function markBackofficePasswordResetTokenUsed(jti: string): Promise<void> {
+  await consumeMfaChallengeOnce(\`pwreset:\${jti}\`).catch(() => undefined)
+}
+
+export async function reserveBackofficePasswordResetSend(staffId: string): Promise<'OK' | 'COOLDOWN' | 'BUDGET'> {
+  return reservePhoneOtpSendSlot(staffId, 'sms')
 }
 
 export function normalizeBackofficePhoneE164(raw: unknown): string | null {
@@ -5687,6 +5755,39 @@ async function dispatchBackofficePhoneOtpMessage(
   }
 
   const msgBody = \`\${SITE_NAME} Backoffice verification code: \${code}. Expires in 5 minutes.\`
+
+  if (channel === 'whatsapp') {
+    const waToken = process.env.WHATSAPP_ACCESS_TOKEN?.trim() || ''
+    const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || ''
+    if (waToken && waPhoneId) {
+      try {
+        const res = await fetch(
+          \`https://graph.facebook.com/v22.0/\${encodeURIComponent(waPhoneId)}/messages\`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: \`Bearer \${waToken}\`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to: phone.replace(/^\\+/, ''),
+              type: 'text',
+              text: { body: msgBody },
+            }),
+            redirect: 'error',
+            signal: AbortSignal.timeout(8_000),
+          }
+        )
+        if (!res.ok) {
+          return { ok: false, status: 503, error: 'Failed to deliver WhatsApp OTP via Meta Cloud API.' }
+        }
+        return { ok: true, status: 200 }
+      } catch {
+        return { ok: false, status: 503, error: 'Unable to reach Meta WhatsApp Cloud API.' }
+      }
+    }
+  }
 
   if (channel === 'sms' || channel === 'whatsapp') {
     const sid = process.env.TWILIO_ACCOUNT_SID?.trim() || ''
@@ -6032,8 +6133,12 @@ export async function verifyAndCompleteStaffMfaChallenge(
     }
 
     if (verifyTotpCode({ secret: deriveStaffTotpBase32Secret(liveAccount.totpSecretHex), code: cleanCode }).valid) {
-      await runMfaAttemptOp('release', liveAccount.id, pending.challengeId).catch(() => undefined)
-      return { status: 'ok', staffId: liveAccount.id }
+      const consumed = await consumeMfaChallengeOnce(pending.challengeId)
+      if (consumed === 'CONSUMED') {
+        await runMfaAttemptOp('release', liveAccount.id, pending.challengeId).catch(() => undefined)
+        return { status: 'ok', staffId: liveAccount.id }
+      }
+      return reservation === 'RESERVED_LAST' ? { status: 'locked' } : { status: 'invalid' }
     }
 
     if (pending.otpTag && /^[a-f0-9]{32}$/i.test(pending.otpTag)) {
@@ -6195,18 +6300,24 @@ export function listPasskeyAllowCredentials(identifier?: string): Array<{ id: st
   return out
 }
 
+export function listAllRegisteredPasskeyCredentials(): Array<{ id: string; type: 'public-key' }> {
+  return listPasskeyAllowCredentials(undefined)
+}
+
 export async function registerStaffPasskey(params: {
   staffId: string
   credentialId: string
   publicKeySpkiBase64: string
+  authenticatorData: string
   clientDataJSON: string
   expectedChallenge: string
   expectedOrigin: string
+  expectedRpId: string
   label?: string
 }): Promise<{ id: string; label: string; createdAt: string; credentialId: string } | null> {
   const cleanCredId = params.credentialId.trim()
   const cleanSpki = params.publicKeySpkiBase64.trim()
-  if (!cleanCredId || !cleanSpki) return null
+  if (!cleanCredId || !cleanSpki || !params.authenticatorData) return null
   let clientData: { type?: unknown; challenge?: unknown; origin?: unknown } | null = null
   try {
     clientData = JSON.parse(Buffer.from(params.clientDataJSON, 'base64url').toString('utf8')) as {
@@ -6224,8 +6335,17 @@ export async function registerStaffPasskey(params: {
   ) {
     return null
   }
+  const authDataBuf = Buffer.from(params.authenticatorData, 'base64url')
+  if (authDataBuf.length < 37) return null
+  const expectedRpHash = createHash('sha256').update(params.expectedRpId).digest()
+  if (!timingSafeEqual(authDataBuf.subarray(0, 32), expectedRpHash)) return null
+  const flags = authDataBuf[32]!
+  if ((flags & 0x01) === 0 || (flags & 0x04) === 0) return null
   try {
-    createPublicKey({ key: Buffer.from(cleanSpki, 'base64url'), format: 'der', type: 'spki' })
+    const pubKey = createPublicKey({ key: Buffer.from(cleanSpki, 'base64url'), format: 'der', type: 'spki' })
+    if (pubKey.asymmetricKeyType !== 'ec' && pubKey.asymmetricKeyType !== 'rsa') {
+      return null
+    }
   } catch {
     return null
   }
@@ -6233,6 +6353,10 @@ export async function registerStaffPasskey(params: {
     await ensureStaffStateHydrated()
     const liveAccount = staffAccounts.find((s) => s.id === params.staffId)
     if (!liveAccount || removedStaffIds.has(liveAccount.id)) return null
+    const duplicateExists = staffAccounts.some(
+      (s) => !removedStaffIds.has(s.id) && s.passkeys.some((pk) => pk.credentialId === cleanCredId)
+    )
+    if (duplicateExists) return null
     const prevPasskeys = liveAccount.passkeys
     const entry = {
       id: \`pk_\${randomUUID().slice(0, 10)}\`,
@@ -6242,14 +6366,11 @@ export async function registerStaffPasskey(params: {
       publicKeySpkiBase64: cleanSpki,
       signCount: 0,
     }
-    const nextPasskeys = [
-      ...prevPasskeys.filter((pk) => pk.credentialId !== cleanCredId),
-      entry,
-    ]
+    const nextPasskeys = [...prevPasskeys, entry]
     const nextRecord: StaffAccountRecord = { ...liveAccount, passkeys: nextPasskeys }
     try {
       await commitDurableStaffMutation(
-        ['upsert_account', liveAccount.id, JSON.stringify(nextRecord), '', ''],
+        ['upsert_account', liveAccount.id, JSON.stringify(nextRecord), '', 'replace_passkeys'],
         () => {
           const liveIdx = staffAccounts.findIndex((s) => s.id === liveAccount.id)
           if (liveIdx >= 0) {
@@ -6356,7 +6477,7 @@ export async function verifyStaffPasskeyAssertion(params: {
       )
       const nextRecord: StaffAccountRecord = { ...matchedStaff, passkeys: nextPasskeys }
       await commitDurableStaffMutation(
-        ['upsert_account', matchedStaff.id, JSON.stringify(nextRecord), '', ''],
+        ['upsert_account', matchedStaff.id, JSON.stringify(nextRecord), '', 'replace_passkeys'],
         () => {
           const liveIdx = staffAccounts.findIndex((s) => s.id === matchedStaff!.id)
           if (liveIdx >= 0) {
@@ -9545,13 +9666,20 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                         { type: 'public-key', alg: -7 },
                         { type: 'public-key', alg: -257 },
                       ],
+                      excludeCredentials: Array.isArray(optData.excludeCredentials)
+                        ? optData.excludeCredentials.map((c: { id: string }) => ({
+                            id: fromB64Url(c.id),
+                            type: 'public-key' as const,
+                          }))
+                        : [],
                       authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' },
                       timeout: 60_000,
                     },
                   })) as PublicKeyCredential | null
                   const att = created?.response as AuthenticatorAttestationResponse | undefined
                   const spkiBuf = att?.getPublicKey?.()
-                  if (!created || !att || !spkiBuf) {
+                  const authDataBuf = att?.getAuthenticatorData?.()
+                  if (!created || !att || !spkiBuf || !authDataBuf) {
                     setNotice('Passkey registration was cancelled or unsupported by this browser.')
                     return
                   }
@@ -9561,6 +9689,7 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                     body: JSON.stringify({
                       credentialId: created.id,
                       publicKeySpkiBase64: toB64Url(spkiBuf),
+                      authenticatorData: toB64Url(authDataBuf),
                       clientDataJSON: toB64Url(att.clientDataJSON),
                       label: \`Backoffice Passkey #\${passkeys.length + 1}\`,
                     }),
@@ -11451,7 +11580,6 @@ import {
   clearBackofficePhoneEnrollCookie,
   confirmBackofficePhoneEnrollment,
   consumeBackofficePasskeyChallengeCookie,
-  consumeBackofficePasswordResetToken,
   createBackofficePasswordResetToken,
   createStaffSessionId,
   deliverBackofficePhoneOtp,
@@ -11463,9 +11591,12 @@ import {
   getStaffAccountRecord,
   isStaffMfaAccountLocked,
   issueBackofficePasskeyChallengeCookie,
+  listAllRegisteredPasskeyCredentials,
   listPasskeyAllowCredentials,
+  markBackofficePasswordResetTokenUsed,
   registerStaffPasskey,
   removeBackofficePhoneChannel,
+  reserveBackofficePasswordResetSend,
   resolveBackofficeSecret,
   resolvePendingMfaChallenge,
   revokeStaffSessionId,
@@ -11475,6 +11606,7 @@ import {
   setBackofficeSessionCookie,
   updateStaffPassword,
   verifyAndCompleteStaffMfaChallenge,
+  verifyBackofficePasswordResetToken,
   verifyStaffPasskeyAssertion,
   verifyStaffPassword,
 } from '@/lib/backoffice-session-server'
@@ -11549,10 +11681,13 @@ export async function POST(
 
   if (action === 'passkey-options') {
     const reqUrl = new URL(request.url)
-    const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : undefined
-    const allowCredentials = listPasskeyAllowCredentials(identifier)
+    const jar = await cookies()
+    const pendingMfa = resolvePendingMfaChallenge(jar.get(BACKOFFICE_MFA_COOKIE)?.value)
+    const rawIdentifier = typeof body.identifier === 'string' ? body.identifier.trim() : undefined
+    const effectiveIdentifier = pendingMfa ? pendingMfa.staffId : rawIdentifier
+    const allowCredentials = listPasskeyAllowCredentials(effectiveIdentifier)
     const carrier = NextResponse.json({ ok: true })
-    const challenge = issueBackofficePasskeyChallengeCookie(carrier, 'auth')
+    const challenge = issueBackofficePasskeyChallengeCookie(carrier, 'auth', pendingMfa?.staffId || '')
     const out = NextResponse.json({
       ok: true,
       challenge,
@@ -11580,6 +11715,7 @@ export async function POST(
       userId: viewer.user.id,
       userEmail: viewer.user.email,
       userName: viewer.user.name,
+      excludeCredentials: listAllRegisteredPasskeyCredentials(),
     })
     const setCookie = carrier.headers.get('set-cookie')
     if (setCookie) out.headers.set('set-cookie', setCookie)
@@ -11610,9 +11746,11 @@ export async function POST(
         staffId: viewer.user.id,
         credentialId: String(body.credentialId ?? ''),
         publicKeySpkiBase64: String(body.publicKeySpkiBase64 ?? ''),
+        authenticatorData: String(body.authenticatorData ?? ''),
         clientDataJSON: String(body.clientDataJSON ?? ''),
         expectedChallenge: chal.challenge,
         expectedOrigin: reqUrl.origin,
+        expectedRpId: reqUrl.hostname,
         label: typeof body.label === 'string' ? body.label : undefined,
       })
       if (!saved) {
@@ -11657,8 +11795,10 @@ export async function POST(
         clearBackofficePasskeyChallengeCookie(errRes)
         return errRes
       }
+      const pendingMfa = resolvePendingMfaChallenge(jar.get(BACKOFFICE_MFA_COOKIE)?.value)
+      const effectiveIdentifier = chal.staffId || pendingMfa?.staffId || identifier
       const verifiedStaff = await verifyStaffPasskeyAssertion({
-        identifier,
+        identifier: effectiveIdentifier,
         credentialId: String(body.credentialId),
         authenticatorData: String(body.authenticatorData),
         clientDataJSON: String(body.clientDataJSON),
@@ -11836,13 +11976,18 @@ export async function POST(
     if (!staff) {
       return NextResponse.json({ ok: true })
     }
+    const sendSlot = await reserveBackofficePasswordResetSend(staff.id).catch(() => 'COOLDOWN')
+    if (sendSlot !== 'OK') {
+      return NextResponse.json({ ok: true })
+    }
     const resetToken = createBackofficePasswordResetToken(staff)
     const reqUrl = new URL(request.url)
     const resetUrl = new URL(\`/reset?token=\${encodeURIComponent(resetToken)}\`, reqUrl.origin).toString()
     const resendKey = process.env.RESEND_API_KEY?.trim() || ''
-    const resendFrom = process.env.RESEND_FROM_EMAIL?.trim() || ''
+    const resendFrom =
+      process.env.RESEND_FROM_EMAIL?.trim() || \`\${staff.totpIssuer} <onboarding@resend.dev>\`
     let deliveredLive = false
-    if (resendKey && resendFrom) {
+    if (resendKey) {
       const emailRes = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         redirect: 'error',
@@ -11874,23 +12019,23 @@ export async function POST(
         { status: 400 }
       )
     }
-    let targetStaff: ReturnType<typeof getStaffAccountRecord> = null
+    let verifiedReset: Awaited<ReturnType<typeof verifyBackofficePasswordResetToken>> = null
     try {
-      targetStaff = await consumeBackofficePasswordResetToken(body.token)
+      verifiedReset = await verifyBackofficePasswordResetToken(body.token)
     } catch (err) {
       return NextResponse.json(
         { ok: false, error: err instanceof Error ? err.message : 'Unable to verify password reset token.' },
         { status: 503 }
       )
     }
-    if (!targetStaff) {
+    if (!verifiedReset) {
       return NextResponse.json(
         { ok: false, error: 'Invalid or expired password reset token.' },
         { status: 401 }
       )
     }
     try {
-      await updateStaffPassword(password, targetStaff)
+      await updateStaffPassword(password, verifiedReset.account)
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to persist password update.'
       return NextResponse.json(
@@ -11898,14 +12043,18 @@ export async function POST(
         { status: msg.includes('not found') ? 404 : 503 }
       )
     }
+    await markBackofficePasswordResetTokenUsed(verifiedReset.jti)
     return NextResponse.json({ ok: true })
   }
 
   if (action === 'change-password') {
+    const viewer = await getServerBackofficeViewer()
+    if (!viewer.authenticated || !viewer.authorized || !viewer.user) {
+      return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
+    }
     const currentPassword = String(body.currentPassword ?? '')
     const newPassword = String(body.newPassword ?? '')
-    const viewer = await getServerBackofficeViewer()
-    const targetStaff = viewer.user ? getStaffAccountRecord(viewer.user.id) : getStaffAccountRecord()
+    const targetStaff = getStaffAccountRecord(viewer.user.id)
     if (!targetStaff || !verifyStaffPassword(currentPassword, targetStaff)) {
       return NextResponse.json(
         { ok: false, error: 'Current password is incorrect.' },
@@ -11928,10 +12077,8 @@ export async function POST(
       )
     }
     const res = NextResponse.json({ ok: true, mustChangePassword: false })
-    if (viewer.authenticated && viewer.authorized && viewer.user?.id === targetStaff.id) {
-      const nextSid = createStaffSessionId(targetStaff.id)
-      setBackofficeSessionCookie(res, nextSid)
-    }
+    const nextSid = createStaffSessionId(targetStaff.id)
+    setBackofficeSessionCookie(res, nextSid)
     return res
   }
 
@@ -11961,10 +12108,14 @@ export async function POST(
       }
       return NextResponse.json({ ok: true, totpEnabled: true, recoveryCodes })
     } catch (err) {
-      return NextResponse.json(
-        { ok: false, error: err instanceof Error ? err.message : 'Unable to enable 2FA.' },
-        { status: 503 }
-      )
+      const msg = err instanceof Error ? err.message : 'Unable to enable 2FA.'
+      if (msg.includes('ERR_MFA_RATE_LIMITED')) {
+        return NextResponse.json(
+          { ok: false, error: 'Too many failed MFA attempts. Temporarily locked for 15 minutes.' },
+          { status: 429 }
+        )
+      }
+      return NextResponse.json({ ok: false, error: msg }, { status: 503 })
     }
   }
 
@@ -11994,10 +12145,14 @@ export async function POST(
       }
       return NextResponse.json({ ok: true, totpEnabled: false })
     } catch (err) {
-      return NextResponse.json(
-        { ok: false, error: err instanceof Error ? err.message : 'Unable to disable 2FA.' },
-        { status: 503 }
-      )
+      const msg = err instanceof Error ? err.message : 'Unable to disable 2FA.'
+      if (msg.includes('ERR_MFA_RATE_LIMITED')) {
+        return NextResponse.json(
+          { ok: false, error: 'Too many failed MFA attempts. Temporarily locked for 15 minutes.' },
+          { status: 429 }
+        )
+      }
+      return NextResponse.json({ ok: false, error: msg }, { status: 503 })
     }
   }
 
