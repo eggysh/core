@@ -3968,8 +3968,11 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(sessionServer, /bo:staff:mfa_rc_chal:/)
   assert.match(sessionServer, /parsePendingMfaChallengePayload\(rawCookie\)/)
   assert.match(sessionServer, /patchMode == 'replace_totp'/)
-  assert.match(sessionServer, /patchMode == 'replace_phone'/)
-  assert.match(sessionServer, /patchMode == 'replace_passkeys'/)
+  assert.match(sessionServer, /elseif op == 'append_passkey' then/)
+  assert.match(sessionServer, /elseif op == 'update_passkey_sign_count' then/)
+  assert.match(sessionServer, /elseif op == 'enroll_phone_channel' then/)
+  assert.match(sessionServer, /elseif op == 'remove_phone_channel' then/)
+  assert.match(sessionServer, /elseif op == 'reset_password' then/)
   assert.match(sessionServer, /patchMode == 'replace_password'/)
   assert.match(sessionServer, /patchMode == 'replace_role'/)
   assert.match(sessionServer, /WHATSAPP_PHONE_NUMBER_ID/)
@@ -3984,8 +3987,8 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   assert.match(authRoute, /action === 'enroll-phone-verify'/)
   assert.match(authRoute, /action === 'unenroll-phone-channel'/)
   assert.match(authRoute, /createBackofficePasswordResetToken/)
-  assert.match(authRoute, /verifyBackofficePasswordResetToken\(body\.token\)/)
-  assert.match(authRoute, /markBackofficePasswordResetTokenUsed/)
+  assert.match(authRoute, /resetStaffPasswordWithToken\(body\.token, password\)/)
+  assert.match(sessionServer, /export async function markBackofficePasswordResetTokenUsed/)
   assert.match(authRoute, /excludeCredentials:\s*listAllRegisteredPasskeyCredentials\(\)/)
   assert.match(authRoute, /ERR_MFA_RATE_LIMITED/)
   assert.match(authRoute, /disableStaffTotp\(code, targetStaff\)/)
@@ -4067,6 +4070,61 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
       `Generated Backoffice UI calls /api/auth/${action} without a matching handler in route.ts`
     )
   }
+
+  // Review 6504146954 concurrency, single-session receipt, password-reset CAS, and CGNAT guards
+  const provisionBackoffice =
+    scaffoldFiles.find(([rel]) => rel === 'scripts/provision-backoffice.mjs')?.[1] ?? ''
+
+  // 1. Live Redis array Lua ops (passkeys & phone channels) + gated revokedSidsKey loop
+  assert.ok(!sessionServer.includes("patchMode == 'replace_passkeys'"))
+  assert.ok(!sessionServer.includes("patchMode == 'replace_phone'"))
+  assert.ok(
+    sessionServer.includes(
+      "if op == 'revoke_staff' or op == 'revoke_sid' or op == 'remove_account' or (op == 'upsert_account' and ARGV[5] == 'replace_password') then"
+    )
+  )
+
+  // 2. Single-session recovery-code receipt + pre-reserve crash recovery
+  assert.ok(sessionServer.includes('STAFF_CHECK_RECOVERY_RECEIPT_LUA'))
+  assert.ok(sessionServer.includes("return 'OK_IDEMPOTENT:' .. recSid"))
+  assert.ok(sessionServer.includes('isRecordedStaffSessionStillValid'))
+  const preReserveIdx = sessionServer.indexOf('const existingReceipt = await lookupRecordedRecoveryReceipt(')
+  const reserveIdx = sessionServer.indexOf(
+    "const reservation = await runMfaAttemptOp('reserve', liveAccount.id, pending.challengeId)"
+  )
+  assert.ok(preReserveIdx > 0 && reserveIdx > preReserveIdx, 'Recovery receipt must be checked before reserve')
+  assert.ok(authRoute.includes('verification.sessionId ?? createStaffSessionId(verification.staffId)'))
+
+  // 3. excludeCredentials declared on SecurityTab optData type
+  assert.ok(securityTab.includes("excludeCredentials?: Array<{ id: string; type?: 'public-key' }>"))
+
+  // 4. Atomic password-reset CAS + single-use token marker
+  assert.ok(sessionServer.includes('export async function resetStaffPasswordWithToken('))
+  assert.ok(sessionServer.includes('ERR_RESET_TOKEN_USED'))
+  assert.ok(sessionServer.includes('ERR_RESET_TOKEN_STALE'))
+
+  // 5. Separate password-reset send throttle keys (isolated from phone MFA budget)
+  assert.ok(sessionServer.includes('bo:staff:pwreset_cd:'))
+  assert.ok(sessionServer.includes('bo:staff:pwreset_budget:'))
+  assert.ok(!sessionServer.includes("return reservePhoneOtpSendSlot(staffId, 'sms')"))
+
+  // 6. Login phone OTP bound to active phoneE164 & verified channels
+  assert.ok(
+    sessionServer.includes('computePhoneOtpChallengeTag(account.id, `${activePhone}:${otpCode}`)')
+  )
+  assert.ok(
+    sessionServer.includes('computePhoneOtpChallengeTag(liveAccount.id, `${activePhone}:${cleanCode}`)')
+  )
+
+  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal (never file '1' promotion)
+  assert.ok(provisionBackoffice.includes("explicitProcessCgnat === '0' || explicitProcessCgnat === '1'"))
+  assert.ok(provisionBackoffice.includes("allowCgnatAsn === '0'"))
+  // 8. Gear-3 adversarial audit guards: strictExactIp never downgrades from local .env '0', atomic KEYS[6] MFA consume, same-ms clamp, passkey invalidates pending MFA
+  assert.ok(!provisionBackoffice.includes("strictExactIp === '0' || strictExactIp === '1'"))
+  assert.ok(sessionServer.includes('local consumedKey = KEYS[6]'))
+  assert.ok(sessionServer.includes('(revokedStaffBeforeMs.get(account.id) ?? 0) + 1'))
+  assert.ok(authRoute.includes('checkPendingMfaChallengeAvailable(pendingStaff.id, pending.challengeId)'))
+  assert.ok(authRoute.includes('invalidatePendingMfaChallenge(pendingMfa.challengeId)'))
 
   const secretPolicy = await import('../src/blueprints/secret-env-policy.ts')
   assert.equal(secretPolicy.PUBLIC_PLAIN_ENV_KEYS.has('BACKOFFICE_TAILSCALE_STRICT_EXACT_IP'), true)
