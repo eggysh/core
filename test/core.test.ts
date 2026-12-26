@@ -7159,16 +7159,49 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 assert.doesNotMatch(sharedEnvAfterUpstash, /^BACKOFFICE_OWNER_TOTP_SECRET_HEX=/m)
                 assert.doesNotMatch(boLocalAfterUpstash, /^BACKOFFICE_OWNER_PASSWORD_HASH=/m)
                 assert.doesNotMatch(boLocalAfterUpstash, /^BACKOFFICE_OWNER_TOTP_SECRET_HEX=/m)
+                assert.match(finalizedRaw, /^#\s*eggy-upstash-bootstrap-target:\s*[a-f0-9]{32}$/m)
+
+                // File-backed local bootstrap must refuse to clobber an unrecovered pending Upstash setup file
+                writeFileSync(
+                  join(upstashBootDir, '.env.backoffice-owner.local'),
+                  `# eggy-upstash-bootstrap-state: pending\n# eggy-upstash-bootstrap-target: ${'b'.repeat(32)}\n${finalizedRaw}`,
+                  'utf8'
+                )
+                assert.throws(
+                  () =>
+                    execFileSync(
+                      process.execPath,
+                      [upstashBootScript, '--email', 'founder@acme.example'],
+                      {
+                        cwd: upstashBootDir,
+                        encoding: 'utf8',
+                        env: {
+                          ...process.env,
+                          UPSTASH_REDIS_REST_URL: '',
+                          UPSTASH_REDIS_REST_TOKEN: '',
+                        },
+                      }
+                    ),
+                  /unfinished production Upstash Backoffice owner bootstrap is still pending/
+                )
               } finally {
                 await new Promise<void>((resolveClose) => upstashMockServer.close(() => resolveClose()))
                 rmSync(upstashBootDir, { recursive: true, force: true })
               }
 
-              // Session revalidation must reject verified MFA/Passkey session if password or cutoff changes in the interim
+              // Session revalidation & 2-step phone MFA unenroll+replace + legacy migration fail-closed guards
               assert.match(sessionServerSrc, /export async function revalidateVerifiedStaffSessionId/)
               assert.match(sessionServerSrc, /ERR_PASSKEY_AUTH_STALE/)
               assert.match(sessionServerSrc, /local sessionIssued = tonumber\(ARGV\[11\]\) or 0/)
               assert.match(sessionServerSrc, /local sessionIssued = tonumber\(ARGV\[12\]\) or 0/)
+              assert.match(
+                sessionServerSrc,
+                /if \(hasPasskeys \|\| isReplacingVerifiedPhone \|\| \(!params\.proposedPhoneE164 && hasVerifiedPhone\)\)/
+              )
+              assert.match(
+                sessionServerSrc,
+                /Unable to refresh migrated Backoffice staff state from Upstash Redis\./
+              )
             } finally {
               rmSync(splitDir, { recursive: true, force: true })
             }
