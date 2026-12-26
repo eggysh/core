@@ -3220,6 +3220,102 @@ test('Universal private secret policy enforces sensitive/secret mode across all 
   assert.equal(noFakeBackupRes.ok, false)
   assert.equal(noFakeBackupCalls.some((c) => c.method === 'DELETE'), false)
 
+  // upsertVercelEnvVarPrivate expands sole same-type subset entry via atomic PATCH { value, target } and never PATCH-expands narrowed entries on rollback
+  const subsetPatchCalls: Array<{ url: string; method: string; body?: string }> = []
+  const subsetExpandRes = await upsertVercelEnvVarPrivate({
+    fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      subsetPatchCalls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined })
+      if (method === 'GET' && url.includes('/v9/projects/')) {
+        return new Response(
+          JSON.stringify({
+            envs: [{ id: 'env_prev_only', key: 'AUTH_SECRET', type: 'sensitive', target: ['preview'] }],
+          }),
+          { status: 200 }
+        )
+      }
+      if (method === 'PATCH') {
+        return new Response(JSON.stringify({ id: 'env_prev_only' }), { status: 200 })
+      }
+      if (method === 'POST' && String(init?.body || '').includes('"production"')) {
+        return new Response(JSON.stringify({ created: true }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ error: { message: 'Target subset conflict' } }), { status: 409 })
+    }) as typeof fetch,
+    token: 'vercel-test-tok',
+    projectRef: 'eggy-web',
+    key: 'AUTH_SECRET',
+    value: 's'.repeat(40),
+    targets: ['production', 'preview', 'development'],
+  })
+  assert.equal(subsetExpandRes.ok, true)
+  assert.ok(
+    subsetPatchCalls.some(
+      (c) =>
+        c.method === 'PATCH' &&
+        c.url.endsWith('/env/env_prev_only') &&
+        c.body?.includes('"preview"') &&
+        c.body?.includes('"development"')
+    )
+  )
+
+  const rollbackCalls: Array<{ url: string; method: string; body?: string }> = []
+  const rollbackNoPatchExpandRes = await upsertVercelEnvVarPrivate({
+    fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      rollbackCalls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined })
+      if (method === 'GET' && url.includes('/v1/projects/')) {
+        return new Response(JSON.stringify({ id: 'env_db_comb', value: 'postgres://orig-prod' }), { status: 200 })
+      }
+      if (method === 'GET' && url.includes('/v9/projects/')) {
+        const narrowedAlready = rollbackCalls.some((c) => c.method === 'PATCH')
+        return new Response(
+          JSON.stringify({
+            envs: [
+              {
+                id: 'env_db_comb',
+                key: 'DATABASE_URL',
+                type: 'encrypted',
+                target: narrowedAlready ? ['development'] : ['production', 'development'],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      }
+      if (method === 'PATCH') {
+        return new Response(JSON.stringify({ id: 'env_db_comb' }), { status: 200 })
+      }
+      if (method === 'POST' && !url.includes('upsert=true')) {
+        return new Response(JSON.stringify({ created: true }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ error: { message: 'Conflict / outage' } }), { status: 409 })
+    }) as typeof fetch,
+    token: 'vercel-test-tok',
+    projectRef: 'eggy-api',
+    key: 'DATABASE_URL',
+    value: 'postgres://new-prod',
+    targets: ['production'],
+  })
+  assert.equal(rollbackNoPatchExpandRes.ok, false)
+  assert.equal(
+    rollbackCalls.filter((c) => c.method === 'PATCH').length,
+    1,
+    'rollback must never PATCH-expand narrowed entry back onto production'
+  )
+  assert.ok(
+    rollbackCalls.some(
+      (c) =>
+        c.method === 'POST' &&
+        !c.url.includes('upsert=true') &&
+        c.body?.includes('postgres://orig-prod') &&
+        c.body?.includes('"production"')
+    ),
+    'rollback must recreate stripped production target with original pre-narrowed value'
+  )
+
   // Scaffolding emits eggy/SECRET_ENV_POLICY.md & eggy/scaffolding/secret-env-policy.ts
   const cfg = createDefaultUserConfiguration('fullstack')
   const artifacts = generateAllConfigurationArtifacts(cfg)
@@ -5429,6 +5525,25 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               env: { PATH: noNodePath, HOME: process.env.HOME || hashBootDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
             })
           }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+          writeFileSync(
+            join(hashBootDir, '.env'),
+            'BACKOFFICE_STAFF_STORE_PATH="private\\nstaff.json"\n',
+            'utf8'
+          )
+          assert.throws(() => {
+            execFileSync(hashHookPath, [], {
+              cwd: hashBootDir,
+              stdio: 'pipe',
+              env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+            })
+          }, /line-break escape sequences/)
+          assert.throws(() => {
+            execFileSync(hashHookPath, [], {
+              cwd: hashBootDir,
+              stdio: 'pipe',
+              env: { PATH: noNodePath, HOME: process.env.HOME || hashBootDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+            })
+          }, /line-break escape sequences/)
           rmSync(join(hashBootDir, 'Dockerfile'), { force: true })
           rmSync(join(hashBootDir, '.dockerignore'), { force: true })
         }

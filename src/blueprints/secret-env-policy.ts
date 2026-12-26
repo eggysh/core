@@ -349,6 +349,33 @@ function validateSafeVercelApiBase(rawBase?: string): string {
   return base
 }
 
+const vercelEnvKeyMutationLocks = new Map<string, Promise<void>>()
+
+async function withVercelEnvKeyMutationLock<T>(
+  lockKey: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prev = vercelEnvKeyMutationLocks.get(lockKey) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = prev.then(
+    () => gate,
+    () => gate
+  )
+  vercelEnvKeyMutationLocks.set(lockKey, tail)
+  await prev.catch(() => undefined)
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (vercelEnvKeyMutationLocks.get(lockKey) === tail) {
+      vercelEnvKeyMutationLocks.delete(lockKey)
+    }
+  }
+}
+
 /**
  * Upserts a Vercel env var while enforcing `sensitive` for secrets/unknown server keys,
  * isolating `production`, and reconciling legacy non-sensitive or combined-target conflicts.
@@ -357,8 +384,17 @@ function validateSafeVercelApiBase(rawBase?: string): string {
 export async function upsertVercelEnvVarPrivate(
   params: UpsertVercelEnvPrivateParams
 ): Promise<UpsertVercelEnvPrivateResult> {
-  const fetchImpl = params.fetchFn ?? globalThis.fetch
   const apiBase = validateSafeVercelApiBase(params.apiBase)
+  const scopeKey = params.teamId ? `t:${params.teamId}` : params.teamSlug ? `s:${params.teamSlug}` : ''
+  const lockKey = `${apiBase}::${scopeKey}::${params.projectRef}::${params.key}::${params.gitBranch || ''}`
+  return withVercelEnvKeyMutationLock(lockKey, () => upsertVercelEnvVarPrivateLocked(params, apiBase))
+}
+
+async function upsertVercelEnvVarPrivateLocked(
+  params: UpsertVercelEnvPrivateParams,
+  apiBase: string
+): Promise<UpsertVercelEnvPrivateResult> {
+  const fetchImpl = params.fetchFn ?? globalThis.fetch
   const timeoutMs = params.timeoutMs ?? 15_000
   const scopeParam = params.teamId
     ? `teamId=${encodeURIComponent(params.teamId)}`
@@ -387,10 +423,12 @@ export async function upsertVercelEnvVarPrivate(
   const reconciledDeletedIds: string[] = []
   const patchedBackups: Array<{
     id: string
-    target: string[]
-    narrowedTo: string[]
-    customEnvironmentIds?: string[]
-    postPatchUpdatedAt?: number
+    key: string
+    originalValue: string | null
+    type: string
+    strippedTargets: string[]
+    gitBranch?: string
+    comment?: string
   }> = []
   const deletedBackups: Array<{
     id: string
@@ -484,23 +522,22 @@ export async function upsertVercelEnvVarPrivate(
       if (entry.type !== envType || !exactGroupMatch) {
         const unrequestedTargets = entryTargets.filter((t) => !wantedTargetSet.has(t))
         if (unrequestedTargets.length > 0 || entryCustomIds.length > 0) {
+          const priorValue = await readRestorableEntryValue(entry)
+          const entryComment = typeof entry.comment === 'string' ? entry.comment : ''
           const patchPayload: Record<string, unknown> = { target: unrequestedTargets }
           if (entryCustomIds.length > 0) {
             patchPayload.customEnvironmentIds = entryCustomIds
           }
-          const backupItem: {
-            id: string
-            target: string[]
-            narrowedTo: string[]
-            customEnvironmentIds?: string[]
-            postPatchUpdatedAt?: number
-          } = {
+          const strippedTargets = entryTargets.filter((t) => !unrequestedTargets.includes(t))
+          patchedBackups.push({
             id: entry.id,
-            target: entryTargets,
-            narrowedTo: unrequestedTargets,
-            ...(entryCustomIds.length > 0 ? { customEnvironmentIds: entryCustomIds } : {}),
-          }
-          patchedBackups.push(backupItem)
+            key: entry.key,
+            originalValue: priorValue,
+            type: entry.type || 'encrypted',
+            strippedTargets,
+            ...(entry.gitBranch ? { gitBranch: entry.gitBranch } : {}),
+            ...(entryComment ? { comment: entryComment } : {}),
+          })
           const patchRes = await fetchImpl(
             `${apiBase}/v9/projects/${projPath}/env/${encodeURIComponent(entry.id)}${teamQs}`,
             {
@@ -513,13 +550,6 @@ export async function upsertVercelEnvVarPrivate(
           ).catch(() => null)
           if (patchRes && !patchRes.ok) {
             patchedBackups.pop()
-          } else if (patchRes?.ok) {
-            const patchJson = (await patchRes.json().catch(() => null)) as {
-              updatedAt?: unknown
-            } | null
-            if (typeof patchJson?.updatedAt === 'number') {
-              backupItem.postPatchUpdatedAt = patchJson.updatedAt
-            }
           }
           continue
         }
@@ -587,13 +617,10 @@ export async function upsertVercelEnvVarPrivate(
     const sameKeyBranchLive = liveEnvs.filter(
       (e) => Boolean(e?.id) && e?.key === params.key && (e?.gitBranch || null) === wantedBranch
     )
-    const occupiedTargetsById = new Map<string, Set<string>>()
     const allOccupiedTargets = new Set<string>()
     const allOccupiedCustomIds = new Set<string>()
     for (const item of sameKeyBranchLive) {
-      const id = String(item.id)
       const tSet = new Set<string>(Array.isArray(item.target) ? item.target : [])
-      occupiedTargetsById.set(id, tSet)
       for (const t of tSet) allOccupiedTargets.add(t)
       if (Array.isArray(item.customEnvironmentIds)) {
         for (const cid of item.customEnvironmentIds) {
@@ -603,45 +630,31 @@ export async function upsertVercelEnvVarPrivate(
     }
 
     for (const p of patchedBackups) {
-      const liveEntry = sameKeyBranchLive.find((e) => e?.id === p.id)
-      if (!liveEntry) continue
-      if (
-        p.postPatchUpdatedAt !== undefined &&
-        typeof liveEntry.updatedAt === 'number' &&
-        liveEntry.updatedAt !== p.postPatchUpdatedAt
-      ) {
-        continue
-      }
-      const liveTargets = Array.isArray(liveEntry.target) ? liveEntry.target : []
-      const matchesNarrowed =
-        liveTargets.length === p.narrowedTo.length &&
-        p.narrowedTo.every((t) => liveTargets.includes(t))
-      if (!matchesNarrowed) continue
-      const occupiedElsewhere = new Set<string>()
-      for (const [otherId, tSet] of occupiedTargetsById.entries()) {
-        if (otherId === p.id) continue
-        for (const t of tSet) occupiedElsewhere.add(t)
-      }
-      const restorableTargets = p.target.filter(
-        (t) => !succeededTargets.has(t) && !occupiedElsewhere.has(t)
+      if (p.originalValue === null) continue
+      const remainingStripped = p.strippedTargets.filter(
+        (t) => !succeededTargets.has(t) && !allOccupiedTargets.has(t)
       )
-      const addsTarget = restorableTargets.some((t) => !liveTargets.includes(t))
-      if (!addsTarget) continue
-      await fetchImpl(
-        `${apiBase}/v9/projects/${projPath}/env/${encodeURIComponent(p.id)}${teamQs}`,
+      if (remainingStripped.length === 0) continue
+      const restoreStrippedRes = await fetchImpl(
+        `${apiBase}/v10/projects/${projPath}/env${teamQs}`,
         {
-          method: 'PATCH',
+          method: 'POST',
           headers,
           body: JSON.stringify({
-            target: restorableTargets,
-            ...(p.customEnvironmentIds?.length
-              ? { customEnvironmentIds: p.customEnvironmentIds }
-              : {}),
+            key: p.key,
+            value: p.originalValue,
+            type: p.type,
+            target: remainingStripped,
+            ...(p.gitBranch ? { gitBranch: p.gitBranch } : {}),
+            ...(p.comment ? { comment: p.comment } : {}),
           }),
           redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
         }
       ).catch(() => null)
+      if (restoreStrippedRes?.ok) {
+        for (const t of remainingStripped) allOccupiedTargets.add(t)
+      }
     }
     for (const b of deletedBackups) {
       const remainingTargets = b.target.filter(
@@ -747,6 +760,62 @@ export async function upsertVercelEnvVarPrivate(
         signal: AbortSignal.timeout(timeoutMs),
       }).catch(() => null)
       verdict = await isAcceptedUpsertResponse(retryRes)
+    }
+    if (!verdict.accepted && (verdict.status === 400 || verdict.status === 409)) {
+      const subsetListRes = await fetchImpl(`${apiBase}/v9/projects/${projPath}/env${teamQs}`, {
+        method: 'GET',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      }).catch(() => null)
+      if (subsetListRes?.ok) {
+        const subsetBody = (await subsetListRes.json().catch(() => null)) as {
+          envs?: Array<{
+            id?: string
+            key?: string
+            type?: string
+            target?: string[]
+            gitBranch?: string
+            customEnvironmentIds?: string[]
+          }>
+        } | null
+        const wantedBranch = params.gitBranch || null
+        const overlapping = (Array.isArray(subsetBody?.envs) ? subsetBody.envs : []).filter(
+          (e) =>
+            Boolean(e?.id) &&
+            e?.key === params.key &&
+            (e?.gitBranch || null) === wantedBranch &&
+            Array.isArray(e?.target) &&
+            e.target.some((t) => body.target.includes(t))
+        )
+        const soleSubset =
+          overlapping.length === 1 &&
+          overlapping[0]?.type === envType &&
+          (!Array.isArray(overlapping[0]?.customEnvironmentIds) ||
+            overlapping[0].customEnvironmentIds.length === 0) &&
+          Array.isArray(overlapping[0]?.target) &&
+          overlapping[0].target.length > 0 &&
+          overlapping[0].target.every((t) => body.target.includes(t))
+            ? overlapping[0]
+            : null
+        if (soleSubset?.id) {
+          const expandPatchRes = await fetchImpl(
+            `${apiBase}/v9/projects/${projPath}/env/${encodeURIComponent(soleSubset.id)}${teamQs}`,
+            {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({
+                value: params.value,
+                target: body.target,
+                ...(preservedComment ? { comment: preservedComment } : {}),
+              }),
+              redirect: 'error',
+              signal: AbortSignal.timeout(timeoutMs),
+            }
+          ).catch(() => null)
+          verdict = await isAcceptedUpsertResponse(expandPatchRes)
+        }
+      }
     }
     lastStatus = verdict.status
     if (!verdict.accepted) {

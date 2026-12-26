@@ -1160,15 +1160,10 @@ async function main() {
                 i += 1
                 continue
               }
-              if (nxt === 'n') {
-                out += '\\n'
-                i += 1
-                continue
-              }
-              if (nxt === 'r') {
-                out += '\\r'
-                i += 1
-                continue
+              if (nxt === 'n' || nxt === 'r') {
+                throw new Error(
+                  'BACKOFFICE_STAFF_STORE_PATH must not contain newline or carriage-return characters.'
+                )
               }
             }
             out += inner[i]
@@ -1226,6 +1221,9 @@ async function main() {
     )
   }
   const normalizedDotEnvStorePath = normalizeDotEnvStorePathOrThrow(dotEnv.__RAW_BACKOFFICE_STAFF_STORE_PATH)
+  if (/[\\r\\n]/.test(String(process.env.BACKOFFICE_STAFF_STORE_PATH ?? ''))) {
+    throw new Error('BACKOFFICE_STAFF_STORE_PATH must not contain newline or carriage-return characters.')
+  }
   const rawConfiguredStorePath =
     (process.env.BACKOFFICE_STAFF_STORE_PATH ?? '').trim() ||
     normalizedDotEnvStorePath ||
