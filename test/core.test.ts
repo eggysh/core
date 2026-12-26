@@ -3977,9 +3977,9 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(verifySecScript, /git ls-files failed; tracked-file checks could not run\./)
     assert.match(verifySecScript, /eggy-backoffice-staff/)
 
-    // Active live-PID lock within its lease window must NOT be broken by bootstrap (prevents overwriting a live owner/runtime write)
+    // Active live-PID lock even older than 30s must NOT be broken by bootstrap (prevents overwriting a paused live writer)
     const lockFilePath = `${storePath}.lock`
-    writeFileSync(lockFilePath, `${process.pid}:${Date.now()}:live_owner`, 'utf8')
+    writeFileSync(lockFilePath, `${process.pid}:${Date.now() - 120_000}:live_owner`, 'utf8')
     assert.throws(
       () => {
         execFileSync(process.execPath, [scriptPath, '--email', 'analyst@acme.example'], {
@@ -4979,7 +4979,9 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
       }
     )
     assert.ok(
-      readFileSync(join(bootDir, '.env'), 'utf8').includes(`BACKOFFICE_OWNER_PASSWORD_HASH=${explicitOverrideHash}`),
+      readFileSync(join(bootDir, '.env'), 'utf8').includes(
+        `BACKOFFICE_OWNER_PASSWORD_HASH=${explicitOverrideHash.replace(/\$/g, () => '\\$')}`
+      ),
       '--no-bootstrap-owner must synchronize an explicit BACKOFFICE_OWNER_PASSWORD_HASH override'
     )
     await assert.rejects(
@@ -5926,6 +5928,50 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               process.env.BACKOFFICE_OWNER_PASSWORD_HASH = seedOwner.passwordHash
               delete process.env.BACKOFFICE_OWNER_ID
 
+              // Invited superadmin in Redis must NOT evict env-backed bootstrap owner before owner is persisted to Redis
+              const prevFetchForInvite = globalThis.fetch
+              globalThis.fetch = (async () =>
+                new Response(
+                  JSON.stringify([
+                    {
+                      result: [
+                        'bo_a1b2c3d4-e',
+                        JSON.stringify({
+                          ...seedOwner,
+                          id: 'bo_a1b2c3d4-e',
+                          email: 'invited-superadmin@acme.example',
+                          role: 'superadmin',
+                          totpEnabled: false,
+                        }),
+                      ],
+                    },
+                    { result: [] },
+                    { result: [] },
+                    { result: [] },
+                    { result: null },
+                    { result: [] },
+                  ]),
+                  { status: 200, headers: { 'content-type': 'application/json' } }
+                )) as typeof fetch
+              try {
+                const invitedOnlyMod = (await import(`${pathToFileURL(tempSessionTs).href}?invitedSuperadminKeepsOwner=1`)) as {
+                  ensureStaffStateHydrated: () => Promise<void>
+                  getStaffAccountByEmail: (email: string) => { id: string } | null
+                }
+                await invitedOnlyMod.ensureStaffStateHydrated()
+                assert.equal(
+                  invitedOnlyMod.getStaffAccountByEmail('owner@acme.example')?.id,
+                  'bo_owner_01',
+                  'invited superadmin UUID in Redis must not evict env-backed bootstrap owner'
+                )
+                assert.equal(
+                  invitedOnlyMod.getStaffAccountByEmail('invited-superadmin@acme.example')?.id,
+                  'bo_a1b2c3d4-e'
+                )
+              } finally {
+                globalThis.fetch = prevFetchForInvite
+              }
+
               // In Upstash mode, loadOrInitStaffAccounts ignores a leftover local STAFF_STORE_PATH and uses synchronized BACKOFFICE_OWNER_* env vars
               const leftoverLocalStore = join(sessDir, 'leftover-local-redis-mode.json')
               writeFileSync(
@@ -6256,8 +6302,101 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           assert.match(authActionRoute, /Coarse Tailscale CGNAT network admission requires an enrolled second factor/)
           assert.match(authActionRoute, /authorizeStaffPhoneFactorMutation/)
           assert.match(authActionRoute, /getServerBackofficeViewer\(\{ vpnReason: vpn\.reason \}\)/)
+          assert.ok(
+            (authActionRoute.match(/vpn\.reason !== 'tailscale_control_plane_cgnat_asn'/g) || []).length >= 3,
+            'phone-otp, forgot, and enroll-phone-send must suppress dev credential previews on coarse CGNAT admission'
+          )
           assert.match(googleCbRoute, /cgnat_mfa_enrollment_required/)
           assert.match(secTabUi, /id="staff-phone-stepup"/)
+
+          // 18a. CWE-863: Pending password-only phone enrollment challenge is invalidated once TOTP is enabled or verified phone changes
+          const factorBindStorePath = join(sessDir, 'phone-factor-bind.json')
+          const factorBindOwner = {
+            ...seedOwner,
+            id: 'bo_owner_01',
+            totpEnabled: false,
+            phoneE164: '',
+            verifiedPhoneChannels: [],
+            passkeys: [],
+          }
+          writeFileSync(factorBindStorePath, JSON.stringify({ staff: [factorBindOwner] }, null, 2), 'utf8')
+          const prevAuthSecretForFactorBind = process.env.AUTH_SECRET
+          process.env.AUTH_SECRET = '0123456789abcdef0123456789abcdef'
+          process.env.BACKOFFICE_STAFF_STORE_PATH = factorBindStorePath
+          delete process.env.UPSTASH_REDIS_REST_URL
+          delete process.env.UPSTASH_REDIS_REST_TOKEN
+          try {
+            const factorBindMod = (await import(`${pathToFileURL(tempSessionTs).href}?phoneFactorBind=1`)) as {
+              getStaffAccountByEmail: (email: string) => Record<string, unknown> | null
+              setBackofficePhoneEnrollCookie: (
+                res: { cookies: { set: (n: string, v: string) => void } },
+                account: Record<string, unknown>,
+                phoneE164: string,
+                channel: 'whatsapp',
+                code: string
+              ) => void
+              confirmBackofficePhoneEnrollment: (
+                rawCookie: string | undefined,
+                staffId: string,
+                code: string
+              ) => Promise<{ status: string }>
+            }
+            const preTotpAcc = factorBindMod.getStaffAccountByEmail('owner@acme.example')!
+            let capturedEnrollCookie = ''
+            factorBindMod.setBackofficePhoneEnrollCookie(
+              { cookies: { set: (_n, v) => { capturedEnrollCookie = v } } },
+              preTotpAcc,
+              '+6281111111111',
+              'whatsapp',
+              '654321'
+            )
+            // Session B enables TOTP and sets a verified phone before Session A confirms the stale password-only challenge
+            writeFileSync(
+              factorBindStorePath,
+              JSON.stringify(
+                {
+                  staff: [
+                    {
+                      ...factorBindOwner,
+                      totpEnabled: true,
+                      phoneE164: '+6282222222222',
+                      verifiedPhoneChannels: ['whatsapp'],
+                    },
+                  ],
+                },
+                null,
+                2
+              ),
+              'utf8'
+            )
+            const factorBindAfterMod = (await import(`${pathToFileURL(tempSessionTs).href}?phoneFactorBindAfter=1`)) as {
+              confirmBackofficePhoneEnrollment: (
+                rawCookie: string | undefined,
+                staffId: string,
+                code: string
+              ) => Promise<{ status: string }>
+              getStaffAccountByEmail: (email: string) => { phoneE164: string } | null
+            }
+            const staleConfirmRes = await factorBindAfterMod.confirmBackofficePhoneEnrollment(
+              capturedEnrollCookie,
+              'bo_owner_01',
+              '654321'
+            )
+            assert.equal(
+              staleConfirmRes.status,
+              'auth_stale',
+              'phone enrollment challenge minted before TOTP enablement must fail with auth_stale once TOTP/verified phone changes'
+            )
+            assert.equal(
+              factorBindAfterMod.getStaffAccountByEmail('owner@acme.example')?.phoneE164,
+              '+6282222222222',
+              'stale challenge must not overwrite newly verified phone number'
+            )
+          } finally {
+            if (prevAuthSecretForFactorBind === undefined) delete process.env.AUTH_SECRET
+            else process.env.AUTH_SECRET = prevAuthSecretForFactorBind
+            process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
+          }
 
           // 18b. CWE-308: Existing session cookie without an enrolled second factor is rejected over tailscale_control_plane_cgnat_asn
           const cgnatSessStorePath = join(sessDir, 'cgnat-session-check.json')
@@ -6387,17 +6526,21 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               'utf8'
             )
             const boLocalPath = join(provReconcileDir, 'apps', 'backoffice', '.env.local')
+            const boProdLocalPath = join(provReconcileDir, 'apps', 'backoffice', '.env.production.local')
             writeFileSync(boLocalPath, 'BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1\nBACKOFFICE_TAILSCALE_STRICT_EXACT_IP=0\n', 'utf8')
+            writeFileSync(boProdLocalPath, 'BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1\nBACKOFFICE_TAILSCALE_STRICT_EXACT_IP=0\nUNRELATED_KEY=keep_me\n', 'utf8')
             const cleanProvEnv = { ...process.env }
             delete cleanProvEnv.BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN
             delete cleanProvEnv.EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN
             delete cleanProvEnv.BACKOFFICE_TAILSCALE_STRICT_EXACT_IP
             delete cleanProvEnv.EGGY_BACKOFFICE_TAILSCALE_STRICT_EXACT_IP
+            cleanProvEnv.BACKOFFICE_OWNER_PASSWORD_HASH = 'scrypt$16384$8$1$aa$bb'
             execFileSync(
               process.execPath,
               [provScriptPath, '--disallow-cgnat-asn', '--strict-exact-ip', '--no-bootstrap-owner', '--no-vercel', '--json'],
               { cwd: provReconcileDir, stdio: 'pipe', env: cleanProvEnv }
             )
+            delete cleanProvEnv.BACKOFFICE_OWNER_PASSWORD_HASH
             execFileSync(
               process.execPath,
               [provScriptPath, '--no-bootstrap-owner', '--no-vercel', '--json'],
@@ -6405,8 +6548,13 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
             )
             assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
             assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
+            assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_OWNER_PASSWORD_HASH=scrypt\\\$16384\\\$8\\\$1\\\$aa\\\$bb$/m)
+            assert.match(readFileSync(boProdLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
+            assert.match(readFileSync(boProdLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
+            assert.match(readFileSync(boProdLocalPath, 'utf8'), /^UNRELATED_KEY=keep_me$/m)
             assert.match(readFileSync(join(provReconcileDir, '.env'), 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
             assert.match(readFileSync(join(provReconcileDir, '.env'), 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
+            assert.match(readFileSync(join(provReconcileDir, '.env'), 'utf8'), /^BACKOFFICE_OWNER_PASSWORD_HASH=scrypt\\\$16384\\\$8\\\$1\\\$aa\\\$bb$/m)
           } finally {
             rmSync(provReconcileDir, { recursive: true, force: true })
           }
