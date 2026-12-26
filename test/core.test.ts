@@ -3869,10 +3869,10 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
           JSON.stringify({
             envs: [
               {
-                id: 'env_sens_comb',
+                id: 'env_sens_prod_comb',
                 key: 'AUTH_SECRET',
                 type: 'sensitive',
-                target: ['preview', 'development'],
+                target: ['production', 'preview', 'development'],
               },
             ],
           }),
@@ -3884,6 +3884,49 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   })
   assert.equal(unrestorableNarrowRes.ok, false)
   assert.equal(unrestorableNarrowCalls.some((r) => r.method === 'PATCH' || r.method === 'DELETE'), false)
+
+  // Non-production sensitive entry (['preview', 'development']) narrows to ['development'] for Preview-only update and restores via version-checked PATCH on failure
+  const nonProdSensCalls: Array<{ url: string; method: string; body?: string }> = []
+  let nonProdNarrowed = false
+  const nonProdSensFailRes = await upsertVercelEnvVarPrivate({
+    token: 'vtok_test',
+    projectRef: 'prj_test',
+    key: 'AUTH_SECRET',
+    value: 's'.repeat(40),
+    targets: ['preview'],
+    reconcileExisting: true,
+    fetchFn: async (url, init) => {
+      const m = String(init?.method || 'GET').toUpperCase()
+      nonProdSensCalls.push({ url: String(url), method: m, body: init?.body ? String(init.body) : undefined })
+      if (m === 'GET') {
+        return new Response(
+          JSON.stringify({
+            envs: [
+              {
+                id: 'env_sens_nonprod',
+                key: 'AUTH_SECRET',
+                type: 'sensitive',
+                target: nonProdNarrowed ? ['development'] : ['preview', 'development'],
+                updatedAt: 1700001111,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      }
+      if (m === 'PATCH') {
+        nonProdNarrowed = !nonProdNarrowed
+        return new Response(JSON.stringify({ id: 'env_sens_nonprod', updatedAt: 1700001111 }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ error: { message: 'Temporary outage' } }), { status: 503 })
+    },
+  })
+  assert.equal(nonProdSensFailRes.ok, false)
+  assert.equal(
+    nonProdSensCalls.filter((r) => r.method === 'PATCH').length,
+    2,
+    'non-production sensitive narrowing must narrow via PATCH and restore targets via version-checked PATCH on failure'
+  )
 
   // Anthropic & OpenAI provider keys must be classified as sensitive even under explicit/forced plain keys
   const { resolveVercelEnvType } = await import('../src/blueprints/secret-env-policy.ts')
@@ -4156,7 +4199,8 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(sessionServer, /rec\.expiresAtMs <= nowMs \|\| removedStaffIds\.has\(rec\.staffId\)/)
     assert.match(sessionServer, /stripped\.length >= 2 && \/\^\[A-Z2-7\]\+\$\/i\.test\(stripped\) \? stripped\.toUpperCase\(\) : ''/)
     assert.equal(sessionServer.includes('eggy-backoffice-totp-fallback'), false)
-    assert.match(sessionServer, /derivedTotpSecret && verifyTotpCode\(/)
+    assert.match(sessionServer, /const signInTotpCheck = derivedTotpSecret\s*\?\s*verifyTotpCode\(/)
+    assert.match(sessionServer, /lastUsedStep: liveAccount\.totpLastUsedStep/)
     assert.match(sessionServer, /APP_URL: configuredBackofficeUrl/)
     assert.match(sessionServer, /cutoff !== undefined && parsed\.issuedAtMs !== undefined && parsed\.issuedAtMs <= cutoff/)
     assert.match(sessionServer, /\[\^?0-9a-f\]\+\$\/i/)
@@ -5763,7 +5807,8 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           `const signHmacSessionToken = (sid: string) => 'test_sid:' + sid\n` +
           `const verifyHmacSessionToken = (tok: string) => (tok.startsWith('test_sid:') ? tok.slice('test_sid:'.length) : null)\n` +
           `const verifyPasswordScrypt = (pw: string, hash: string) => (hash.startsWith('scrypt$16384$8$1$staleenv') ? pw === 'StaleEnvPass!1234' : pw !== 'StaleEnvPass!1234')\n` +
-          `const verifyTotpCode = () => ({ valid: true })\n` +
+          `let stubTotpStep = 1000\n` +
+          `const verifyTotpCode = (opts?: { code?: string; lastUsedStep?: number | null }) => { if (opts?.code === '000000') return { valid: false, matchedStep: null }; const step = opts?.code === '654321' ? stubTotpStep : (stubTotpStep += 1); if (typeof opts?.lastUsedStep === 'number' && step <= opts.lastUsedStep) return { valid: false, matchedStep: null, replayBlocked: true }; return { valid: true, matchedStep: step } }\n` +
           `const createInitialBackofficeSnapshot = () => ({ staff: [], users: [], cookies: [], cookieSessions: [], cookieReceipts: [], emails: [], alerts: [], watchdogServices: [], tickets: [], incidents: [], audits: [], notifications: [] } as any)\n` +
           `type BackofficeActiveSessionCookieRow = any\n` +
           `type BackofficeAuditRow = any\n` +
@@ -6281,6 +6326,12 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 false,
                 'valid phone-factor step-up authorizations must release reservations and never lock the account'
               )
+              // Replaying the exact same accepted TOTP time-step ('654321') must be rejected (RFC 6238 CWE-294)
+              const replayStepUp = await goodIdMod.authorizeStaffPhoneFactorMutation({
+                account: { ...seedOwner, id: 'bo_owner_02', totpEnabled: true },
+                totpCode: '654321',
+              })
+              assert.equal(replayStepUp.ok, false, 'replayed TOTP step must be rejected in phone-factor step-up')
               assert.match(sessionServerSrc, /local function setMonotonicCutoff\(revKey, id, rawCutoff\)/)
               assert.match(sessionServerSrc, /setMonotonicCutoff\(revokedBeforeKey, staffId, cutoffMs\)/)
               assert.doesNotMatch(sessionServerSrc, /redis\.call\('HSET', revokedBeforeKey, staffId, cutoffMs\)/)
