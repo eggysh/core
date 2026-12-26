@@ -7308,23 +7308,38 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 'utf8'
               )
               const capturedVercelFile = join(splitDir, 'captured-vercel.json')
+              const capturedDeletedFile = join(splitDir, 'captured-deleted-vercel.json')
               const vercelFetchPreload = join(splitDir, 'vercel-fetch-mock.mjs')
               writeFileSync(
                 vercelFetchPreload,
                 [
                   "import { writeFileSync } from 'node:fs'",
                   'const synced = []',
+                  'const deleted = []',
                   'globalThis.fetch = async (url, init) => {',
-                  "  if (String(url).startsWith('https://api.vercel.com/')) {",
+                  "  const u = String(url)",
+                  "  const method = String(init?.method || 'GET').toUpperCase()",
+                  "  if (u.startsWith('https://api.vercel.com/')) {",
+                  "    if (method === 'GET' && u.includes('/v9/projects/') && u.includes('/env')) {",
+                  '      const envs = process.env.TEST_CONFLICTING_COMBINED_UPSTASH === "1"',
+                  "        ? [{ id: 'env_comb_upstash', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production', 'preview'] }]",
+                  "        : [{ id: 'env_stale_preview_upstash_url', key: 'UPSTASH_REDIS_REST_URL', type: 'sensitive', target: ['preview', 'development'] }, { id: 'env_stale_preview_upstash_tok', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['preview'] }]",
+                  "      return new Response(JSON.stringify({ envs }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                  '    }',
+                  "    if (method === 'DELETE' && u.includes('/v9/projects/')) {",
+                  '      deleted.push(u)',
+                  `      writeFileSync(${JSON.stringify(capturedDeletedFile)}, JSON.stringify(deleted), 'utf8')`,
+                  "      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                  '    }',
                   "    const body = JSON.parse(String(init?.body || '{}'))",
                   '    synced.push({ key: body.key, value: body.value, target: body.target })',
                   `    writeFileSync(${JSON.stringify(capturedVercelFile)}, JSON.stringify(synced), 'utf8')`,
-                  "    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                  "    return new Response(JSON.stringify({ ok: true, envs: [] }), { status: 200, headers: { 'content-type': 'application/json' } })",
                   '  }',
-                  "  if (String(url).includes('/oauth/token')) {",
+                  "  if (u.includes('/oauth/token')) {",
                   "    return new Response(JSON.stringify({ access_token: 'tok_ts' }), { status: 200, headers: { 'content-type': 'application/json' } })",
                   '  }',
-                  "  if (String(url).includes('/devices')) {",
+                  "  if (u.includes('/devices')) {",
                   "    return new Response(JSON.stringify({ devices: [] }), { status: 200, headers: { 'content-type': 'application/json' } })",
                   '  }',
                   "  return new Response('{}', { status: 200 })",
@@ -7388,6 +7403,35 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 previewSecretCall?.value,
                 syntheticDevTsSecret,
                 'preview/development Vercel sync must NOT receive .env.production secret'
+              )
+              const deletedVercelUrls = JSON.parse(
+                readFileSync(capturedDeletedFile, 'utf8')
+              ) as string[]
+              assert.ok(
+                deletedVercelUrls.some((u) => u.endsWith('/env/env_stale_preview_upstash_url')) &&
+                  deletedVercelUrls.some((u) => u.endsWith('/env/env_stale_preview_upstash_tok')),
+                'stale non-production Upstash entries must be removed when hasDistinctNonProdUpstash is false'
+              )
+              assert.throws(
+                () =>
+                  execFileSync(
+                    process.execPath,
+                    ['--import', pathToFileURL(vercelFetchPreload).href, splitProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    {
+                      cwd: splitDir,
+                      encoding: 'utf8',
+                      stdio: 'pipe',
+                      env: {
+                        ...splitEnv,
+                        VERCEL_TOKEN: 'vtok_split_test',
+                        UPSTASH_REDIS_REST_URL: '',
+                        UPSTASH_REDIS_REST_TOKEN: '',
+                        RESEND_API_KEY: '',
+                        TEST_CONFLICTING_COMBINED_UPSTASH: '1',
+                      },
+                    }
+                  ),
+                /Refusing to leave non-production Vercel targets bound to Upstash credentials/
               )
 
               // --no-vercel local provisioning uses active development precedence (.env.development.local) for bootstrap owner email

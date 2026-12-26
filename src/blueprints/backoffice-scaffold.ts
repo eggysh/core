@@ -4501,6 +4501,71 @@ async function main() {
         targets: ['preview', 'development'],
       })
     }
+    if (!hasDistinctNonProdUpstash) {
+      const teamOnlyQs = teamId ? \`?teamId=\${encodeURIComponent(teamId)}\` : ''
+      const reconcileHeaders = {
+        Authorization: \`Bearer \${vercelToken}\`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      }
+      const listRes = await fetch(
+        \`https://api.vercel.com/v9/projects/\${encodeURIComponent(projectRef)}/env\${teamOnlyQs}\`,
+        {
+          method: 'GET',
+          headers: reconcileHeaders,
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        }
+      ).catch(() => null)
+      const listBody = listRes?.ok ? await listRes.json().catch(() => null) : null
+      if (!listRes?.ok || !listBody || !Array.isArray(listBody.envs)) {
+        throw new Error(
+          \`Failed to inspect existing Vercel environment variables on project '\${projectRef}' while reconciling non-production Upstash credentials (HTTP \${listRes?.status || 'network'}).\`
+        )
+      }
+      const staleCombinedEntries = []
+      for (const entry of listBody.envs) {
+        if (
+          !entry ||
+          (entry.key !== 'UPSTASH_REDIS_REST_URL' && entry.key !== 'UPSTASH_REDIS_REST_TOKEN')
+        ) {
+          continue
+        }
+        const entryTargets = Array.isArray(entry.target) ? entry.target : []
+        const hasGitBranch = typeof entry.gitBranch === 'string' && entry.gitBranch.trim().length > 0
+        const entryCustomIds = Array.isArray(entry.customEnvironmentIds)
+          ? entry.customEnvironmentIds.filter((id) => typeof id === 'string' && id.trim().length > 0)
+          : []
+        const targetsNonProd =
+          entryTargets.includes('preview') || entryTargets.includes('development') || hasGitBranch
+        if (!targetsNonProd) continue
+        if (!entryTargets.includes('production') && entryCustomIds.length === 0 && entry.id) {
+          const delRes = await fetch(
+            \`https://api.vercel.com/v9/projects/\${encodeURIComponent(projectRef)}/env/\${encodeURIComponent(entry.id)}\${teamOnlyQs}\`,
+            {
+              method: 'DELETE',
+              headers: reconcileHeaders,
+              redirect: 'error',
+              signal: AbortSignal.timeout(10_000),
+            }
+          ).catch(() => null)
+          if (!delRes?.ok) {
+            throw new Error(
+              \`Failed to remove stale non-production '\${entry.key}' entry (\${entry.id}) from Vercel project '\${projectRef}' (HTTP \${delRes?.status || 'network'}).\`
+            )
+          }
+          continue
+        }
+        staleCombinedEntries.push(
+          \`\${entry.key} (id=\${entry.id || 'unknown'}, target=\${entryTargets.join('|') || 'custom'})\`
+        )
+      }
+      if (staleCombinedEntries.length > 0) {
+        throw new Error(
+          \`Refusing to leave non-production Vercel targets bound to Upstash credentials without a distinct non-production store; remove Preview/Development targeting from: \${staleCombinedEntries.join(', ')}.\`
+        )
+      }
+    }
   }
 
   const effectiveBackofficeUrl = willSyncVercel ? vercelBackofficeUrl : localActiveBackofficeUrl
