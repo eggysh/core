@@ -6555,10 +6555,15 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               'utf8'
             )
             const staleLockFile = join(lockTestDir, '.eggy-backoffice-staff.json.lock')
+            // Verify previous runtime reader (PID:timestamp prefix) accepts the new PID:timestamp:v2:... live lock format as active (not stale)
+            const liveV2Token = `${process.pid}:${Date.now()}:v2:30000:live-boot:12345:abcdef01`
+            const [legacyPidRaw, legacyTsRaw] = liveV2Token.split(':')
+            assert.equal(Number.parseInt(legacyPidRaw || '', 10), process.pid)
+            assert.ok(Number.parseInt(legacyTsRaw || '', 10) > 0)
             // Simulate reused live PID (process.pid) from a previous container/boot with expired lease
             writeFileSync(
               staleLockFile,
-              `v2:${process.pid}:${Date.now() - 60_000}:30000:previous-container-boot:999999:deadbeef`,
+              `${process.pid}:${Date.now() - 60_000}:v2:30000:previous-container-boot:999999:deadbeef`,
               'utf8'
             )
             execFileSync(process.execPath, [lockBootScript, '--email', 'owner@acme.example'], {
@@ -7014,8 +7019,32 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 )
                 const pendingFileRaw = readFileSync(join(upstashBootDir, '.env.backoffice-owner.local'), 'utf8')
                 assert.match(pendingFileRaw, /# eggy-upstash-bootstrap-state: pending/)
+                assert.match(pendingFileRaw, /# eggy-upstash-bootstrap-target: [a-f0-9]{32}/)
                 const recoveredPw = /^BACKOFFICE_OWNER_TEMP_PASSWORD=(.+)$/m.exec(pendingFileRaw)?.[1]?.trim() || ''
                 assert.ok(recoveredPw.length >= 24)
+
+                // A different Upstash Redis endpoint must NOT replay pending credentials from another deployment
+                await assert.rejects(
+                  execFileAsync(
+                    process.execPath,
+                    [upstashBootScript, '--production', '--email', 'founder@acme.example'],
+                    {
+                      cwd: upstashBootDir,
+                      encoding: 'utf8',
+                      env: {
+                        ...process.env,
+                        BACKOFFICE_STAFF_STORE_PATH: '',
+                        BACKOFFICE_OWNER_EMAIL: '',
+                        BACKOFFICE_OWNER_PASSWORD_HASH: '',
+                        BACKOFFICE_OWNER_ID: '',
+                        UPSTASH_REDIS_REST_URL: 'https://other-deployment.upstash.io',
+                        UPSTASH_REDIS_REST_TOKEN: 'upstash_other_tok',
+                        RESEND_API_KEY: '',
+                      },
+                    }
+                  ),
+                  /targets a different Upstash Redis endpoint/
+                )
 
                 // Attempt 2: retry reconciles the pending credentials against committed Upstash owner and clears pending marker while preserving exact password
                 const { stdout: retryOut } = await execFileAsync(
