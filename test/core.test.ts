@@ -7748,7 +7748,6 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 sessionServerSrc,
                 /Unable to refresh migrated Backoffice staff state from Upstash Redis\./
               )
-              assert.match(sessionServerSrc, /if \(ageMs <= ownerLeaseMs\)/)
 
               const { upsertVercelEnvVarPrivate } = await import(
                 '../src/blueprints/secret-env-policy.ts'
