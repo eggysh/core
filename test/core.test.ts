@@ -3901,8 +3901,9 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   assert.equal(unrestorableNarrowRes.ok, false)
   assert.equal(unrestorableNarrowCalls.some((r) => r.method === 'PATCH' || r.method === 'DELETE'), false)
 
-  // Non-production write-only sensitive entry (['preview', 'development']) fails closed (409) before mutating because value cannot be safely restored on rollback
+  // Non-production sensitive entry (['preview', 'development']) allows scope-only split to ['development'] for Preview-only update, and reports rollbackFailedIds + unrecoverableReplacedIds without non-atomic PATCH widening on failure
   const nonProdSensCalls: Array<{ url: string; method: string; body?: string }> = []
+  let nonProdNarrowed = false
   const nonProdSensFailRes = await upsertVercelEnvVarPrivate({
     token: 'vtok_test',
     projectRef: 'prj_test',
@@ -3921,23 +3922,28 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
                 id: 'env_sens_nonprod',
                 key: 'AUTH_SECRET',
                 type: 'sensitive',
-                target: ['preview', 'development'],
+                target: nonProdNarrowed ? ['development'] : ['preview', 'development'],
               },
             ],
           }),
           { status: 200 }
         )
       }
+      if (m === 'PATCH') {
+        nonProdNarrowed = true
+        return new Response(JSON.stringify({ id: 'env_sens_nonprod' }), { status: 200 })
+      }
       return new Response(JSON.stringify({ error: { message: 'Temporary outage' } }), { status: 503 })
     },
   })
   assert.equal(nonProdSensFailRes.ok, false)
-  assert.equal(nonProdSensFailRes.status, 409)
   assert.equal(
-    nonProdSensCalls.filter((r) => r.method === 'PATCH' || r.method === 'DELETE').length,
-    0,
-    'write-only sensitive entry must fail closed before mutating when safe value restoration is unavailable'
+    nonProdSensCalls.filter((r) => r.method === 'PATCH').length,
+    1,
+    'non-production sensitive scope-only split must narrow via PATCH without non-atomically PATCH-widening on failure'
   )
+  assert.deepEqual(nonProdSensFailRes.rollbackFailedIds, ['env_sens_nonprod'])
+  assert.deepEqual(nonProdSensFailRes.unrecoverableReplacedIds, ['env_sens_nonprod'])
 
   // Anthropic & OpenAI provider keys must be classified as sensitive even under explicit/forced plain keys
   const { resolveVercelEnvType } = await import('../src/blueprints/secret-env-policy.ts')
