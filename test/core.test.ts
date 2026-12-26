@@ -5411,7 +5411,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           `const signHmacSessionToken = () => 'tok'\n` +
           `const verifyHmacSessionToken = () => null\n` +
           `const verifyPasswordScrypt = () => true\n` +
-          `const verifyTotpCode = () => true\n` +
+          `const verifyTotpCode = () => ({ valid: true })\n` +
           `const createInitialBackofficeSnapshot = () => ({ staff: [], users: [], cookies: [], cookieSessions: [], cookieReceipts: [], emails: [], alerts: [], watchdogServices: [], tickets: [], incidents: [], audits: [], notifications: [] } as any)\n` +
           `type BackofficeActiveSessionCookieRow = any\n` +
           `type BackofficeAuditRow = any\n` +
@@ -5762,6 +5762,73 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               if (prevOwnerIdEnv === undefined) delete process.env.BACKOFFICE_OWNER_ID
               else process.env.BACKOFFICE_OWNER_ID = prevOwnerIdEnv
             }
+
+            // 14d. BACKOFFICE_OWNER_ID rejects session-separator collisions ('__' or trailing '_') while honoring valid IDs
+            delete process.env.UPSTASH_REDIS_REST_URL
+            delete process.env.UPSTASH_REDIS_REST_TOKEN
+            process.env.BACKOFFICE_STAFF_STORE_PATH = join(sessDir, 'nonexistent-owner-id-check.json')
+            process.env.BACKOFFICE_OWNER_EMAIL = 'owner@acme.example'
+            process.env.BACKOFFICE_OWNER_PASSWORD_HASH = seedOwner.passwordHash
+            try {
+              for (const badId of ['bo_team__owner', 'bo_team_']) {
+                process.env.BACKOFFICE_OWNER_ID = badId
+                const badIdMod = (await import(`${pathToFileURL(tempSessionTs).href}?badOwnerId=${encodeURIComponent(badId)}`)) as {
+                  getStaffAccountByEmail: (email: string) => { id: string } | null
+                  createStaffSessionId: (staffId: string) => string
+                  setBackofficeSessionCookie: (res: { cookies: { set: (n: string, v: string, o: { maxAge: number }) => void } }, sid: string) => void
+                }
+                const acc = badIdMod.getStaffAccountByEmail('owner@acme.example')
+                assert.equal(acc?.id, 'bo_owner_01', `malformed BACKOFFICE_OWNER_ID=${badId} must fall back to bo_owner_01`)
+                let cookieMaxAge = -1
+                const sid = badIdMod.createStaffSessionId(acc!.id)
+                badIdMod.setBackofficeSessionCookie(
+                  { cookies: { set: (_n, _v, opts) => { cookieMaxAge = opts.maxAge } } },
+                  sid
+                )
+                assert.ok(cookieMaxAge > 86_400, 'fallback owner ID must mint a 7-day session cookie')
+              }
+              process.env.BACKOFFICE_OWNER_ID = 'bo_owner_02'
+              const goodIdMod = (await import(`${pathToFileURL(tempSessionTs).href}?goodOwnerId=1`)) as {
+                getStaffAccountByEmail: (email: string) => { id: string } | null
+                authorizeStaffPhoneFactorMutation: (params: {
+                  account: Record<string, unknown>
+                  totpCode?: string
+                  currentPassword?: string
+                }) => Promise<{ ok: boolean; status?: number }>
+                isStaffMfaAccountLocked: (staffId: string) => Promise<boolean>
+              }
+              assert.equal(goodIdMod.getStaffAccountByEmail('owner@acme.example')?.id, 'bo_owner_02')
+
+              // 14e. Successful authorizeStaffPhoneFactorMutation releases MFA attempt reservations (6+ consecutive valid calls never lock)
+              for (let i = 0; i < 6; i += 1) {
+                const totpAuth = await goodIdMod.authorizeStaffPhoneFactorMutation({
+                  account: { ...seedOwner, id: 'bo_owner_02', totpEnabled: true },
+                  totpCode: '123456',
+                })
+                assert.equal(totpAuth.ok, true, `valid TOTP step-up #${i + 1} must succeed`)
+                const pwAuth = await goodIdMod.authorizeStaffPhoneFactorMutation({
+                  account: { ...seedOwner, id: 'bo_owner_02', totpEnabled: false },
+                  currentPassword: 'ValidPassword!123',
+                })
+                assert.equal(pwAuth.ok, true, `valid password step-up #${i + 1} must succeed`)
+              }
+              assert.equal(
+                await goodIdMod.isStaffMfaAccountLocked('bo_owner_02'),
+                false,
+                'valid phone-factor step-up authorizations must release reservations and never lock the account'
+              )
+              assert.match(sessionServerSrc, /local function setMonotonicCutoff\(revKey, id, rawCutoff\)/)
+              assert.match(sessionServerSrc, /setMonotonicCutoff\(revokedBeforeKey, staffId, cutoffMs\)/)
+              assert.doesNotMatch(sessionServerSrc, /redis\.call\('HSET', revokedBeforeKey, staffId, cutoffMs\)/)
+            } finally {
+              process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
+              if (prevUpstashUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL
+              else process.env.UPSTASH_REDIS_REST_URL = prevUpstashUrl
+              if (prevUpstashToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN
+              else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpstashToken
+              if (prevOwnerIdEnv === undefined) delete process.env.BACKOFFICE_OWNER_ID
+              else process.env.BACKOFFICE_OWNER_ID = prevOwnerIdEnv
+            }
           } finally {
             process.chdir(prevCwdForCrash)
           }
@@ -5861,6 +5928,22 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               cwd: dollarRepoDir,
               stdio: 'pipe',
             })
+            // Dockerfile.dockerignore takes precedence over .dockerignore; omitting store exclusion in Dockerfile.dockerignore MUST fail closed
+            writeFileSync(join(dollarRepoDir, 'Dockerfile'), 'FROM node:24-alpine\nCOPY . .\n', 'utf8')
+            writeFileSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), '.git\nnode_modules\n', 'utf8')
+            assert.throws(() => {
+              execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+                cwd: dollarRepoDir,
+                stdio: 'pipe',
+              })
+            }, /Dockerfile\.dockerignore: must exclude configured BACKOFFICE_STAFF_STORE_PATH/)
+            writeFileSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), escapedDollarDockerignore, 'utf8')
+            execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+              cwd: dollarRepoDir,
+              stdio: 'pipe',
+            })
+            rmSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), { force: true })
+            rmSync(join(dollarRepoDir, 'Dockerfile'), { force: true })
             execFileSync('git', ['add', '-f', 'data/$staff.json'], { cwd: dollarRepoDir, stdio: 'pipe' })
             assert.throws(() => {
               execFileSync(dollarHook, [], {
