@@ -4590,6 +4590,94 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
     )
     rmSync(ownerEnvPath, { force: true })
 
+    // Coexisting bo:staff:accounts (invited colleague) + legacy bo:staff_state (owner) must merge both representations
+    upstashPipelineResponse = [
+      {
+        result: [
+          'bo_a1b2c3d4-e',
+          JSON.stringify({
+            id: 'bo_a1b2c3d4-e',
+            email: 'invited@acme.example',
+            role: 'readonly',
+            passwordHash: 'scrypt$16384$8$1$11$22',
+          }),
+        ],
+      },
+      { result: [] },
+      { result: [] },
+      {
+        result: JSON.stringify({
+          staff: [
+            {
+              id: 'bo_owner_05',
+              email: 'owner@acme.example',
+              role: 'superadmin',
+              passwordHash: 'scrypt$16384$8$1$cc$dd',
+              totpSecretHex: 'b'.repeat(40),
+            },
+          ],
+        }),
+      },
+      { result: [] },
+    ]
+    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: upstashUrl,
+        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+        RESEND_API_KEY: '',
+      },
+    })
+    assert.match(
+      readFileSync(ownerEnvPath, 'utf8'),
+      /^BACKOFFICE_OWNER_ID=bo_owner_05$/m,
+      'legacy bo:staff_state owner must be merged when bo:staff:accounts also holds an invited staff member'
+    )
+    rmSync(ownerEnvPath, { force: true })
+
+    // Empty Upstash + deleted .env.backoffice-owner.local + retained same-email local store reuses local owner credentials
+    upstashPipelineResponse = [
+      { result: [] },
+      { result: [] },
+      { result: [] },
+      { result: null },
+      { result: [] },
+    ]
+    writeFileSync(
+      storePath,
+      JSON.stringify({
+        staff: [
+          {
+            id: 'bo_owner_07',
+            email: 'owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$localhash$localdigest',
+            totpSecretHex: 'e'.repeat(40),
+          },
+        ],
+        removedStaffIds: [],
+      }),
+      'utf8'
+    )
+    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: upstashUrl,
+        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+        RESEND_API_KEY: '',
+      },
+    })
+    const migratedLocalEnv = readFileSync(ownerEnvPath, 'utf8')
+    assert.match(migratedLocalEnv, /^BACKOFFICE_OWNER_ID=bo_owner_07$/m)
+    assert.match(migratedLocalEnv, /^BACKOFFICE_OWNER_PASSWORD_HASH=scrypt\$16384\$8\$1\$localhash\$localdigest$/m)
+    assert.doesNotMatch(migratedLocalEnv, /^BACKOFFICE_OWNER_TEMP_PASSWORD=/m)
+    rmSync(ownerEnvPath, { force: true })
+    rmSync(storePath, { force: true })
+
     // 2. File-backed --production setup (without Upstash) succeeds and --production --reset retires prior owner password & P-256 passkey in the runtime
     await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
       cwd: bootDir,
@@ -5752,6 +5840,31 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               const hydratedOwner = redisHydrateMod.getStaffAccountByEmail('owner@acme.example')
               assert.equal(hydratedOwner?.id, 'bo_owner_02', 'Redis owner bo_owner_02 must evict env-seeded bo_owner_01 placeholder')
               assert.equal(hydratedOwner?.totpEnabled, true, 'Redis owner totpEnabled=true must not be bypassed by env-seeded placeholder')
+
+              // In Upstash mode, loadOrInitStaffAccounts ignores a leftover local STAFF_STORE_PATH and uses synchronized BACKOFFICE_OWNER_* env vars
+              const leftoverLocalStore = join(sessDir, 'leftover-local-redis-mode.json')
+              writeFileSync(
+                leftoverLocalStore,
+                JSON.stringify({
+                  staff: [
+                    {
+                      ...seedOwner,
+                      id: 'bo_owner_99',
+                      email: 'owner@acme.example',
+                      passwordHash: 'scrypt$16384$8$1$stale$stalehash',
+                    },
+                  ],
+                }),
+                'utf8'
+              )
+              process.env.BACKOFFICE_STAFF_STORE_PATH = leftoverLocalStore
+              process.env.BACKOFFICE_OWNER_ID = 'bo_owner_08'
+              const redisEnvInitMod = (await import(`${pathToFileURL(tempSessionTs).href}?redisEnvOverLocal=1`)) as {
+                getStaffAccountByEmail: (email: string) => { id: string; passwordHash: string } | null
+              }
+              const redisInitOwner = redisEnvInitMod.getStaffAccountByEmail('owner@acme.example')
+              assert.equal(redisInitOwner?.id, 'bo_owner_08', 'Upstash-mode runtime init must ignore leftover local staff store and honor BACKOFFICE_OWNER_ID')
+              assert.equal(redisInitOwner?.passwordHash, seedOwner.passwordHash, 'Upstash-mode runtime init must use BACKOFFICE_OWNER_PASSWORD_HASH over leftover local file')
             } finally {
               globalThis.fetch = prevFetch
               process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
@@ -5942,6 +6055,29 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               cwd: dollarRepoDir,
               stdio: 'pipe',
             })
+            // Unrelated trailing '!' exceptions (!README.md, !.env.example) must be accepted, while matching exceptions must fail closed
+            writeFileSync(
+              join(dollarRepoDir, 'Dockerfile.dockerignore'),
+              `${escapedDollarDockerignore}\n!README.md\n!.env.example\n`,
+              'utf8'
+            )
+            execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+              cwd: dollarRepoDir,
+              stdio: 'pipe',
+            })
+            for (const badNeg of ['!data/$staff.json', '!data/$staff.json.mfa.json', '!data']) {
+              writeFileSync(
+                join(dollarRepoDir, 'Dockerfile.dockerignore'),
+                `${escapedDollarDockerignore}\n${badNeg}\n`,
+                'utf8'
+              )
+              assert.throws(() => {
+                execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+                  cwd: dollarRepoDir,
+                  stdio: 'pipe',
+                })
+              }, /Dockerfile\.dockerignore: must exclude configured BACKOFFICE_STAFF_STORE_PATH/)
+            }
             rmSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), { force: true })
             rmSync(join(dollarRepoDir, 'Dockerfile'), { force: true })
             execFileSync('git', ['add', '-f', 'data/$staff.json'], { cwd: dollarRepoDir, stdio: 'pipe' })
