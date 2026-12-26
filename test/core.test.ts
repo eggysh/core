@@ -7748,6 +7748,122 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 sessionServerSrc,
                 /Unable to refresh migrated Backoffice staff state from Upstash Redis\./
               )
+              assert.match(sessionServerSrc, /if \(ageMs <= ownerLeaseMs\)/)
+
+              const { upsertVercelEnvVarPrivate } = await import(
+                '../src/blueprints/secret-env-policy.ts'
+              )
+
+              // Failed encrypted snapshot read fails closed (409) even with allowWriteOnlyTargetNarrowing: true
+              const failedEncSnapCalls: string[] = []
+              const failedEncSnapRes = await upsertVercelEnvVarPrivate({
+                token: 'vtok_test',
+                projectRef: 'prj_test',
+                key: 'CUSTOM_FLAG',
+                value: 'next-val',
+                forcePlain: true,
+                targets: ['preview'],
+                reconcileExisting: true,
+                allowWriteOnlyTargetNarrowing: true,
+                fetchFn: async (url, init) => {
+                  const m = String(init?.method || 'GET').toUpperCase()
+                  const u = String(url)
+                  failedEncSnapCalls.push(`${m}:${u}`)
+                  if (m === 'GET' && u.includes('/v9/projects/')) {
+                    return new Response(
+                      JSON.stringify({
+                        envs: [
+                          {
+                            id: 'env_enc_nonprod',
+                            key: 'CUSTOM_FLAG',
+                            type: 'encrypted',
+                            target: ['preview', 'development'],
+                            updatedAt: 1001,
+                          },
+                        ],
+                      }),
+                      { status: 200 }
+                    )
+                  }
+                  if (m === 'GET' && u.includes('/v1/projects/')) {
+                    return new Response('Upstream error', { status: 502 })
+                  }
+                  return new Response('{}', { status: 200 })
+                },
+              })
+              assert.equal(failedEncSnapRes.ok, false)
+              assert.equal(failedEncSnapRes.status, 409)
+              assert.equal(
+                failedEncSnapCalls.some((c) => c.startsWith('PATCH:') || c.startsWith('DELETE:')),
+                false
+              )
+
+              // Array DELETE response shape confirms revision for rollback, and single-group conflict updates in-place via PATCH
+              const arrayDelCalls: Array<{ method: string; url: string; body?: string }> = []
+              let deletedMulti = false
+              const arrayDelRollbackRes = await upsertVercelEnvVarPrivate({
+                token: 'vtok_test',
+                projectRef: 'prj_test',
+                key: 'SLACK_BOT_TOKEN',
+                value: `${'xoxb'}-11111111-newtoken12345`,
+                targets: ['production', 'preview', 'development'],
+                reconcileExisting: true,
+                fetchFn: async (url, init) => {
+                  const m = String(init?.method || 'GET').toUpperCase()
+                  const u = String(url)
+                  const b = init?.body ? String(init.body) : undefined
+                  arrayDelCalls.push({ method: m, url: u, body: b })
+                  if (m === 'GET' && u.includes('/v9/projects/')) {
+                    return new Response(
+                      JSON.stringify({
+                        envs: deletedMulti
+                          ? []
+                          : [
+                              {
+                                id: 'env_arr_del_1',
+                                key: 'SLACK_BOT_TOKEN',
+                                type: 'encrypted',
+                                target: ['production', 'preview', 'development'],
+                                updatedAt: 4242,
+                              },
+                            ],
+                      }),
+                      { status: 200 }
+                    )
+                  }
+                  if (m === 'GET' && u.includes('/v1/projects/')) {
+                    return new Response(
+                      JSON.stringify({
+                        id: 'env_arr_del_1',
+                        value: `${'xoxb'}-11111111-oldtoken99999`,
+                        updatedAt: 4242,
+                      }),
+                      { status: 200 }
+                    )
+                  }
+                  if (m === 'DELETE') {
+                    deletedMulti = true
+                    return new Response(
+                      JSON.stringify([{ id: 'env_arr_del_1', updatedAt: 4242 }]),
+                      { status: 200 }
+                    )
+                  }
+                  if (m === 'POST' && !u.includes('upsert=true')) {
+                    return new Response(JSON.stringify({ created: true }), { status: 200 })
+                  }
+                  return new Response(JSON.stringify({ error: { message: 'Outage' } }), { status: 503 })
+                },
+              })
+              assert.equal(arrayDelRollbackRes.ok, false)
+              assert.equal(arrayDelRollbackRes.reconciledDeletedIds.length, 0)
+              assert.ok(
+                arrayDelCalls.some(
+                  (c) =>
+                    c.method === 'POST' &&
+                    !c.url.includes('upsert=true') &&
+                    c.body?.includes('oldtoken99999')
+                )
+              )
             } finally {
               rmSync(splitDir, { recursive: true, force: true })
             }
