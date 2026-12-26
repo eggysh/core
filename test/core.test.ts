@@ -8050,13 +8050,19 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     '    }',
                     "    return new Response('{}', { status: 404 })",
                     '  }',
-                    "  if (m === 'POST') {",
-                    "    if (!u.includes('upsert=true') && Array.isArray(body.target)) {",
-                    '      const dup = state.envs.find((e) => e.key === body.key && Array.isArray(e.target) && e.target.some((t) => body.target.includes(t)))',
-                    '      if (dup) {',
-                    "        return new Response(JSON.stringify({ error: { code: 'ENV_CONFLICT' } }), { status: 409, headers: { 'content-type': 'application/json' } })",
-                    '      }',
-                    '    }',
+                  '  if (m === \'POST\') {',
+                  '    if (process.env.TEST_PERM_403 === "1" && body.key === "EGGY_BACKOFFICE_UPSTASH_SYNC_LEASE") {',
+                  '      return new Response(JSON.stringify({ error: { code: "forbidden", message: "Not authorized" } }), { status: 403, headers: { "content-type": "application/json" } })',
+                  '    }',
+                  '    if (!u.includes(\'upsert=true\') && Array.isArray(body.target)) {',
+                  '      const dup = state.envs.find((e) => e.key === body.key && Array.isArray(e.target) && e.target.some((t) => body.target.includes(t)))',
+                  '      if (dup) {',
+                  '        if (process.env.TEST_DUP_403 === "1") {',
+                  '          return new Response(JSON.stringify({ error: { code: "ENV_ALREADY_EXISTS", message: "Already exists" } }), { status: 403, headers: { "content-type": "application/json" } })',
+                  '        }',
+                  "        return new Response(JSON.stringify({ error: { code: 'ENV_CONFLICT' } }), { status: 409, headers: { 'content-type': 'application/json' } })",
+                  '      }',
+                  '    }',
                     '    const seq = nextMockEnvSeq++',
                     '    const rec = { id: "env_c_" + seq, key: body.key, value: body.value, type: body.type, target: body.target, updatedAt: 200 + seq }',
                     '    state.envs.push(rec)',
@@ -8278,7 +8284,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                       ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
                       { cwd: pairedSyncDir, encoding: 'utf8', env: cleanPairedEnv }
                     ),
-                    /Refusing to rotate unreadable sensitive 'UPSTASH_REDIS_REST_URL'.*without a recoverable prior pair/
+                    /Refusing to rotate unreadable sensitive 'UPSTASH_REDIS_REST_URL'.*without a target-scoped recoverable prior pair/
                   )
                   const afterRefusedSens = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
                     envs: Array<{ key: string; value?: string; updatedAt?: number }>
@@ -8347,6 +8353,86 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     join(pairedSyncDir, '.env'),
                     `UPSTASH_REDIS_REST_URL=${distinctNonProdUrl}\nUPSTASH_REDIS_REST_TOKEN=distinct_nonprod_tok\n`,
                     'utf8'
+                  )
+
+                  // Target-scoped sensitive recovery pairs: generic UPSTASH_PREVIOUS_REDIS_REST_* is rejected when distinct Production + Preview stores exist,
+                  // target-scoped UPSTASH_PREVIOUS_PRODUCTION_* + UPSTASH_PREVIOUS_PREVIEW_* writes sensitive Preview URL even when it equals Production's previous URL,
+                  // and expired leaked Vercel lease returning HTTP 403 duplicate is reaped while HTTP 403 permission error fails closed immediately.
+                  writeFileSync(
+                    pairedStateFile,
+                    JSON.stringify({
+                      envs: [
+                        { id: 'env_leaked_lease', key: 'EGGY_BACKOFFICE_UPSTASH_SYNC_LEASE', type: 'plain', value: 'leaked:1000', target: ['production'], updatedAt: 440 },
+                        { id: 'env_sens_prod_u', key: 'UPSTASH_REDIS_REST_URL', type: 'sensitive', value: distinctNonProdUrl, target: ['production'], updatedAt: 441 },
+                        { id: 'env_sens_prod_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production'], updatedAt: 442 },
+                        { id: 'env_sens_prev_u', key: 'UPSTASH_REDIS_REST_URL', type: 'sensitive', value: 'https://stale-preview-c.upstash.io', target: ['preview', 'development'], updatedAt: 443 },
+                        { id: 'env_sens_prev_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['preview', 'development'], updatedAt: 444 },
+                      ],
+                    }),
+                    'utf8'
+                  )
+                  await assert.rejects(
+                    runPairedProvAsync(
+                      process.execPath,
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      {
+                        cwd: pairedSyncDir,
+                        encoding: 'utf8',
+                        env: {
+                          ...cleanPairedEnv,
+                          UPSTASH_PREVIOUS_REDIS_REST_URL: distinctNonProdUrl,
+                          UPSTASH_PREVIOUS_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                        },
+                      }
+                    ),
+                    /UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_URL/
+                  )
+                  await assert.rejects(
+                    runPairedProvAsync(
+                      process.execPath,
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      {
+                        cwd: pairedSyncDir,
+                        encoding: 'utf8',
+                        env: {
+                          ...cleanPairedEnv,
+                          UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_URL: distinctNonProdUrl,
+                          UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                          UPSTASH_PREVIOUS_PREVIEW_REDIS_REST_URL: pairedUpstashUrl,
+                          UPSTASH_PREVIOUS_PREVIEW_REDIS_REST_TOKEN: 'paired_tok',
+                          TEST_PERM_403: '1',
+                        },
+                      }
+                    ),
+                    /Unable to acquire Vercel destination coordination lease.*HTTP 403/
+                  )
+                  await runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    {
+                      cwd: pairedSyncDir,
+                      encoding: 'utf8',
+                      env: {
+                        ...cleanPairedEnv,
+                        UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_URL: distinctNonProdUrl,
+                        UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                        UPSTASH_PREVIOUS_PREVIEW_REDIS_REST_URL: pairedUpstashUrl,
+                        UPSTASH_PREVIOUS_PREVIEW_REDIS_REST_TOKEN: 'paired_tok',
+                        TEST_DUP_403: '1',
+                      },
+                    }
+                  )
+                  const afterScopedSens = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                    envs: Array<{ id: string; key: string; value?: string; target: string[] }>
+                  }
+                  assert.equal(
+                    afterScopedSens.envs.find((e) => e.id === 'env_sens_prod_u')?.value,
+                    pairedUpstashUrl
+                  )
+                  assert.equal(
+                    afterScopedSens.envs.find((e) => e.id === 'env_sens_prev_u')?.value,
+                    distinctNonProdUrl,
+                    'sensitive Preview URL must always be written even when requested URL matches Production previous URL'
                   )
 
                   // Shared rescoped URL + existing Production token: when replacement token PATCH is rejected, replacement URL is deleted AND rescoped targets are restored
