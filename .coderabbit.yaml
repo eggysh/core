@@ -11,6 +11,13 @@ reviews:
     enabled: true
     min_blocking_severity: "major"
     approve_on_skipped_review: false
+  pre_merge_checks:
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
   high_level_summary: true
   poem: false
   review_status: true
