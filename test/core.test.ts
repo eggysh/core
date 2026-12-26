@@ -5874,7 +5874,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
         const stubbedSessionSrc =
           `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
           `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
-          `import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync as rawRenameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+          `import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync as rawRenameSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
           `const renameSync = (src: string, dest: string) => {\n` +
           `  if (process.env.TEST_FAIL_WEBAUTHN_RENAME === '1' && dest.endsWith('.webauthn.json')) {\n` +
           `    throw Object.assign(new Error('Injected WebAuthn sidecar rename failure'), { code: 'EIO' })\n` +
@@ -7029,6 +7029,27 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
             const [legacyPidRaw, legacyTsRaw] = liveV2Token.split(':')
             assert.equal(Number.parseInt(legacyPidRaw || '', 10), process.pid)
             assert.ok(Number.parseInt(legacyTsRaw || '', 10) > 0)
+            // Live v2 lock from another container/PID namespace within its active lease MUST NOT be reclaimed
+            writeFileSync(
+              staleLockFile,
+              `${process.pid}:${Date.now()}:v2:30000:other-container-live-ns:999999:cafebabe`,
+              'utf8'
+            )
+            assert.throws(() => {
+              execFileSync(process.execPath, [lockBootScript, '--email', 'owner@acme.example'], {
+                cwd: lockTestDir,
+                stdio: 'pipe',
+                env: {
+                  ...process.env,
+                  BACKOFFICE_STAFF_STORE_PATH: join(lockTestDir, '.eggy-backoffice-staff.json'),
+                  UPSTASH_REDIS_REST_URL: '',
+                  UPSTASH_REDIS_REST_TOKEN: '',
+                  RESEND_API_KEY: '',
+                },
+              })
+            }, /Timed out waiting for exclusive lock/)
+            assert.match(readFileSync(staleLockFile, 'utf8'), /other-container-live-ns:999999:cafebabe/)
+
             // Simulate reused live PID (process.pid) from a previous container/boot with expired lease
             writeFileSync(
               staleLockFile,
