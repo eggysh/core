@@ -3146,6 +3146,9 @@ test('Universal private secret policy enforces sensitive/secret mode across all 
     const url = String(input)
     const method = init?.method || 'GET'
     calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined })
+    if (method === 'GET' && url.includes('/v1/projects/')) {
+      return new Response(JSON.stringify({ id: 'env_old_1', value: fakeSlackVal }), { status: 200 })
+    }
     if (method === 'GET') {
       return new Response(
         JSON.stringify({
