@@ -2933,7 +2933,7 @@ async function upsertVercelSensitiveEnv({ token, projectRef, teamId, key, value,
         wantedTargets.every((t) => entryTargets.includes(t))
       if (exactMatch) continue
       const unrequested = entryTargets.filter((t) => !wantedSet.has(t))
-      if (unrequested.length > 0) {
+      if (unrequested.length > 0 || entryCustomIds.length > 0) {
         const priorValue = await readPriorRestorableValue(entry)
         if (priorValue === null) continue
         const strippedTargets = entryTargets.filter((t) => !unrequested.includes(t))
@@ -2959,7 +2959,9 @@ async function upsertVercelSensitiveEnv({ token, projectRef, teamId, key, value,
           }
         ).catch(() => null)
         if (!patchRes?.ok) {
-          narrowedBackups.pop()
+          if (patchRes) {
+            narrowedBackups.pop()
+          }
         } else {
           reconciledAny = true
         }
@@ -2982,13 +2984,50 @@ async function upsertVercelSensitiveEnv({ token, projectRef, teamId, key, value,
           { method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(10_000) }
         ).catch(() => null)
         if (!delRes?.ok) {
-          deletedBackups.pop()
+          if (delRes) {
+            deletedBackups.pop()
+          }
         } else {
           reconciledAny = true
         }
       }
     }
     return reconciledAny
+  }
+
+  const validateVercelUpsertResponse = async (res, wantedTargets) => {
+    if (!res) return { ok: false, status: 0 }
+    if (!res.ok) return { ok: false, status: res.status }
+    const bodyJson = await res.json().catch(() => null)
+    if (!bodyJson || typeof bodyJson !== 'object') {
+      return { ok: false, status: 502 }
+    }
+    if (Array.isArray(bodyJson.failed) && bodyJson.failed.length > 0) {
+      return { ok: false, status: 422 }
+    }
+    const createdVal = bodyJson.created
+    if (createdVal && typeof createdVal === 'object') {
+      const entries = Array.isArray(createdVal) ? createdVal : [createdVal]
+      const matched = entries.some((item) => {
+        if (!item || typeof item !== 'object') return false
+        if (typeof item.key === 'string' && item.key !== key) return false
+        if (typeof item.type === 'string' && item.type !== envType) return false
+        if (Array.isArray(item.target)) {
+          return wantedTargets.every((t) => item.target.includes(t))
+        }
+        return true
+      })
+      if (!matched) return { ok: false, status: 422 }
+    }
+    return { ok: true, status: res.status }
+  }
+
+  const isAcceptedVercelRestoreResponse = async (res) => {
+    if (!res || !res.ok) return false
+    const bodyJson = await res.json().catch(() => null)
+    if (!bodyJson || typeof bodyJson !== 'object') return false
+    if (Array.isArray(bodyJson.failed) && bodyJson.failed.length > 0) return false
+    return true
   }
 
   const restoreReconciledTargets = async (narrowedBackups, deletedBackups, succeededTargets) => {
@@ -3028,7 +3067,7 @@ async function upsertVercelSensitiveEnv({ token, projectRef, teamId, key, value,
           signal: AbortSignal.timeout(10_000),
         }
       ).catch(() => null)
-      if (restoreNarrowRes?.ok) {
+      if (await isAcceptedVercelRestoreResponse(restoreNarrowRes)) {
         for (const t of remainingStripped) allOccupied.add(t)
       } else {
         unrestoredIds.push(b.id)
@@ -3057,38 +3096,13 @@ async function upsertVercelSensitiveEnv({ token, projectRef, teamId, key, value,
           signal: AbortSignal.timeout(10_000),
         }
       ).catch(() => null)
-      if (!restoreRes?.ok) {
+      if (await isAcceptedVercelRestoreResponse(restoreRes)) {
+        for (const t of remainingTargets) allOccupied.add(t)
+      } else {
         unrestoredIds.push(d.id)
       }
     }
     return unrestoredIds
-  }
-
-  const validateVercelUpsertResponse = async (res, wantedTargets) => {
-    if (!res) return { ok: false, status: 0 }
-    if (!res.ok) return { ok: false, status: res.status }
-    const bodyJson = await res.json().catch(() => null)
-    if (!bodyJson || typeof bodyJson !== 'object') {
-      return { ok: false, status: 502 }
-    }
-    if (Array.isArray(bodyJson.failed) && bodyJson.failed.length > 0) {
-      return { ok: false, status: 422 }
-    }
-    const createdVal = bodyJson.created
-    if (createdVal && typeof createdVal === 'object') {
-      const entries = Array.isArray(createdVal) ? createdVal : [createdVal]
-      const matched = entries.some((item) => {
-        if (!item || typeof item !== 'object') return false
-        if (typeof item.key === 'string' && item.key !== key) return false
-        if (typeof item.type === 'string' && item.type !== envType) return false
-        if (Array.isArray(item.target)) {
-          return wantedTargets.every((t) => item.target.includes(t))
-        }
-        return true
-      })
-      if (!matched) return { ok: false, status: 422 }
-    }
-    return { ok: true, status: res.status }
   }
 
   const allNarrowedBackups = []
