@@ -3931,10 +3931,9 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'analyst@acme.example')?.totpEnabled, true)
     assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'cto@acme.example')?.id, 'bo_cto_99')
 
-    // Bootstrap script must keep hosted Upstash Redis untouched (local-file only), reject local bootstrap when Upstash credentials are active, and preserve live-PID locks & atomic rollback
+    // Bootstrap script must never mutate hosted Upstash Redis (read-only inspection only in --production mode), reject local/--reset bootstrap when Upstash credentials are active, and preserve live-PID locks & atomic rollback
     const bootstrapScriptSource = readFileSync(scriptPath, 'utf8')
-    assert.doesNotMatch(bootstrapScriptSource, /\/pipeline/)
-    assert.doesNotMatch(bootstrapScriptSource, /bo:staff:accounts/)
+    assert.doesNotMatch(bootstrapScriptSource, /\b(?:HSET|HDEL|SADD|SREM|EVAL)\b/)
     assert.doesNotMatch(bootstrapScriptSource, /pending-owner\.json/)
     assert.match(bootstrapScriptSource, /hasValidOwnerPid \? isLockPidDead\(ownerPid\) : ageMs > 30000/)
     assert.match(bootstrapScriptSource, /restoreAtomic0600/)
@@ -4440,9 +4439,20 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
   )
 
   let redisRequestCount = 0
-  const server = createServer((_req, res) => {
+  let upstashPipelineResponse: Array<{ result: unknown }> = [
+    { result: [] },
+    { result: [] },
+    { result: [] },
+    { result: null },
+    { result: [] },
+  ]
+  const server = createServer((req, res) => {
     redisRequestCount += 1
     res.writeHead(200, { 'Content-Type': 'application/json' })
+    if (req.url === '/pipeline') {
+      res.end(JSON.stringify(upstashPipelineResponse))
+      return
+    }
     res.end(JSON.stringify({ result: 'OK' }))
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -4480,6 +4490,67 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
     assert.equal(redisRequestCount, 0, 'rejected bootstrap invocations must never contact Upstash Redis')
     assert.equal(existsSync(storePath), false, 'rejected bootstrap must not write local staff store')
     assert.equal(existsSync(ownerEnvPath), false, 'rejected bootstrap must not write owner env')
+
+    // 1b. Production bootstrap WITHOUT --reset succeeds in Redis-aware mode when Upstash is empty (writes only .env.backoffice-owner.local, never local staff store), and rejects owner replacement when Upstash is populated with another owner
+    const upstashProdOut = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--production', '--email', 'owner@acme.example'],
+      {
+        cwd: bootDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          UPSTASH_REDIS_REST_URL: upstashUrl,
+          UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+          RESEND_API_KEY: '',
+        },
+      }
+    )
+    const upstashProdSummary = JSON.parse(upstashProdOut.stdout.trim().split(/\r?\n/).pop() || '{}') as {
+      ok?: boolean
+      mode?: string
+      isolatedStore?: string
+    }
+    assert.equal(upstashProdSummary.ok, true)
+    assert.equal(upstashProdSummary.mode, 'production-upstash')
+    assert.equal(upstashProdSummary.isolatedStore, 'upstash-redis')
+    assert.equal(existsSync(storePath), false, 'Redis-aware production bootstrap must not create unused local staff store')
+    assert.equal(existsSync(ownerEnvPath), true, 'Redis-aware production bootstrap must write .env.backoffice-owner.local')
+    rmSync(ownerEnvPath, { force: true })
+
+    upstashPipelineResponse = [
+      {
+        result: [
+          'bo_owner_01',
+          JSON.stringify({
+            id: 'bo_owner_01',
+            email: 'existing-owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$aa$bb',
+          }),
+        ],
+      },
+      { result: [] },
+      { result: [] },
+      { result: null },
+      { result: [] },
+    ]
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            UPSTASH_REDIS_REST_URL: upstashUrl,
+            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+            RESEND_API_KEY: '',
+          },
+        }),
+      /Cannot replace Backoffice owner while Upstash Redis is already populated/
+    )
+    assert.equal(existsSync(storePath), false)
+    assert.equal(existsSync(ownerEnvPath), false)
 
     // 2. File-backed --production setup (without Upstash) succeeds and --production --reset retires prior owner password & P-256 passkey in the runtime
     await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
@@ -5599,6 +5670,97 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           } finally {
             rmSync(nestedBootDir, { recursive: true, force: true })
           }
+
+          // 17. Unescaped $VAR interpolation in .env BACKOFFICE_STAFF_STORE_PATH is rejected across verify-security.mjs, Node & POSIX sh pre-commit hooks, and .dockerignore, while escaped \$ stays literal $
+          assert.throws(
+            () => buildBackendDockerignoreContent({ backofficeStaffStorePath: '$STORE_DIR/staff.json' }),
+            /must not contain unescaped '\$' variable expansion/
+          )
+          const escapedDollarDockerignore = buildBackendDockerignoreContent({
+            backofficeStaffStorePath: 'data/\\$staff.json',
+          })
+          assert.match(escapedDollarDockerignore, /^data\/\$staff\.json$/m)
+          assert.match(escapedDollarDockerignore, /^data\/\$staff\.json\.\*$/m)
+          const dollarRepoDir = mkdtempSync(join(tmpdir(), 'eggy-core-dollar-env-'))
+          try {
+            execFileSync('git', ['init', '-b', 'feat/test-dollar'], { cwd: dollarRepoDir, stdio: 'pipe' })
+            mkdirSync(join(dollarRepoDir, 'scripts'), { recursive: true })
+            mkdirSync(join(dollarRepoDir, 'data'), { recursive: true })
+            writeFileSync(join(dollarRepoDir, 'scripts', 'verify-security.mjs'), buildVerifySecurityScriptMjs('acme-app'), 'utf8')
+            const dollarHook = join(dollarRepoDir, 'pre-commit')
+            writeFileSync(dollarHook, buildPreCommitHookContent(['main', 'dev', 'hotfix', 'release']), { mode: 0o755 })
+            writeFileSync(join(dollarRepoDir, 'README.md'), '# ok\n', 'utf8')
+            writeFileSync(join(dollarRepoDir, '.env'), 'STORE_DIR=data\nBACKOFFICE_STAFF_STORE_PATH=$STORE_DIR/staff.json\n', 'utf8')
+            execFileSync('git', ['add', 'README.md'], { cwd: dollarRepoDir, stdio: 'pipe' })
+            assert.throws(() => {
+              execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+                cwd: dollarRepoDir,
+                stdio: 'pipe',
+              })
+            }, /must not contain unescaped '\$' variable expansion/)
+            assert.throws(() => {
+              execFileSync(dollarHook, [], {
+                cwd: dollarRepoDir,
+                stdio: 'pipe',
+                env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+              })
+            }, /contains unescaped \$ variable expansion/)
+            if (process.platform !== 'win32') {
+              assert.throws(() => {
+                execFileSync(dollarHook, [], {
+                  cwd: dollarRepoDir,
+                  stdio: 'pipe',
+                  env: { PATH: noNodePath, HOME: process.env.HOME || dollarRepoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+                })
+              }, /contains unescaped '\$' variable expansion/)
+            }
+            // Escaped \$ remains literal $ and blocks staging data/$staff.json under BOTH Node and POSIX sh
+            writeFileSync(join(dollarRepoDir, '.env'), 'BACKOFFICE_STAFF_STORE_PATH=data/\\$staff.json\n', 'utf8')
+            writeFileSync(join(dollarRepoDir, 'data', '$staff.json'), '{"staff":[]}\n', 'utf8')
+            writeFileSync(join(dollarRepoDir, '.dockerignore'), escapedDollarDockerignore, 'utf8')
+            execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+              cwd: dollarRepoDir,
+              stdio: 'pipe',
+            })
+            execFileSync('git', ['add', '-f', 'data/$staff.json'], { cwd: dollarRepoDir, stdio: 'pipe' })
+            assert.throws(() => {
+              execFileSync(dollarHook, [], {
+                cwd: dollarRepoDir,
+                stdio: 'pipe',
+                env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+              })
+            }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+            if (process.platform !== 'win32') {
+              assert.throws(() => {
+                execFileSync(dollarHook, [], {
+                  cwd: dollarRepoDir,
+                  stdio: 'pipe',
+                  env: { PATH: noNodePath, HOME: process.env.HOME || dollarRepoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+                })
+              }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+            }
+          } finally {
+            rmSync(dollarRepoDir, { recursive: true, force: true })
+          }
+
+          // 18. Generated Backoffice auth routes enforce second factor on coarse CGNAT admission and step-up auth on phone MFA changes
+          const authFiles = boScaffoldMod.buildRunnableBackofficeAppFiles({
+            brandName: 'Acme',
+            repoName: 'acme-app',
+            description: 'Acme Backoffice',
+            defaultTheme: 'dark',
+            backofficeOrigin: 'https://backoffice.acme.example',
+            prodOrigin: 'https://acme.example',
+            shadcn: createDefaultShadcnConfiguration(),
+          })
+          const authActionRoute = authFiles.find(([p]) => p === 'apps/backoffice/app/api/auth/[action]/route.ts')?.[1] || ''
+          const googleCbRoute = authFiles.find(([p]) => p === 'apps/backoffice/app/api/auth/callback/google/route.ts')?.[1] || ''
+          const secTabUi = authFiles.find(([p]) => p === 'apps/backoffice/components/views/security-tab.tsx')?.[1] || ''
+          assert.match(authActionRoute, /const isCoarseCgnatAdmission = vpn\.reason === 'tailscale_control_plane_cgnat_asn'/)
+          assert.match(authActionRoute, /Coarse Tailscale CGNAT network admission requires an enrolled second factor/)
+          assert.match(authActionRoute, /authorizeStaffPhoneFactorMutation/)
+          assert.match(googleCbRoute, /cgnat_mfa_enrollment_required/)
+          assert.match(secTabUi, /id="staff-phone-stepup"/)
         } finally {
           if (prevStoreEnv === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
           else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStoreEnv

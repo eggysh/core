@@ -790,6 +790,26 @@ async function main() {
   const isProduction = args.includes('--production') || args.includes('--prod')
   const shouldReset = args.includes('--reset')
   const dotEnv = readDotEnv(isProduction)
+  const normalizeDotEnvStorePathOrThrow = (rawVal) => {
+    const s = String(rawVal ?? '').trim()
+    if (!s) return ''
+    let out = ''
+    for (let i = 0; i < s.length; i += 1) {
+      if (s[i] === '$') {
+        let bs = 0
+        while (i - 1 - bs >= 0 && s[i - 1 - bs] === '\\\\') bs += 1
+        if (bs % 2 === 0) {
+          throw new Error(
+            "BACKOFFICE_STAFF_STORE_PATH in .env* must not contain unescaped '$' variable expansion; configure a literal path or escape '\\\\$'."
+          )
+        }
+        out = out.slice(0, -1) + '$'
+        continue
+      }
+      out += s[i]
+    }
+    return out
+  }
   const rawEnvUpstashUrl =
     process.env.UPSTASH_REDIS_REST_URL !== undefined
       ? process.env.UPSTASH_REDIS_REST_URL
@@ -798,21 +818,24 @@ async function main() {
     process.env.UPSTASH_REDIS_REST_TOKEN !== undefined
       ? process.env.UPSTASH_REDIS_REST_TOKEN
       : dotEnv.UPSTASH_REDIS_REST_TOKEN
-  if (
-    String(rawEnvUpstashUrl ?? '').trim() &&
-    String(rawEnvUpstashToken ?? '').trim()
-  ) {
+  const cleanUpstashUrl = String(rawEnvUpstashUrl ?? '').trim().replace(/\\/+$/, '')
+  const cleanUpstashToken = String(rawEnvUpstashToken ?? '').trim()
+  const hasActiveUpstash = Boolean(cleanUpstashUrl && cleanUpstashToken)
+  if (hasActiveUpstash && (!isProduction || shouldReset)) {
     throw new Error(
       'Cannot run file-backed Backoffice owner bootstrap while UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are configured, because the runtime selects Upstash Redis over the local staff store. Unset UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to manage the file-backed staff store.'
     )
   }
+  const normalizedDotEnvStorePath = normalizeDotEnvStorePathOrThrow(dotEnv.BACKOFFICE_STAFF_STORE_PATH)
   const rawConfiguredStorePath =
     (process.env.BACKOFFICE_STAFF_STORE_PATH ?? '').trim() ||
-    (dotEnv.BACKOFFICE_STAFF_STORE_PATH ?? '').trim() ||
+    normalizedDotEnvStorePath ||
     '.eggy-backoffice-staff.json'
   const STAFF_STORE_PATH = resolve(ROOT, rawConfiguredStorePath)
-  assertStaffStoreExcludedFromDockerContext(ROOT, STAFF_STORE_PATH)
-  mkdirSync(dirname(STAFF_STORE_PATH), { recursive: true })
+  if (!hasActiveUpstash) {
+    assertStaffStoreExcludedFromDockerContext(ROOT, STAFF_STORE_PATH)
+    mkdirSync(dirname(STAFF_STORE_PATH), { recursive: true })
+  }
   const configuredEmails = String(
     process.env.BACKOFFICE_OWNER_EMAIL ||
       dotEnv.BACKOFFICE_OWNER_EMAIL ||
@@ -861,6 +884,239 @@ async function main() {
     writeAtomic0600(targetPath, prevRaw)
   }
 
+  let shouldSendWelcomeEmail = true
+  let upstashProductionMode = false
+  let reusedExistingUpstashOwner = false
+
+  if (hasActiveUpstash) {
+    upstashProductionMode = true
+    let parsedUpstash
+    try {
+      parsedUpstash = new URL(cleanUpstashUrl)
+    } catch {
+      throw new Error(\`Invalid UPSTASH_REDIS_REST_URL '\${cleanUpstashUrl}'. Expected a valid HTTPS endpoint.\`)
+    }
+    const bareHost = parsedUpstash.hostname.replace(/^\\[|\\]$/g, '').toLowerCase()
+    const isLoopback = bareHost === 'localhost' || bareHost === '127.0.0.1' || bareHost === '::1'
+    if (parsedUpstash.protocol !== 'https:' && !(parsedUpstash.protocol === 'http:' && isLoopback)) {
+      throw new Error('Insecure UPSTASH_REDIS_REST_URL: HTTPS is strictly required.')
+    }
+    if (parsedUpstash.username || parsedUpstash.password || parsedUpstash.search || parsedUpstash.hash) {
+      throw new Error('UPSTASH_REDIS_REST_URL must not contain credentials, query parameters, or fragments.')
+    }
+
+    let existingOwnerEnvEmail = ''
+    let existingOwnerEnvHash = ''
+    let existingOwnerEnvTotp = ''
+    if (existsSync(OWNER_ENV_PATH)) {
+      for (const line of readFileSync(OWNER_ENV_PATH, 'utf8').split(/\\r?\\n/)) {
+        const t = line.trim()
+        if (!t || t.startsWith('#')) continue
+        const eq = t.indexOf('=')
+        if (eq <= 0) continue
+        const k = t.slice(0, eq).trim()
+        const v = parseEnvScalarValue(t.slice(eq + 1))
+        if (k === 'BACKOFFICE_OWNER_EMAIL') existingOwnerEnvEmail = v.toLowerCase()
+        if (k === 'BACKOFFICE_OWNER_PASSWORD_HASH' && v.startsWith('scrypt$')) existingOwnerEnvHash = v
+        if (k === 'BACKOFFICE_OWNER_TOTP_SECRET_HEX') existingOwnerEnvTotp = v
+      }
+      if (existingOwnerEnvEmail && existingOwnerEnvEmail !== ownerEmail) {
+        throw new Error(
+          'Cannot rotate or retire prior Backoffice owner identities while Upstash Redis is configured; manage staff accounts in the Backoffice Security console.'
+        )
+      }
+    }
+    if (existsSync(STAFF_STORE_PATH)) {
+      try {
+        const localParsed = JSON.parse(readFileSync(STAFF_STORE_PATH, 'utf8'))
+        const localStaff = Array.isArray(localParsed)
+          ? localParsed
+          : Array.isArray(localParsed?.staff)
+            ? localParsed.staff
+            : localParsed?.email
+              ? [localParsed]
+              : []
+        const localRemoved = Array.isArray(localParsed?.removedStaffIds)
+          ? localParsed.removedStaffIds.filter((id) => typeof id === 'string' && id)
+          : []
+        const hasDifferentLocalOwner = localStaff.some(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            String(item.email || '').trim().toLowerCase() &&
+            String(item.email || '').trim().toLowerCase() !== ownerEmail &&
+            (/^bo_owner_\\d+$/.test(String(item.id || '')) || item.role === 'superadmin')
+        )
+        if (localRemoved.length > 0 || hasDifferentLocalOwner) {
+          throw new Error(
+            'Cannot rotate or retire prior Backoffice owner identities while Upstash Redis is configured; manage staff accounts in the Backoffice Security console.'
+          )
+        }
+      } catch (localErr) {
+        if (localErr instanceof Error && localErr.message.includes('Cannot rotate or retire')) {
+          throw localErr
+        }
+      }
+    }
+
+    const pipeRes = await fetch(\`\${cleanUpstashUrl}/pipeline\`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(8_000),
+      headers: {
+        Authorization: \`Bearer \${cleanUpstashToken}\`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify([
+        ['HGETALL', 'bo:staff:accounts'],
+        ['SMEMBERS', 'bo:staff:removed_ids'],
+        ['HGETALL', 'bo:staff:revoked_before'],
+        ['GET', 'bo:staff_state'],
+        ['HGETALL', 'bo:staff:webauthn_passkeys'],
+      ]),
+    })
+    if (!pipeRes.ok) {
+      throw new Error(\`Unable to inspect Upstash Redis Backoffice staff state (HTTP \${pipeRes.status}).\`)
+    }
+    const pipeSlots = await pipeRes.json().catch(() => null)
+    if (!Array.isArray(pipeSlots) || pipeSlots.length < 5 || pipeSlots.some((s) => Boolean(s?.error))) {
+      throw new Error('Unable to inspect Upstash Redis Backoffice staff state before production owner bootstrap.')
+    }
+    const parseRedisHash = (raw) => {
+      const out = {}
+      if (Array.isArray(raw)) {
+        for (let i = 0; i + 1 < raw.length; i += 2) {
+          const k = String(raw[i] ?? '').trim()
+          if (k) out[k] = String(raw[i + 1] ?? '')
+        }
+      } else if (raw && typeof raw === 'object') {
+        for (const [k, v] of Object.entries(raw)) {
+          if (k.trim()) out[k.trim()] = String(v ?? '')
+        }
+      }
+      return out
+    }
+    const accountsMap = parseRedisHash(pipeSlots[0]?.result)
+    const removedSet = new Set(
+      Array.isArray(pipeSlots[1]?.result)
+        ? pipeSlots[1].result.map((v) => String(v || '').trim()).filter(Boolean)
+        : []
+    )
+    const revokedMap = parseRedisHash(pipeSlots[2]?.result)
+    const legacyRaw =
+      typeof pipeSlots[3]?.result === 'string' && pipeSlots[3].result.trim()
+        ? pipeSlots[3].result
+        : null
+    const waMap = parseRedisHash(pipeSlots[4]?.result)
+    const upstashPopulated =
+      Object.keys(accountsMap).length > 0 ||
+      removedSet.size > 0 ||
+      Object.keys(revokedMap).length > 0 ||
+      Boolean(legacyRaw) ||
+      Object.keys(waMap).length > 0
+
+    let finalHash = passwordHash
+    let finalTotp = fallbackTotpSecretHex
+    if (upstashPopulated) {
+      const upstashStaff = []
+      const upstashAllIds = new Set(removedSet)
+      for (const [id, rawJson] of Object.entries(accountsMap)) {
+        upstashAllIds.add(id)
+        if (removedSet.has(id)) continue
+        let parsedRec
+        try {
+          parsedRec = JSON.parse(rawJson)
+        } catch {
+          throw new Error('Upstash Redis Backoffice staff store contains unreadable records.')
+        }
+        if (!parsedRec || typeof parsedRec !== 'object' || Array.isArray(parsedRec)) {
+          throw new Error('Upstash Redis Backoffice staff store contains invalid records.')
+        }
+        upstashStaff.push({ ...parsedRec, id })
+      }
+      if (upstashStaff.length === 0 && legacyRaw) {
+        let parsedLegacy
+        try {
+          parsedLegacy = JSON.parse(legacyRaw)
+        } catch {
+          throw new Error('Upstash Redis legacy Backoffice staff snapshot is unreadable.')
+        }
+        if (Array.isArray(parsedLegacy?.staff)) {
+          parsedLegacy.staff.forEach((item, idx) => {
+            if (!item || typeof item !== 'object') return
+            const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : \`bo_staff_\${idx + 1}\`
+            upstashAllIds.add(id)
+            if (!removedSet.has(id)) upstashStaff.push({ ...item, id })
+          })
+        }
+      }
+      const invitedUuidRe = /^bo_[0-9a-f]{8}-[0-9a-f]$/i
+      const anyUpstashOwnerId = Array.from(upstashAllIds).some((id) => /^bo_owner_\\d+$/.test(id))
+      const isUpstashOwnerSlot = (rec) => {
+        if (!rec) return false
+        const id = String(rec.id || '').trim()
+        if (/^bo_owner_\\d+$/.test(id)) return true
+        if (anyUpstashOwnerId) return false
+        if (invitedUuidRe.test(id)) return false
+        return rec.role === 'superadmin'
+      }
+      const matchedRec = upstashStaff.find(
+        (rec) => String(rec.email || '').trim().toLowerCase() === ownerEmail
+      )
+      const hasOtherOwner = upstashStaff.some(
+        (rec) => isUpstashOwnerSlot(rec) && String(rec.email || '').trim().toLowerCase() !== ownerEmail
+      )
+      const matchedIsOwner = isUpstashOwnerSlot(matchedRec)
+      const matchedHash =
+        matchedIsOwner && typeof matchedRec?.passwordHash === 'string'
+          ? matchedRec.passwordHash.trim()
+          : ''
+      const matchedTotp =
+        matchedIsOwner && typeof matchedRec?.totpSecretHex === 'string'
+          ? matchedRec.totpSecretHex.trim()
+          : ''
+      if (hasOtherOwner || !matchedIsOwner || !matchedHash.startsWith('scrypt$')) {
+        throw new Error(
+          'Cannot replace Backoffice owner while Upstash Redis is already populated with prior staff state.'
+        )
+      }
+      finalHash = matchedHash
+      finalTotp = matchedTotp || existingOwnerEnvTotp || fallbackTotpSecretHex
+      reusedExistingUpstashOwner = true
+      shouldSendWelcomeEmail = false
+      const reuseOwnerEnvPayload = [
+        '# Generated by Eggy Backoffice Owner Bootstrap (Upstash Redis authoritative store, chmod 0600, gitignored)',
+        \`BACKOFFICE_URL=\${backofficeUrl}\`,
+        \`BACKOFFICE_OWNER_EMAIL=\${ownerEmail}\`,
+        \`BACKOFFICE_OWNER_PASSWORD_HASH=\${finalHash}\`,
+        \`BACKOFFICE_OWNER_TOTP_SECRET_HEX=\${finalTotp}\`,
+        \`BACKOFFICE_TOTP_ISSUER=\${TOTP_ISSUER}\`,
+        \`BACKOFFICE_VPN_HEADER_SECRET=\${vpnSecret}\`,
+        '',
+      ].join('\\n')
+      writeAtomic0600(OWNER_ENV_PATH, reuseOwnerEnvPayload)
+    } else if (existingOwnerEnvHash) {
+      finalHash = existingOwnerEnvHash
+      finalTotp = existingOwnerEnvTotp || fallbackTotpSecretHex
+      reusedExistingUpstashOwner = true
+      shouldSendWelcomeEmail = false
+    } else {
+      const freshUpstashEnvPayload = [
+        '# Generated by Eggy Backoffice Owner Bootstrap (Upstash Redis authoritative store, chmod 0600, gitignored)',
+        '# Delete this file after completing your 4-step Backoffice security onboarding.',
+        \`BACKOFFICE_URL=\${backofficeUrl}\`,
+        \`BACKOFFICE_OWNER_EMAIL=\${ownerEmail}\`,
+        \`BACKOFFICE_OWNER_TEMP_PASSWORD=\${tempPassword}\`,
+        \`BACKOFFICE_OWNER_PASSWORD_HASH=\${finalHash}\`,
+        \`BACKOFFICE_OWNER_TOTP_SECRET_HEX=\${finalTotp}\`,
+        \`BACKOFFICE_TOTP_ISSUER=\${TOTP_ISSUER}\`,
+        \`BACKOFFICE_VPN_HEADER_SECRET=\${vpnSecret}\`,
+        '',
+      ].join('\\n')
+      writeAtomic0600(OWNER_ENV_PATH, freshUpstashEnvPayload)
+    }
+  } else {
   const staffLock = acquireExclusiveLockSync(\`\${STAFF_STORE_PATH}.lock\`)
   let webauthnLock = null
   const staffTmpPath = \`\${STAFF_STORE_PATH}.tmp.\${process.pid}.\${randomUUID().slice(0, 8)}\`
@@ -1432,6 +1688,7 @@ async function main() {
     try { if (webauthnLock) webauthnLock.release() } catch {}
     try { staffLock.release() } catch {}
   }
+  }
 
   const resendKey = String(process.env.RESEND_API_KEY || dotEnv.RESEND_API_KEY || '').trim()
   const resendFrom = String(
@@ -1542,7 +1799,7 @@ async function main() {
 </html>\`
   }
 
-  if (resendKey && resendFrom && ownerEmail.includes('@') && !ownerEmail.endsWith('.example')) {
+  if (shouldSendWelcomeEmail && resendKey && resendFrom && ownerEmail.includes('@') && !ownerEmail.endsWith('.example')) {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       redirect: 'error',
@@ -1598,11 +1855,12 @@ async function main() {
   console.log(
     JSON.stringify({
       ok: true,
-      mode: isProduction ? 'production' : 'local',
+      mode: upstashProductionMode ? 'production-upstash' : isProduction ? 'production' : 'local',
       totpIssuer: TOTP_ISSUER,
-      isolatedStore: '.eggy-backoffice-staff.json (chmod 0600)',
+      isolatedStore: upstashProductionMode ? 'upstash-redis' : '.eggy-backoffice-staff.json (chmod 0600)',
       credentialsFile: '.env.backoffice-owner.local (chmod 0600, gitignored)',
-      mustChangePassword: true,
+      mustChangePassword: !reusedExistingUpstashOwner,
+      ...(reusedExistingUpstashOwner ? { reusedExistingUpstashOwner: true } : {}),
       emailDelivered: emailSent,
     })
   )
@@ -9272,6 +9530,119 @@ function parsePendingPhoneEnrollPayload(rawCookie: string | undefined): {
   }
 }
 
+export async function authorizeStaffPhoneFactorMutation(params: {
+  account: StaffAccountRecord
+  totpCode?: string
+  currentPassword?: string
+  proposedPhoneE164?: string
+}): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  if (params.account.mustChangePassword) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Complete Step 1 (set your permanent password) before configuring Backoffice phone MFA channels.',
+    }
+  }
+  if (await isStaffMfaAccountLocked(params.account.id)) {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Too many failed verification attempts. Phone MFA changes are temporarily locked for 15 minutes.',
+    }
+  }
+  const hasPasskeys = listPasskeyAllowCredentials(params.account.id).length > 0
+  const existingPhone = params.account.phoneE164.trim()
+  const hasVerifiedPhone = Boolean(existingPhone) && params.account.verifiedPhoneChannels.length > 0
+  const normalizedProposed = params.proposedPhoneE164
+    ? normalizeBackofficePhoneE164(params.proposedPhoneE164)
+    : null
+  const isReplacingVerifiedPhone = Boolean(
+    hasVerifiedPhone && normalizedProposed && normalizedProposed !== existingPhone
+  )
+
+  if (params.account.totpEnabled) {
+    const cleanTotp = String(params.totpCode ?? '').trim()
+    if (!/^\\d{6}$/.test(cleanTotp)) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Enter your current 6-digit Authenticator code to authorize phone MFA changes.',
+      }
+    }
+    const resv = await runMfaAttemptOp(
+      'reserve',
+      params.account.id,
+      \`phone_stepup_\${randomUUID().slice(0, 8)}\`
+    )
+    if (resv === 'LOCKED') {
+      return {
+        ok: false,
+        status: 429,
+        error: 'Too many failed verification attempts. Temporarily locked for 15 minutes.',
+      }
+    }
+    const secret = deriveStaffTotpBase32Secret(params.account.totpSecretHex)
+    if (!secret || !verifyTotpCode({ secret, code: cleanTotp }).valid) {
+      return resv === 'RESERVED_LAST'
+        ? {
+            ok: false,
+            status: 429,
+            error: 'Too many failed verification attempts. Temporarily locked for 15 minutes.',
+          }
+        : {
+            ok: false,
+            status: 401,
+            error: 'Invalid 6-digit Authenticator code.',
+          }
+    }
+    return { ok: true }
+  }
+
+  if (hasPasskeys || isReplacingVerifiedPhone) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'Enable your 2FA Authenticator (Step 3) and provide a 6-digit Authenticator code before replacing an enrolled Backoffice sign-in factor.',
+    }
+  }
+
+  const rawPassword = String(params.currentPassword ?? '')
+  if (!rawPassword) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Enter your current Backoffice password to authorize phone MFA changes.',
+    }
+  }
+  const resv = await runMfaAttemptOp(
+    'reserve',
+    params.account.id,
+    \`phone_pw_\${randomUUID().slice(0, 8)}\`
+  )
+  if (resv === 'LOCKED') {
+    return {
+      ok: false,
+      status: 429,
+      error: 'Too many failed verification attempts. Temporarily locked for 15 minutes.',
+    }
+  }
+  if (!verifyStaffPassword(rawPassword, params.account)) {
+    return resv === 'RESERVED_LAST'
+      ? {
+          ok: false,
+          status: 429,
+          error: 'Too many failed verification attempts. Temporarily locked for 15 minutes.',
+        }
+      : {
+          ok: false,
+          status: 401,
+          error: 'Invalid current Backoffice password.',
+        }
+  }
+  return { ok: true }
+}
+
 export async function sendBackofficePhoneEnrollmentOtp(
   account: StaffAccountRecord,
   rawPhone: string,
@@ -13200,6 +13571,7 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
   const [currentPassword, setCurrentPassword] = React.useState('')
   const [newPassword, setNewPassword] = React.useState('')
   const [pendingPhoneChannel, setPendingPhoneChannel] = React.useState<PhoneOtpChannel | null>(null)
+  const [phoneStepUpSecret, setPhoneStepUpSecret] = React.useState('')
   const [phoneOtpCode, setPhoneOtpCode] = React.useState('')
   const [totpCode, setTotpCode] = React.useState('')
   const [recoveryCodes, setRecoveryCodes] = React.useState<string[]>([])
@@ -13413,6 +13785,22 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                 onChange={(e) => setPhoneNumber(e.target.value)}
               />
             </div>
+            <div className="grid min-w-0 content-start gap-1.5">
+              <Label htmlFor="staff-phone-stepup" className="min-h-5">
+                {totpEnabled
+                  ? 'Current 6-digit Authenticator Code (required to modify phone MFA)'
+                  : 'Current Backoffice Password (required to authorize phone MFA)'}
+              </Label>
+              <Input
+                id="staff-phone-stepup"
+                type={totpEnabled ? 'text' : 'password'}
+                inputMode={totpEnabled ? 'numeric' : undefined}
+                autoComplete={totpEnabled ? 'one-time-code' : 'current-password'}
+                placeholder={totpEnabled ? '123456' : 'Enter your current Backoffice password'}
+                value={phoneStepUpSecret}
+                onChange={(e) => setPhoneStepUpSecret(e.target.value)}
+              />
+            </div>
             <div className="flex flex-wrap gap-2">
               {(['sms', 'whatsapp', 'telegram'] as const).map((ch) => {
                 const active = verifiedChannels.includes(ch)
@@ -13425,11 +13813,14 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                     size="sm"
                     variant={active ? 'outline' : 'default'}
                     onClick={async () => {
+                      const stepUpPayload = totpEnabled
+                        ? { totpCode: phoneStepUpSecret.trim() }
+                        : { currentPassword: phoneStepUpSecret }
                       if (active) {
                         const res = await fetch('/api/auth/unenroll-phone-channel', {
                           method: 'POST',
                           headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ channel: ch }),
+                          body: JSON.stringify({ channel: ch, ...stepUpPayload }),
                         })
                         const data = (await res.json().catch(() => ({}))) as {
                           ok?: boolean
@@ -13441,6 +13832,7 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                           return
                         }
                         setVerifiedChannels(data.verifiedPhoneChannels)
+                        setPhoneStepUpSecret('')
                         if (pendingPhoneChannel === ch) {
                           setPendingPhoneChannel(null)
                           setPhoneOtpCode('')
@@ -13451,7 +13843,11 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                       const res = await fetch('/api/auth/enroll-phone-send', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ phoneE164: phoneNumber.trim(), channel: ch }),
+                        body: JSON.stringify({
+                          phoneE164: phoneNumber.trim(),
+                          channel: ch,
+                          ...stepUpPayload,
+                        }),
                       })
                       const data = (await res.json().catch(() => ({}))) as {
                         ok?: boolean
@@ -13518,6 +13914,7 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
                       setVerifiedChannels(data.verifiedPhoneChannels)
                       setPendingPhoneChannel(null)
                       setPhoneOtpCode('')
+                      setPhoneStepUpSecret('')
                       setNotice('Verified and persisted Backoffice phone MFA channel.')
                     }}
                   >
@@ -15684,6 +16081,7 @@ import { NextResponse } from 'next/server'
 import { buildLiveOAuthPkceRedirect, generateNumericOtpCode, verifyHmacSessionToken } from '@workspace/core'
 import {
   assertSameOriginMutation,
+  authorizeStaffPhoneFactorMutation,
   BACKOFFICE_MFA_COOKIE,
   BACKOFFICE_OAUTH_PKCE_COOKIE,
   BACKOFFICE_PASSKEY_CHALLENGE_COOKIE,
@@ -15764,7 +16162,7 @@ export async function GET(
     })
     return redirectRes
   }
-  if (process.env.NODE_ENV === 'production') {
+  if (process.env.NODE_ENV === 'production' || vpn.reason === 'tailscale_control_plane_cgnat_asn') {
     return NextResponse.redirect(
       new URL('/login?error=google_oauth_not_configured', reqUrl.origin),
       302
@@ -16013,7 +16411,7 @@ export async function POST(
       return res
     }
 
-    if (process.env.NODE_ENV === 'production') {
+    if (process.env.NODE_ENV === 'production' || vpn.reason === 'tailscale_control_plane_cgnat_asn') {
       return NextResponse.json(
         {
           ok: false,
@@ -16043,7 +16441,22 @@ export async function POST(
     if (!staff || !matchesUser || !verifyStaffPassword(password, staff)) {
       return NextResponse.json({ ok: false, error: 'Invalid staff credentials.' }, { status: 401 })
     }
-    if (staff.totpEnabled) {
+    const isCoarseCgnatAdmission = vpn.reason === 'tailscale_control_plane_cgnat_asn'
+    const hasEnrolledSecondFactor =
+      staff.totpEnabled ||
+      listPasskeyAllowCredentials(staff.id).length > 0 ||
+      (Boolean(staff.phoneE164.trim()) && staff.verifiedPhoneChannels.length > 0)
+    if (isCoarseCgnatAdmission && !hasEnrolledSecondFactor) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'Coarse Tailscale CGNAT network admission requires an enrolled second factor (Passkey or 2FA Authenticator). Connect from a direct Tailscale tunnel or exact-IP endpoint to complete initial 2FA onboarding.',
+        },
+        { status: 403 }
+      )
+    }
+    if (staff.totpEnabled || isCoarseCgnatAdmission) {
       try {
         if (await isStaffMfaAccountLocked(staff.id)) {
           return NextResponse.json(
@@ -16439,6 +16852,15 @@ export async function POST(
     }
     const rawPhone = String(body.phoneE164 ?? '').trim()
     try {
+      const stepUp = await authorizeStaffPhoneFactorMutation({
+        account: targetStaff,
+        totpCode: typeof body.totpCode === 'string' ? body.totpCode : undefined,
+        currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : undefined,
+        proposedPhoneE164: rawPhone,
+      })
+      if (!stepUp.ok) {
+        return NextResponse.json({ ok: false, error: stepUp.error }, { status: stepUp.status })
+      }
       const sent = await sendBackofficePhoneEnrollmentOtp(targetStaff, rawPhone, channel)
       if (!sent.ok) {
         return NextResponse.json({ ok: false, error: sent.error }, { status: sent.status })
@@ -16468,6 +16890,16 @@ export async function POST(
     const authSession = await getServerAuthorizingSessionMeta()
     if (!targetStaff || !authSession) {
       return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
+    }
+    if (targetStaff.mustChangePassword) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'Complete Step 1 (set your permanent password) before configuring Backoffice phone MFA channels.',
+        },
+        { status: 400 }
+      )
     }
     const code = String(body.code ?? '').trim()
     if (!code) {
@@ -16536,6 +16968,14 @@ export async function POST(
       return NextResponse.json({ ok: false, error: 'Unsupported phone OTP channel.' }, { status: 400 })
     }
     try {
+      const stepUp = await authorizeStaffPhoneFactorMutation({
+        account: targetStaff,
+        totpCode: typeof body.totpCode === 'string' ? body.totpCode : undefined,
+        currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : undefined,
+      })
+      if (!stepUp.ok) {
+        return NextResponse.json({ ok: false, error: stepUp.error }, { status: stepUp.status })
+      }
       const updated = await removeBackofficePhoneChannel(channel, targetStaff, {
         expectedPasswordHash: targetStaff.passwordHash,
         expectedRole: targetStaff.role,
@@ -16599,6 +17039,7 @@ import {
   getStaffAccountByEmail,
   getStaffAccountRecord,
   isStaffMfaAccountLocked,
+  listPasskeyAllowCredentials,
   resolveBackofficeSecret,
   setBackofficeMfaChallengeCookie,
   setBackofficeSessionCookie,
@@ -16646,6 +17087,7 @@ export async function GET(request: Request) {
   if (!configured) {
     if (
       process.env.NODE_ENV === 'production' ||
+      vpn.reason === 'tailscale_control_plane_cgnat_asn' ||
       url.searchParams.has('code') ||
       url.searchParams.has('state') ||
       url.searchParams.has('error')
@@ -16745,7 +17187,15 @@ export async function GET(request: Request) {
     return redirectError('staff_not_authorized')
   }
 
-  if (staff.totpEnabled) {
+  const isCoarseCgnatAdmission = vpn.reason === 'tailscale_control_plane_cgnat_asn'
+  const hasEnrolledSecondFactor =
+    staff.totpEnabled ||
+    listPasskeyAllowCredentials(staff.id).length > 0 ||
+    (Boolean(staff.phoneE164.trim()) && staff.verifiedPhoneChannels.length > 0)
+  if (isCoarseCgnatAdmission && !hasEnrolledSecondFactor) {
+    return redirectError('cgnat_mfa_enrollment_required')
+  }
+  if (staff.totpEnabled || isCoarseCgnatAdmission) {
     try {
       if (await isStaffMfaAccountLocked(staff.id)) {
         return redirectError('mfa_locked')
