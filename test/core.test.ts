@@ -3901,7 +3901,40 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   assert.equal(unrestorableNarrowRes.ok, false)
   assert.equal(unrestorableNarrowCalls.some((r) => r.method === 'PATCH' || r.method === 'DELETE'), false)
 
-  // Non-production sensitive entry (['preview', 'development']) allows scope-only split to ['development'] for Preview-only update, and reports rollbackFailedIds + unrecoverableReplacedIds without non-atomic PATCH widening on failure
+  // Non-production sensitive entry (['preview', 'development']) blocks unrestorable target removal by default unless allowWriteOnlyTargetNarrowing: true is explicitly opted in
+  const defaultBlockNonProdCalls: Array<{ method: string }> = []
+  const defaultBlockNonProdRes = await upsertVercelEnvVarPrivate({
+    token: 'vtok_test',
+    projectRef: 'prj_test',
+    key: 'AUTH_SECRET',
+    value: 's'.repeat(40),
+    targets: ['preview'],
+    reconcileExisting: true,
+    fetchFn: async (_url, init) => {
+      const m = String(init?.method || 'GET').toUpperCase()
+      defaultBlockNonProdCalls.push({ method: m })
+      if (m === 'GET') {
+        return new Response(
+          JSON.stringify({
+            envs: [
+              {
+                id: 'env_sens_nonprod_default',
+                key: 'AUTH_SECRET',
+                type: 'sensitive',
+                target: ['preview', 'development'],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response(JSON.stringify({ error: { message: 'Conflict' } }), { status: 400 })
+    },
+  })
+  assert.equal(defaultBlockNonProdRes.ok, false)
+  assert.equal(defaultBlockNonProdRes.status, 409)
+  assert.equal(defaultBlockNonProdCalls.some((r) => r.method === 'PATCH' || r.method === 'DELETE'), false)
+
   const nonProdSensCalls: Array<{ url: string; method: string; body?: string }> = []
   let nonProdNarrowed = false
   const nonProdSensFailRes = await upsertVercelEnvVarPrivate({
@@ -3911,6 +3944,7 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     value: 's'.repeat(40),
     targets: ['preview'],
     reconcileExisting: true,
+    allowWriteOnlyTargetNarrowing: true,
     fetchFn: async (url, init) => {
       const m = String(init?.method || 'GET').toUpperCase()
       nonProdSensCalls.push({ url: String(url), method: m, body: init?.body ? String(init.body) : undefined })
@@ -6621,6 +6655,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           const googleCbRoute = authFiles.find(([p]) => p === 'apps/backoffice/app/api/auth/callback/google/route.ts')?.[1] || ''
           const secTabUi = authFiles.find(([p]) => p === 'apps/backoffice/components/views/security-tab.tsx')?.[1] || ''
           assert.match(authActionRoute, /const isCoarseCgnatAdmission = vpn\.reason === 'tailscale_control_plane_cgnat_asn'/)
+          assert.match(authActionRoute, /function resolveWebAuthnPublicUrl\(request: Request\): URL/)
           assert.match(authActionRoute, /Coarse Tailscale CGNAT network admission requires an enrolled second factor/)
           assert.match(authActionRoute, /authorizeStaffPhoneFactorMutation/)
           assert.match(authActionRoute, /getServerBackofficeViewer\(\{ vpnReason: vpn\.reason \}\)/)
@@ -6944,6 +6979,32 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               priorEnrollUri,
               're-enrollment URI must reflect the rotated TOTP seed'
             )
+            // CWE-287: Enabling TOTP when another factor (verified phone) is already enrolled MUST require currentPassword step-up
+            const enableTotpMod = cgnatViewerMfaMod as unknown as {
+              enableStaffTotp: (
+                code: string,
+                account?: Record<string, unknown>,
+                guard?: { expectedPasswordHash: string; expectedRole: string; currentPassword?: string }
+              ) => Promise<string[] | null>
+            }
+            await assert.rejects(
+              () =>
+                enableTotpMod.enableStaffTotp('123456', postDisableStaff as unknown as Record<string, unknown>, {
+                  expectedPasswordHash: seedOwner.passwordHash,
+                  expectedRole: 'superadmin',
+                }),
+              /ERR_TOTP_STEPUP_PASSWORD_REQUIRED/
+            )
+            const enabledWithPw = await enableTotpMod.enableStaffTotp(
+              '123456',
+              postDisableStaff as unknown as Record<string, unknown>,
+              {
+                expectedPasswordHash: seedOwner.passwordHash,
+                expectedRole: 'superadmin',
+                currentPassword: 'ValidPassword!123',
+              }
+            )
+            assert.equal(Array.isArray(enabledWithPw) && enabledWithPw.length >= 2, true)
           } finally {
             delete process.env.TEST_BO_SESSION_TOKEN
             process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
