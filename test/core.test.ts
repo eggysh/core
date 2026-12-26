@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -3935,7 +3935,8 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     const bootstrapScriptSource = readFileSync(scriptPath, 'utf8')
     assert.doesNotMatch(bootstrapScriptSource, /\b(?:HSET|HDEL|SADD|SREM|EVAL)\b/)
     assert.doesNotMatch(bootstrapScriptSource, /pending-owner\.json/)
-    assert.match(bootstrapScriptSource, /hasValidOwnerPid \? isLockPidDead\(ownerPid\) : ageMs > 30000/)
+    assert.match(bootstrapScriptSource, /isLockTokenStale\(raw, st\.mtimeMs, leaseMs, currentBootId\)/)
+    assert.match(bootstrapScriptSource, /const reapPath = `\$\{lockPath\}\.reap`/)
     assert.match(bootstrapScriptSource, /restoreAtomic0600/)
     assert.match(bootstrapScriptSource, /resolveWorkspaceRoot/)
     assert.match(sessionServer, /verifyActorAndResolveRole/)
@@ -3976,9 +3977,9 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(verifySecScript, /git ls-files failed; tracked-file checks could not run\./)
     assert.match(verifySecScript, /eggy-backoffice-staff/)
 
-    // Live-PID lock older than 30s must NOT be broken by bootstrap (prevents overwriting a resumed owner/runtime write)
+    // Active live-PID lock within its lease window must NOT be broken by bootstrap (prevents overwriting a live owner/runtime write)
     const lockFilePath = `${storePath}.lock`
-    writeFileSync(lockFilePath, `${process.pid}:${Date.now() - 120_000}:live_owner`, 'utf8')
+    writeFileSync(lockFilePath, `${process.pid}:${Date.now()}:live_owner`, 'utf8')
     assert.throws(
       () => {
         execFileSync(process.execPath, [scriptPath, '--email', 'analyst@acme.example'], {
@@ -4637,7 +4638,7 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
     )
     rmSync(ownerEnvPath, { force: true })
 
-    // Empty Upstash + deleted .env.backoffice-owner.local + retained same-email local store reuses local owner credentials
+    // Empty Upstash + retained local store (even with retained .env.backoffice-owner.local) MUST fail closed so enrolled MFA / rotated passwords are never silently dropped or superseded (CWE-308)
     upstashPipelineResponse = [
       { result: [] },
       { result: [] },
@@ -4654,6 +4655,7 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
             email: 'owner@acme.example',
             role: 'superadmin',
             passwordHash: 'scrypt$16384$8$1$localhash$localdigest',
+            totpEnabled: true,
             totpSecretHex: 'e'.repeat(40),
           },
         ],
@@ -4661,20 +4663,46 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
       }),
       'utf8'
     )
-    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
-      cwd: bootDir,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        UPSTASH_REDIS_REST_URL: upstashUrl,
-        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-        RESEND_API_KEY: '',
-      },
-    })
-    const migratedLocalEnv = readFileSync(ownerEnvPath, 'utf8')
-    assert.match(migratedLocalEnv, /^BACKOFFICE_OWNER_ID=bo_owner_07$/m)
-    assert.match(migratedLocalEnv, /^BACKOFFICE_OWNER_PASSWORD_HASH=scrypt\$16384\$8\$1\$localhash\$localdigest$/m)
-    assert.doesNotMatch(migratedLocalEnv, /^BACKOFFICE_OWNER_TEMP_PASSWORD=/m)
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            UPSTASH_REDIS_REST_URL: upstashUrl,
+            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+            RESEND_API_KEY: '',
+          },
+        }),
+      /local file-backed staff or MFA state already exists/,
+      'empty Upstash bootstrap must fail closed when a local staff store with MFA exists'
+    )
+    writeFileSync(
+      ownerEnvPath,
+      [
+        'BACKOFFICE_OWNER_EMAIL=owner@acme.example',
+        'BACKOFFICE_OWNER_ID=bo_owner_01',
+        'BACKOFFICE_OWNER_PASSWORD_HASH=scrypt$16384$8$1$oldenv$olddigest',
+        '',
+      ].join('\n'),
+      'utf8'
+    )
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            UPSTASH_REDIS_REST_URL: upstashUrl,
+            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+            RESEND_API_KEY: '',
+          },
+        }),
+      /local file-backed staff or MFA state already exists/,
+      'retained setup file must not outrank local staff state when Upstash is empty'
+    )
     rmSync(ownerEnvPath, { force: true })
     rmSync(storePath, { force: true })
 
@@ -4765,6 +4793,7 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
       `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, scryptSync, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
         `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
         `import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+        `import { hostname } from 'node:os'\n` +
         `import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'\n` +
         `const cache = <T extends (...args: any[]) => any>(fn: T): T => fn\n` +
         `const cookies = async () => ({ get: () => undefined, set: () => {}, delete: () => {} })\n` +
@@ -5119,6 +5148,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
   const { buildVerifySecurityScriptMjs } = await import('../src/blueprints/autopilot-and-tests.ts')
   const { buildPreCommitHookContent } = await import('../src/scaffolding/workflows-and-hooks.ts')
   const repoDir = mkdtempSync(join(tmpdir(), 'eggy-custom-staff-store-guard-'))
+  const noNodeBinDir = mkdtempSync(join(tmpdir(), 'eggy-no-node-bin-'))
   try {
     mkdirSync(join(repoDir, 'scripts'), { recursive: true })
     mkdirSync(join(repoDir, '.githooks'), { recursive: true })
@@ -5152,7 +5182,35 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
     }, /local runtime staff\/session\/telemetry store must never be tracked in Git/)
 
     // 3. Both Node branch AND no-Node POSIX shell fallback must normalize absolute in-repo paths (including macOS /var -> /private/var symlinks) & parent-segment paths, and allow outside-repo paths
-    const noNodePath = '/usr/bin:/bin'
+    const noNodePath = noNodeBinDir
+    if (process.platform !== 'win32') {
+      const searchDirs = ['/usr/bin', '/bin', ...(process.env.PATH || '').split(':')].filter(Boolean)
+      for (const dir of searchDirs) {
+        if (!existsSync(dir)) continue
+        let entries: string[]
+        try {
+          entries = readdirSync(dir)
+        } catch {
+          continue
+        }
+        for (const entry of entries) {
+          if (entry === 'node' || entry === 'nodejs') continue
+          const dest = join(noNodeBinDir, entry)
+          if (existsSync(dest)) continue
+          try {
+            symlinkSync(join(dir, entry), dest)
+          } catch {
+            // Skip unreadable or racing entries
+          }
+        }
+      }
+      assert.throws(() => {
+        execFileSync('/bin/sh', ['-c', 'command -v node'], {
+          env: { PATH: noNodePath },
+          stdio: 'pipe',
+        })
+      }, 'isolated noNodePath must not expose node')
+    }
     writeFileSync(join(repoDir, '.env'), `BACKOFFICE_STAFF_STORE_PATH=${join(repoDir, 'data', 'backoffice-staff.json')}\n`, 'utf8')
     assert.throws(() => {
       execFileSync(hookPath, [], {
@@ -5486,9 +5544,10 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           `  }\n` +
           `  return rawRenameSync(src, dest)\n` +
           `}\n` +
+          `import { hostname } from 'node:os'\n` +
           `import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'\n` +
           `const cache = <T extends (...args: any[]) => any>(fn: T): T => fn\n` +
-          `const cookies = async () => ({ get: () => undefined, set: () => {}, delete: () => {} })\n` +
+          `const cookies = async () => ({ get: (name: string) => (name === 'bo_session' && process.env.TEST_BO_SESSION_TOKEN ? { value: process.env.TEST_BO_SESSION_TOKEN } : undefined), set: () => {}, delete: () => {} })\n` +
           `const NextResponse = { json: (body: unknown, init?: { status?: number }) => ({ body, status: init?.status ?? 200 }) }\n` +
           `const generateNumericOtpCode = () => '123456'\n` +
           `const generateRecoveryCodes = () => ['AAAA-BBBB', 'CCCC-DDDD']\n` +
@@ -5496,9 +5555,9 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           `const hashPasswordScrypt = (pw: string) => 'scrypt$16384$8$1$00112233445566778899aabbccddeeff$' + Buffer.from(pw).toString('hex').padEnd(128, '0').slice(0, 128)\n` +
           `const hashRecoveryCode = (c: string) => createHash('sha256').update(c).digest('hex')\n` +
           `const isSameOriginRequest = () => true\n` +
-          `const signHmacSessionToken = () => 'tok'\n` +
-          `const verifyHmacSessionToken = () => null\n` +
-          `const verifyPasswordScrypt = () => true\n` +
+          `const signHmacSessionToken = (sid: string) => 'test_sid:' + sid\n` +
+          `const verifyHmacSessionToken = (tok: string) => (tok.startsWith('test_sid:') ? tok.slice('test_sid:'.length) : null)\n` +
+          `const verifyPasswordScrypt = (pw: string, hash: string) => (hash.startsWith('scrypt$16384$8$1$staleenv') ? pw === 'StaleEnvPass!1234' : pw !== 'StaleEnvPass!1234')\n` +
           `const verifyTotpCode = () => ({ valid: true })\n` +
           `const createInitialBackofficeSnapshot = () => ({ staff: [], users: [], cookies: [], cookieSessions: [], cookieReceipts: [], emails: [], alerts: [], watchdogServices: [], tickets: [], incidents: [], audits: [], notifications: [] } as any)\n` +
           `type BackofficeActiveSessionCookieRow = any\n` +
@@ -5841,6 +5900,32 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               assert.equal(hydratedOwner?.id, 'bo_owner_02', 'Redis owner bo_owner_02 must evict env-seeded bo_owner_01 placeholder')
               assert.equal(hydratedOwner?.totpEnabled, true, 'Redis owner totpEnabled=true must not be bypassed by env-seeded placeholder')
 
+              // Custom-ID env-seeded superadmin with different email must also be discarded once Redis holds the owner
+              process.env.BACKOFFICE_OWNER_ID = 'bo_custom'
+              process.env.BACKOFFICE_OWNER_EMAIL = 'stale-env@acme.example'
+              process.env.BACKOFFICE_OWNER_PASSWORD_HASH =
+                'scrypt$16384$8$1$staleenv000000000000000000000000$' + 'a'.repeat(128)
+              const customEnvEvictMod = (await import(`${pathToFileURL(tempSessionTs).href}?customEnvSuperadminEvict=1`)) as {
+                ensureStaffStateHydrated: () => Promise<void>
+                getStaffAccountByEmail: (email: string) => { id: string } | null
+                verifyStaffPassword: (pw: string, acc?: { passwordHash: string } | null) => boolean
+              }
+              await customEnvEvictMod.ensureStaffStateHydrated()
+              const staleCustomOwner = customEnvEvictMod.getStaffAccountByEmail('stale-env@acme.example')
+              assert.equal(
+                staleCustomOwner,
+                null,
+                'custom-ID env-seeded superadmin must be evicted when Redis holds the authoritative owner'
+              )
+              assert.equal(
+                customEnvEvictMod.verifyStaffPassword('StaleEnvPass!1234', staleCustomOwner ?? undefined),
+                false,
+                'stale env-seeded superadmin credentials must not authenticate after Redis hydration'
+              )
+              process.env.BACKOFFICE_OWNER_EMAIL = 'owner@acme.example'
+              process.env.BACKOFFICE_OWNER_PASSWORD_HASH = seedOwner.passwordHash
+              delete process.env.BACKOFFICE_OWNER_ID
+
               // In Upstash mode, loadOrInitStaffAccounts ignores a leftover local STAFF_STORE_PATH and uses synchronized BACKOFFICE_OWNER_* env vars
               const leftoverLocalStore = join(sessDir, 'leftover-local-redis-mode.json')
               writeFileSync(
@@ -6072,6 +6157,19 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               cwd: dollarRepoDir,
               stdio: 'pipe',
             })
+            // Directory exclusion (data/ + trailing unrelated !README.md) must cover data/$staff.json and all sidecars, while !data/$staff.json.mfa.json fails closed
+            writeFileSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), 'data/\n!README.md\n', 'utf8')
+            execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+              cwd: dollarRepoDir,
+              stdio: 'pipe',
+            })
+            writeFileSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), 'data/\n!data/$staff.json.mfa.json\n', 'utf8')
+            assert.throws(() => {
+              execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+                cwd: dollarRepoDir,
+                stdio: 'pipe',
+              })
+            }, /Dockerfile\.dockerignore: must exclude configured BACKOFFICE_STAFF_STORE_PATH/)
             // Unrelated trailing '!' exceptions (!README.md, !.env.example) must be accepted, while matching exceptions must fail closed
             writeFileSync(
               join(dollarRepoDir, 'Dockerfile.dockerignore'),
@@ -6134,8 +6232,104 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           assert.match(authActionRoute, /const isCoarseCgnatAdmission = vpn\.reason === 'tailscale_control_plane_cgnat_asn'/)
           assert.match(authActionRoute, /Coarse Tailscale CGNAT network admission requires an enrolled second factor/)
           assert.match(authActionRoute, /authorizeStaffPhoneFactorMutation/)
+          assert.match(authActionRoute, /getServerBackofficeViewer\(\{ vpnReason: vpn\.reason \}\)/)
           assert.match(googleCbRoute, /cgnat_mfa_enrollment_required/)
           assert.match(secTabUi, /id="staff-phone-stepup"/)
+
+          // 18b. CWE-308: Existing session cookie without an enrolled second factor is rejected over tailscale_control_plane_cgnat_asn
+          const cgnatSessStorePath = join(sessDir, 'cgnat-session-check.json')
+          const cgnatOwnerNoMfa = {
+            ...seedOwner,
+            id: 'bo_owner_01',
+            totpEnabled: false,
+            phoneE164: '',
+            verifiedPhoneChannels: [],
+            passkeys: [],
+          }
+          writeFileSync(cgnatSessStorePath, JSON.stringify({ staff: [cgnatOwnerNoMfa] }, null, 2), 'utf8')
+          process.env.BACKOFFICE_STAFF_STORE_PATH = cgnatSessStorePath
+          delete process.env.UPSTASH_REDIS_REST_URL
+          delete process.env.UPSTASH_REDIS_REST_TOKEN
+          const cgnatViewerMod = (await import(`${pathToFileURL(tempSessionTs).href}?cgnatSessionCheck=1`)) as {
+            createStaffSessionId: (staffId: string) => string
+            getServerBackofficeViewer: (opts?: { vpnReason?: string }) => Promise<{ authenticated: boolean; authorized: boolean }>
+          }
+          const cgnatSid = cgnatViewerMod.createStaffSessionId('bo_owner_01')
+          process.env.TEST_BO_SESSION_TOKEN = `test_sid:${cgnatSid}`
+          try {
+            const exactViewer = await cgnatViewerMod.getServerBackofficeViewer({
+              vpnReason: 'tailscale_control_plane_endpoint',
+            })
+            assert.equal(exactViewer.authenticated, true, 'exact-IP VPN admission accepts existing session')
+            const coarseViewer = await cgnatViewerMod.getServerBackofficeViewer({
+              vpnReason: 'tailscale_control_plane_cgnat_asn',
+            })
+            assert.equal(
+              coarseViewer.authenticated,
+              false,
+              'coarse CGNAT admission must reject existing session when no second factor is enrolled'
+            )
+            // With TOTP enrolled, the same session over coarse CGNAT is accepted
+            writeFileSync(
+              cgnatSessStorePath,
+              JSON.stringify({ staff: [{ ...cgnatOwnerNoMfa, totpEnabled: true }] }, null, 2),
+              'utf8'
+            )
+            const cgnatViewerMfaMod = (await import(`${pathToFileURL(tempSessionTs).href}?cgnatSessionMfaOk=1`)) as {
+              createStaffSessionId: (staffId: string) => string
+              getServerBackofficeViewer: (opts?: { vpnReason?: string }) => Promise<{ authenticated: boolean; authorized: boolean }>
+            }
+            process.env.TEST_BO_SESSION_TOKEN = `test_sid:${cgnatViewerMfaMod.createStaffSessionId('bo_owner_01')}`
+            const coarseViewerWithMfa = await cgnatViewerMfaMod.getServerBackofficeViewer({
+              vpnReason: 'tailscale_control_plane_cgnat_asn',
+            })
+            assert.equal(
+              coarseViewerWithMfa.authenticated,
+              true,
+              'coarse CGNAT admission accepts existing session once a second factor is enrolled'
+            )
+          } finally {
+            delete process.env.TEST_BO_SESSION_TOKEN
+            process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
+          }
+
+          // 18c. Stale v2 file lock with expired lease or mismatched host/boot ID is safely reaped via .reap guard
+          const lockTestDir = mkdtempSync(join(tmpdir(), 'eggy-core-lock-reap-'))
+          try {
+            mkdirSync(join(lockTestDir, 'scripts'), { recursive: true })
+            const lockBootScript = join(lockTestDir, 'scripts', 'bootstrap-backoffice-owner.mjs')
+            writeFileSync(
+              lockBootScript,
+              boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+                brandName: 'Acme',
+                backofficeOrigin: 'https://backoffice.acme.example',
+              }),
+              'utf8'
+            )
+            const staleLockFile = join(lockTestDir, '.eggy-backoffice-staff.json.lock')
+            // Simulate reused live PID (process.pid) from a previous container/boot with expired lease
+            writeFileSync(
+              staleLockFile,
+              `v2:${process.pid}:${Date.now() - 60_000}:30000:previous-container-boot:999999:deadbeef`,
+              'utf8'
+            )
+            execFileSync(process.execPath, [lockBootScript, '--email', 'owner@acme.example'], {
+              cwd: lockTestDir,
+              stdio: 'pipe',
+              env: {
+                ...process.env,
+                BACKOFFICE_STAFF_STORE_PATH: join(lockTestDir, '.eggy-backoffice-staff.json'),
+                UPSTASH_REDIS_REST_URL: '',
+                UPSTASH_REDIS_REST_TOKEN: '',
+                RESEND_API_KEY: '',
+              },
+            })
+            assert.equal(existsSync(join(lockTestDir, '.eggy-backoffice-staff.json')), true)
+            assert.equal(existsSync(staleLockFile), false, 'reaped stale lock must be cleanly released')
+            assert.equal(existsSync(`${staleLockFile}.reap`), false, 'reaper guard lock must be cleaned up')
+          } finally {
+            rmSync(lockTestDir, { recursive: true, force: true })
+          }
 
           // 19. CWE-346: evaluateBackofficeVpnAccess never grants local-interface exemption in production for spoofed Host: localhost
           const vpnModuleSrc = authFiles.find(([p]) => p === 'apps/backoffice/lib/vpn-access.ts')?.[1] || ''
@@ -6210,6 +6404,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
       rmSync(bootDir, { recursive: true, force: true })
     }
   } finally {
+    rmSync(noNodeBinDir, { recursive: true, force: true })
     rmSync(repoDir, { recursive: true, force: true })
   }
 })
