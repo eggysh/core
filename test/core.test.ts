@@ -6309,6 +6309,13 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
             )
             const cgnatViewerMfaMod = (await import(`${pathToFileURL(tempSessionTs).href}?cgnatSessionMfaOk=1`)) as {
               createStaffSessionId: (staffId: string, opts?: { mfaVerified?: boolean }) => string
+              disableStaffTotp: (code: string, account?: Record<string, unknown>) => Promise<boolean>
+              getStaffAccountByEmail: (email: string) => {
+                id: string
+                totpEnabled: boolean
+                totpSecretHex: string
+                recoveryCodeHashes: string[]
+              } | null
               getServerBackofficeViewer: (opts?: { vpnReason?: string }) => Promise<{
                 authenticated: boolean
                 authorized: boolean
@@ -6328,6 +6335,30 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               coarseViewerWithMfa.user?.totpOtpAuthUri,
               '',
               'totpOtpAuthUri must be redacted once totpEnabled is true (CWE-200)'
+            )
+            // CWE-613: Disabling TOTP must rotate totpSecretHex and emit a new enrollment URI
+            const preDisableStaff = cgnatViewerMfaMod.getStaffAccountByEmail('owner@acme.example')!
+            const priorTotpHex = preDisableStaff.totpSecretHex
+            const priorEnrollUri = exactViewer.user?.totpOtpAuthUri ?? ''
+            const disabledOk = await cgnatViewerMfaMod.disableStaffTotp('123456', preDisableStaff)
+            assert.equal(disabledOk, true, 'valid live 6-digit code disables TOTP')
+            const postDisableStaff = cgnatViewerMfaMod.getStaffAccountByEmail('owner@acme.example')!
+            assert.equal(postDisableStaff.totpEnabled, false)
+            assert.equal(postDisableStaff.recoveryCodeHashes.length, 0)
+            assert.match(postDisableStaff.totpSecretHex, /^[0-9a-f]{40}$/)
+            assert.notEqual(
+              postDisableStaff.totpSecretHex,
+              priorTotpHex,
+              'disabling TOTP must rotate totpSecretHex so copied former seeds cannot be reused (CWE-613)'
+            )
+            const reEnrollViewer = await cgnatViewerMfaMod.getServerBackofficeViewer({
+              vpnReason: 'tailscale_control_plane_endpoint',
+            })
+            assert.ok(reEnrollViewer.user?.totpOtpAuthUri.startsWith('otpauth://totp/'))
+            assert.notEqual(
+              reEnrollViewer.user?.totpOtpAuthUri,
+              priorEnrollUri,
+              're-enrollment URI must reflect the rotated TOTP seed'
             )
           } finally {
             delete process.env.TEST_BO_SESSION_TOKEN
