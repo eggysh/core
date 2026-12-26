@@ -5643,10 +5643,10 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
             })
           }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
 
-          // Escaped double-quote in BACKOFFICE_STAFF_STORE_PATH="data/staff\".json" resolves identically in bootstrap, Node hook, no-Node hook, and verify-security.mjs, and ./!data in .dockerignore fails closed
+          // Escaped double-quote in BACKOFFICE_STAFF_STORE_PATH="data/staff\".json" keeps literal backslash matching dotenv/@next/env in bootstrap, Node hook, no-Node hook, verify-security.mjs, and .dockerignore builder, and ./!data in .dockerignore fails closed
           writeFileSync(
             join(hashBootDir, '.env'),
-            'BACKOFFICE_STAFF_STORE_PATH="data/staff\\".json" # quoted\n',
+            'BACKOFFICE_STAFF_STORE_PATH="data/staff.json" # quoted\n',
             'utf8'
           )
           writeFileSync(join(hashBootDir, 'Dockerfile'), 'FROM node:24-alpine\n', 'utf8')
@@ -5657,14 +5657,20 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               stdio: 'pipe',
             })
           }, /does not exclude/)
-          writeFileSync(join(hashBootDir, '.dockerignore'), 'data\n', 'utf8')
+          rmSync(join(hashBootDir, 'Dockerfile'), { force: true })
+          rmSync(join(hashBootDir, '.dockerignore'), { force: true })
+          writeFileSync(
+            join(hashBootDir, '.env'),
+            'BACKOFFICE_STAFF_STORE_PATH="data/staff\\".json" # quoted\n',
+            'utf8'
+          )
           execFileSync(process.execPath, [hashBootScript, '--email', 'owner@acme.example'], {
             cwd: hashBootDir,
             stdio: 'pipe',
           })
-          assert.equal(existsSync(join(hashBootDir, 'data', 'staff".json')), true)
+          assert.equal(existsSync(join(hashBootDir, 'data', 'staff\\".json')), true)
           execFileSync('git', ['reset'], { cwd: hashBootDir, stdio: 'pipe' })
-          execFileSync('git', ['add', '-f', 'data/staff".json'], { cwd: hashBootDir, stdio: 'pipe' })
+          execFileSync('git', ['add', '-f', 'data/staff\\".json'], { cwd: hashBootDir, stdio: 'pipe' })
           assert.throws(() => {
             execFileSync(hashHookPath, [], {
               cwd: hashBootDir,
@@ -5679,6 +5685,15 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               env: { PATH: noNodePath, HOME: process.env.HOME || hashBootDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
             })
           }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+          const hashVerifySecPath = join(hashBootDir, 'scripts', 'verify-security.mjs')
+          writeFileSync(hashVerifySecPath, buildVerifySecurityScriptMjs('demo-app'), 'utf8')
+          assert.throws(() => {
+            execFileSync(process.execPath, [hashVerifySecPath], { cwd: hashBootDir, stdio: 'pipe' })
+          }, /data\/staff\\"\.json: local runtime staff\/session\/telemetry store must never be tracked in Git/)
+          assert.throws(
+            () => buildBackendDockerignoreContent({ backofficeStaffStorePath: '"data/staff\\".json"' }),
+            /contains characters that cannot be safely represented in \.dockerignore/
+          )
           writeFileSync(
             join(hashBootDir, '.env'),
             'BACKOFFICE_STAFF_STORE_PATH="private\\nstaff.json"\n',
@@ -5698,8 +5713,6 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               env: { PATH: noNodePath, HOME: process.env.HOME || hashBootDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
             })
           }, /line-break escape sequences/)
-          rmSync(join(hashBootDir, 'Dockerfile'), { force: true })
-          rmSync(join(hashBootDir, '.dockerignore'), { force: true })
         }
         rmSync(join(hashBootDir, '.env'), { force: true })
         writeFileSync(

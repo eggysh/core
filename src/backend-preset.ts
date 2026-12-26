@@ -761,8 +761,8 @@ function parseDockerignoreEnvStylePathValue(raw: string): string {
           }
           if (inner[i] === '\\' && i + 1 < inner.length) {
             const nxt = inner[i + 1]
-            if (nxt === '"' || nxt === '\\' || nxt === '$') {
-              out += nxt
+            if (nxt === '$') {
+              out += '$'
               i += 1
               continue
             }
@@ -771,6 +771,9 @@ function parseDockerignoreEnvStylePathValue(raw: string): string {
                 'BACKOFFICE_STAFF_STORE_PATH must not contain newline or carriage-return characters.'
               )
             }
+            out += `\\${nxt}`
+            i += 1
+            continue
           }
           out += inner[i]
         }
