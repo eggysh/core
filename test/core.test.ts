@@ -8295,7 +8295,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     'unrecoverable sensitive URL rotation refusal must leave existing URL untouched'
                   )
 
-                  // With a validated recoverable prior pair, rejected token PATCH restores the prior URL onto the sensitive binding
+                  // With a validated recoverable prior pair tied to current binding revision, rejected token PATCH restores the prior URL and notes retained token
                   await assert.rejects(
                     runPairedProvAsync(
                       process.execPath,
@@ -8307,19 +8307,41 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                           ...cleanPairedEnv,
                           UPSTASH_PREVIOUS_REDIS_REST_URL: distinctNonProdUrl,
                           UPSTASH_PREVIOUS_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                          UPSTASH_PREVIOUS_BINDING_REVISION: 'env_legacy_sens_u@401|env_legacy_sens_t@402',
                           TEST_PLAIN_REJECT_TOK: '1',
                         },
                       }
                     ),
-                    /Restored previous UPSTASH_REDIS_REST_URL/
+                    /Restored previous UPSTASH_REDIS_REST_URL \(existing UPSTASH_REDIS_REST_TOKEN was retained unchanged, not restored\)/
                   )
                   const afterSensRollback = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
-                    envs: Array<{ key: string; value?: string }>
+                    envs: Array<{ key: string; value?: string; updatedAt?: number }>
                   }
                   assert.equal(
                     afterSensRollback.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.value,
                     distinctNonProdUrl,
                     'recoverable sensitive URL rotation must restore prior URL when token PATCH is rejected'
+                  )
+                  const postRollbackUrlRev =
+                    afterSensRollback.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.updatedAt ?? 0
+
+                  // Stale binding revision from before the earlier update is refused before any mutation
+                  await assert.rejects(
+                    runPairedProvAsync(
+                      process.execPath,
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      {
+                        cwd: pairedSyncDir,
+                        encoding: 'utf8',
+                        env: {
+                          ...cleanPairedEnv,
+                          UPSTASH_PREVIOUS_REDIS_REST_URL: distinctNonProdUrl,
+                          UPSTASH_PREVIOUS_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                          UPSTASH_PREVIOUS_BINDING_REVISION: 'env_legacy_sens_u@401|env_legacy_sens_t@402',
+                        },
+                      }
+                    ),
+                    /matching current binding revision/
                   )
 
                   await runPairedProvAsync(
@@ -8332,6 +8354,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                         ...cleanPairedEnv,
                         UPSTASH_PREVIOUS_REDIS_REST_URL: distinctNonProdUrl,
                         UPSTASH_PREVIOUS_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                        UPSTASH_PREVIOUS_BINDING_REVISION: `env_legacy_sens_u@${postRollbackUrlRev}|env_legacy_sens_t@402`,
                       },
                     }
                   )
@@ -8398,8 +8421,10 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                           ...cleanPairedEnv,
                           UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_URL: distinctNonProdUrl,
                           UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                          UPSTASH_PREVIOUS_PRODUCTION_BINDING_REVISION: 'env_sens_prod_u@441|env_sens_prod_t@442',
                           UPSTASH_PREVIOUS_PREVIEW_REDIS_REST_URL: pairedUpstashUrl,
                           UPSTASH_PREVIOUS_PREVIEW_REDIS_REST_TOKEN: 'paired_tok',
+                          UPSTASH_PREVIOUS_PREVIEW_BINDING_REVISION: 'env_sens_prev_u@443|env_sens_prev_t@444',
                           TEST_PERM_403: '1',
                         },
                       }
@@ -8416,8 +8441,10 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                         ...cleanPairedEnv,
                         UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_URL: distinctNonProdUrl,
                         UPSTASH_PREVIOUS_PRODUCTION_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                        UPSTASH_PREVIOUS_PRODUCTION_BINDING_REVISION: 'env_sens_prod_u@441|env_sens_prod_t@442',
                         UPSTASH_PREVIOUS_PREVIEW_REDIS_REST_URL: pairedUpstashUrl,
                         UPSTASH_PREVIOUS_PREVIEW_REDIS_REST_TOKEN: 'paired_tok',
+                        UPSTASH_PREVIOUS_PREVIEW_BINDING_REVISION: 'env_sens_prev_u@443|env_sens_prev_t@444',
                         TEST_DUP_403: '1',
                       },
                     }
