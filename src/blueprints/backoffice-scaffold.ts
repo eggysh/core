@@ -488,8 +488,10 @@ export function buildBackofficeOwnerBootstrapScriptMjs(params: {
   const brandName = params.brandName.trim() || 'Starter App'
   const backofficeOrigin = params.backofficeOrigin?.trim() || 'http://localhost:3005'
   const totpIssuer = `${brandName} Backoffice`
-  return `import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs'
+  return `import { spawnSync } from 'node:child_process'
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
+import { chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createServer as createNetServer } from 'node:net'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -615,13 +617,65 @@ function readLockProcStartTicks(pid) {
   }
 }
 
-function isLockTokenStale(raw, fallbackMtimeMs, defaultLeaseMs, currentBootId) {
+const LOCK_SOCKET_PROBE_JS =
+  'const net=require("node:net");const s=net.connect(process.argv[1]);const t=setTimeout(()=>{s.destroy();process.stdout.write("ERR:TIMEOUT");process.exit(0)},1200);s.on("connect",()=>{clearTimeout(t);s.destroy();process.stdout.write("LIVE");process.exit(0)});s.on("error",(e)=>{clearTimeout(t);process.stdout.write("ERR:"+String(e&&e.code||"UNKNOWN"));process.exit(0)});'
+
+function bindLockLivenessSocket(lockPath) {
+  const lockDir = dirname(resolve(lockPath))
+  const nonce = randomBytes(6).toString('hex')
+  const sockName = \`.bo-lck-\${nonce}.sock\`
+  const fullSockPath = join(lockDir, sockName)
+  const srv = createNetServer()
+  srv.on('error', () => {})
+  srv.unref()
+  let dirFd = -1
+  let bound = false
+  try {
+    if (existsSync('/proc/self/fd')) {
+      dirFd = openSync(lockDir, fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0))
+      srv.listen(\`/proc/self/fd/\${dirFd}/\${sockName}\`)
+      bound = true
+    }
+  } catch {
+    bound = false
+  } finally {
+    if (dirFd >= 0) {
+      try {
+        closeSync(dirFd)
+      } catch {}
+    }
+  }
+  if (!bound) {
+    try {
+      srv.listen(fullSockPath)
+      bound = true
+    } catch {
+      bound = false
+    }
+  }
+  return {
+    marker: bound ? \`s1-\${nonce}\` : \`n0-\${nonce}\`,
+    close: () => {
+      try {
+        srv.close()
+      } catch {}
+      if (bound) {
+        try {
+          unlinkSync(fullSockPath)
+        } catch {}
+      }
+    },
+  }
+}
+
+function isLockTokenStale(raw, fallbackMtimeMs, defaultLeaseMs, currentBootId, lockPath) {
   const parts = String(raw || '').trim().split(':')
   let ownerPid = Number.NaN
   let createdMs = Number.NaN
   let ownerLeaseMs = defaultLeaseMs
   let ownerBootId = ''
   let ownerProcStart = 'na'
+  let ownerSockMarker = ''
   if (parts[2] === 'v2' && parts.length >= 7) {
     ownerPid = Number.parseInt(parts[0] || '', 10)
     createdMs = Number.parseInt(parts[1] || '', 10)
@@ -629,6 +683,7 @@ function isLockTokenStale(raw, fallbackMtimeMs, defaultLeaseMs, currentBootId) {
     if (Number.isFinite(parsedLease) && parsedLease > 0) ownerLeaseMs = parsedLease
     ownerBootId = parts[4] || ''
     ownerProcStart = parts[5] || 'na'
+    ownerSockMarker = parts[6] || ''
   } else if (parts[0] === 'v2' && parts.length >= 7) {
     ownerPid = Number.parseInt(parts[1] || '', 10)
     createdMs = Number.parseInt(parts[2] || '', 10)
@@ -636,6 +691,7 @@ function isLockTokenStale(raw, fallbackMtimeMs, defaultLeaseMs, currentBootId) {
     if (Number.isFinite(parsedLease) && parsedLease > 0) ownerLeaseMs = parsedLease
     ownerBootId = parts[4] || ''
     ownerProcStart = parts[5] || 'na'
+    ownerSockMarker = parts[6] || ''
   } else {
     ownerPid = Number.parseInt(parts[0] || '', 10)
     createdMs = Number.parseInt(parts[1] || '', 10)
@@ -646,6 +702,22 @@ function isLockTokenStale(raw, fallbackMtimeMs, defaultLeaseMs, currentBootId) {
     const [ownerHost, ownerNs = ''] = ownerBootId.split('~')
     const [curHost, curNs = ''] = currentBootId.split('~')
     if (ownerHost && curHost && ownerHost === curHost && ownerNs && curNs && ownerNs !== curNs) {
+      if (ageMs > ownerLeaseMs && lockPath && /^s1-[0-9a-f]{12}$/.test(ownerSockMarker)) {
+        const lockDir = dirname(resolve(lockPath))
+        const probeSockName = \`.bo-lck-\${ownerSockMarker.slice(3)}.sock\`
+        const probeRes = spawnSync(
+          process.execPath,
+          ['-e', LOCK_SOCKET_PROBE_JS, \`./\${probeSockName}\`],
+          { cwd: lockDir, encoding: 'utf8', timeout: 1500 }
+        )
+        const probeOut = String(probeRes?.stdout || '').trim()
+        if (probeOut === 'ERR:ECONNREFUSED') {
+          try {
+            unlinkSync(join(lockDir, probeSockName))
+          } catch {}
+          return true
+        }
+      }
       throw new Error(
         'Refusing concurrent access to file-backed BACKOFFICE_STAFF_STORE_PATH across multiple containers/PID namespaces. File-backed Backoffice state requires a single-host, single-PID-namespace deployment; configure UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN for multi-container deployments.'
       )
@@ -670,90 +742,99 @@ function acquireExclusiveLockSync(lockPath) {
   const selfProcStart = readLockProcStartTicks(process.pid)
   const reapPath = \`\${lockPath}.reap\`
   const deadline = Date.now() + 5000
+  const livenessSock = bindLockLivenessSocket(lockPath)
   let acquired = false
   let acquiredAtMs = 0
   let lockToken = ''
-  while (!acquired) {
-    acquiredAtMs = Date.now()
-    lockToken = \`\${process.pid}:\${acquiredAtMs}:v2:\${leaseMs}:\${currentBootId}:\${selfProcStart}:\${randomUUID().slice(0, 8)}\`
-    try {
-      const fd = openSync(lockPath, 'wx', 0o600)
+  try {
+    while (!acquired) {
+      acquiredAtMs = Date.now()
+      lockToken = \`\${process.pid}:\${acquiredAtMs}:v2:\${leaseMs}:\${currentBootId}:\${selfProcStart}:\${livenessSock.marker}\`
       try {
-        writeFileSync(fd, lockToken, 'utf8')
-      } finally {
-        closeSync(fd)
-      }
-      acquired = true
-    } catch (lockErr) {
-      if (lockErr && lockErr.code === 'EEXIST') {
-        let fatalLockErr = null
+        const fd = openSync(lockPath, 'wx', 0o600)
         try {
-          const st = statSync(lockPath)
-          const raw = readFileSync(lockPath, 'utf8').trim()
-          if (isLockTokenStale(raw, st.mtimeMs, leaseMs, currentBootId)) {
-            const reapToken = \`\${process.pid}:\${Date.now()}:v2:5000:\${currentBootId}:\${selfProcStart}:\${randomUUID().slice(0, 8)}\`
-            let reapAcquired = false
-            try {
-              const rfd = openSync(reapPath, 'wx', 0o600)
+          writeFileSync(fd, lockToken, 'utf8')
+        } finally {
+          closeSync(fd)
+        }
+        acquired = true
+      } catch (lockErr) {
+        if (lockErr && lockErr.code === 'EEXIST') {
+          let fatalLockErr = null
+          try {
+            const st = statSync(lockPath)
+            const raw = readFileSync(lockPath, 'utf8').trim()
+            if (isLockTokenStale(raw, st.mtimeMs, leaseMs, currentBootId, lockPath)) {
+              const reapSock = bindLockLivenessSocket(reapPath)
+              const reapToken = \`\${process.pid}:\${Date.now()}:v2:5000:\${currentBootId}:\${selfProcStart}:\${reapSock.marker}\`
+              let reapAcquired = false
               try {
-                writeFileSync(rfd, reapToken, 'utf8')
-              } finally {
-                closeSync(rfd)
-              }
-              reapAcquired = true
-            } catch (reapErr) {
-              if (reapErr && reapErr.code === 'EEXIST') {
+                const rfd = openSync(reapPath, 'wx', 0o600)
                 try {
-                  const rst = statSync(reapPath)
-                  const rraw = readFileSync(reapPath, 'utf8').trim()
-                  if (isLockTokenStale(rraw, rst.mtimeMs, 5000, currentBootId)) {
-                    const rstNow = statSync(reapPath)
-                    if (rstNow.ino === rst.ino && readFileSync(reapPath, 'utf8').trim() === rraw) {
-                      unlinkSync(reapPath)
+                  writeFileSync(rfd, reapToken, 'utf8')
+                } finally {
+                  closeSync(rfd)
+                }
+                reapAcquired = true
+              } catch (reapErr) {
+                reapSock.close()
+                if (reapErr && reapErr.code === 'EEXIST') {
+                  try {
+                    const rst = statSync(reapPath)
+                    const rraw = readFileSync(reapPath, 'utf8').trim()
+                    if (isLockTokenStale(rraw, rst.mtimeMs, 5000, currentBootId, reapPath)) {
+                      const rstNow = statSync(reapPath)
+                      if (rstNow.ino === rst.ino && readFileSync(reapPath, 'utf8').trim() === rraw) {
+                        unlinkSync(reapPath)
+                      }
                     }
+                  } catch {
+                    // Concurrent reaper release
+                  }
+                }
+              }
+              if (reapAcquired) {
+                try {
+                  const stNow = statSync(lockPath)
+                  const rawNow = readFileSync(lockPath, 'utf8').trim()
+                  if (stNow.ino === st.ino && rawNow === raw) {
+                    unlinkSync(lockPath)
                   }
                 } catch {
-                  // Concurrent reaper release
+                  // Concurrent unlock
+                } finally {
+                  try {
+                    if (readFileSync(reapPath, 'utf8').trim() === reapToken) unlinkSync(reapPath)
+                  } catch {
+                    // Reaper lock already cleaned up
+                  }
+                  reapSock.close()
                 }
               }
             }
-            if (reapAcquired) {
-              try {
-                const stNow = statSync(lockPath)
-                const rawNow = readFileSync(lockPath, 'utf8').trim()
-                if (stNow.ino === st.ino && rawNow === raw) {
-                  unlinkSync(lockPath)
-                }
-              } catch {
-                // Concurrent unlock
-              } finally {
-                try {
-                  if (readFileSync(reapPath, 'utf8').trim() === reapToken) unlinkSync(reapPath)
-                } catch {
-                  // Reaper lock already cleaned up
-                }
-              }
+          } catch (reapCheckErr) {
+            if (
+              reapCheckErr &&
+              String(reapCheckErr.message || '').startsWith(
+                'Refusing concurrent access to file-backed BACKOFFICE_STAFF_STORE_PATH'
+              )
+            ) {
+              fatalLockErr = reapCheckErr
             }
           }
-        } catch (reapCheckErr) {
-          if (
-            reapCheckErr &&
-            String(reapCheckErr.message || '').startsWith(
-              'Refusing concurrent access to file-backed BACKOFFICE_STAFF_STORE_PATH'
-            )
-          ) {
-            fatalLockErr = reapCheckErr
+          if (fatalLockErr) throw fatalLockErr
+          if (Date.now() >= deadline) {
+            throw new Error(\`Timed out waiting for exclusive lock on \${lockPath}\`)
           }
+          Atomics.wait(waitBuf, 0, 0, 10)
+          continue
         }
-        if (fatalLockErr) throw fatalLockErr
-        if (Date.now() >= deadline) {
-          throw new Error(\`Timed out waiting for exclusive lock on \${lockPath}\`)
-        }
-        Atomics.wait(waitBuf, 0, 0, 10)
-        continue
+        throw lockErr
       }
-      throw lockErr
     }
+  } catch (acquireErr) {
+    if (!acquired) livenessSock.close()
+    throw acquireErr
   }
   return {
     assertHeld: () => {
@@ -766,6 +847,8 @@ function acquireExclusiveLockSync(lockPath) {
         if (readFileSync(lockPath, 'utf8') === lockToken) unlinkSync(lockPath)
       } catch {
         // Lock already cleaned up
+      } finally {
+        livenessSock.close()
       }
     },
   }
@@ -6707,6 +6790,7 @@ export function createInitialBackofficeSnapshot(): BackofficeSnapshot {
     [
       'apps/backoffice/lib/backoffice-session-server.ts',
       `import 'server-only'
+import { spawnSync } from 'node:child_process'
 import {
   createHash,
   createHmac,
@@ -6720,6 +6804,7 @@ import { resolveMx as dnsResolveMx } from 'node:dns/promises'
 import {
   chmodSync,
   closeSync,
+  constants as fsConstants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -6733,6 +6818,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer as createNetServer } from 'node:net'
 import { hostname } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { cache } from 'react'
@@ -9268,11 +9354,63 @@ function readRuntimeLockProcStartTicks(pid: number): string {
   }
 }
 
+const RUNTIME_LOCK_SOCKET_PROBE_JS =
+  'const net=require("node:net");const s=net.connect(process.argv[1]);const t=setTimeout(()=>{s.destroy();process.stdout.write("ERR:TIMEOUT");process.exit(0)},1200);s.on("connect",()=>{clearTimeout(t);s.destroy();process.stdout.write("LIVE");process.exit(0)});s.on("error",(e)=>{clearTimeout(t);process.stdout.write("ERR:"+String(e&&e.code||"UNKNOWN"));process.exit(0)});'
+
+function bindRuntimeLockLivenessSocket(lockPath: string): { marker: string; close: () => void } {
+  const lockDir = dirname(resolve(lockPath))
+  const nonce = randomBytes(6).toString('hex')
+  const sockName = \`.bo-lck-\${nonce}.sock\`
+  const fullSockPath = join(lockDir, sockName)
+  const srv = createNetServer()
+  srv.on('error', () => {})
+  srv.unref()
+  let dirFd = -1
+  let bound = false
+  try {
+    if (existsSync('/proc/self/fd')) {
+      dirFd = openSync(lockDir, fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0))
+      srv.listen(\`/proc/self/fd/\${dirFd}/\${sockName}\`)
+      bound = true
+    }
+  } catch {
+    bound = false
+  } finally {
+    if (dirFd >= 0) {
+      try {
+        closeSync(dirFd)
+      } catch {}
+    }
+  }
+  if (!bound) {
+    try {
+      srv.listen(fullSockPath)
+      bound = true
+    } catch {
+      bound = false
+    }
+  }
+  return {
+    marker: bound ? \`s1-\${nonce}\` : \`n0-\${nonce}\`,
+    close: () => {
+      try {
+        srv.close()
+      } catch {}
+      if (bound) {
+        try {
+          unlinkSync(fullSockPath)
+        } catch {}
+      }
+    },
+  }
+}
+
 function isRuntimeLockTokenStale(
   raw: string,
   fallbackMtimeMs: number,
   defaultLeaseMs: number,
-  currentBootId: string
+  currentBootId: string,
+  lockPath?: string
 ): boolean {
   const parts = String(raw || '').trim().split(':')
   let ownerPid = Number.NaN
@@ -9280,6 +9418,7 @@ function isRuntimeLockTokenStale(
   let ownerLeaseMs = defaultLeaseMs
   let ownerBootId = ''
   let ownerProcStart = 'na'
+  let ownerSockMarker = ''
   if (parts[2] === 'v2' && parts.length >= 7) {
     ownerPid = Number.parseInt(parts[0] || '', 10)
     createdMs = Number.parseInt(parts[1] || '', 10)
@@ -9287,6 +9426,7 @@ function isRuntimeLockTokenStale(
     if (Number.isFinite(parsedLease) && parsedLease > 0) ownerLeaseMs = parsedLease
     ownerBootId = parts[4] || ''
     ownerProcStart = parts[5] || 'na'
+    ownerSockMarker = parts[6] || ''
   } else if (parts[0] === 'v2' && parts.length >= 7) {
     ownerPid = Number.parseInt(parts[1] || '', 10)
     createdMs = Number.parseInt(parts[2] || '', 10)
@@ -9294,6 +9434,7 @@ function isRuntimeLockTokenStale(
     if (Number.isFinite(parsedLease) && parsedLease > 0) ownerLeaseMs = parsedLease
     ownerBootId = parts[4] || ''
     ownerProcStart = parts[5] || 'na'
+    ownerSockMarker = parts[6] || ''
   } else {
     ownerPid = Number.parseInt(parts[0] || '', 10)
     createdMs = Number.parseInt(parts[1] || '', 10)
@@ -9306,6 +9447,22 @@ function isRuntimeLockTokenStale(
     const [ownerHost, ownerNs = ''] = ownerBootId.split('~')
     const [curHost, curNs = ''] = currentBootId.split('~')
     if (ownerHost && curHost && ownerHost === curHost && ownerNs && curNs && ownerNs !== curNs) {
+      if (ageMs > ownerLeaseMs && lockPath && /^s1-[0-9a-f]{12}$/.test(ownerSockMarker)) {
+        const lockDir = dirname(resolve(lockPath))
+        const probeSockName = \`.bo-lck-\${ownerSockMarker.slice(3)}.sock\`
+        const probeRes = spawnSync(
+          process.execPath,
+          ['-e', RUNTIME_LOCK_SOCKET_PROBE_JS, \`./\${probeSockName}\`],
+          { cwd: lockDir, encoding: 'utf8', timeout: 1500 }
+        )
+        const probeOut = String(probeRes?.stdout || '').trim()
+        if (probeOut === 'ERR:ECONNREFUSED') {
+          try {
+            unlinkSync(join(lockDir, probeSockName))
+          } catch {}
+          return true
+        }
+      }
       throw new Error(
         'Refusing concurrent access to file-backed BACKOFFICE_STAFF_STORE_PATH across multiple containers/PID namespaces. File-backed Backoffice state requires a single-host, single-PID-namespace deployment; configure UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN for multi-container deployments.'
       )
@@ -9330,93 +9487,102 @@ function withExclusiveFileLockSync<T>(lockPath: string, fn: (assertHeld: () => v
   const selfProcStart = readRuntimeLockProcStartTicks(process.pid)
   const reapPath = \`\${lockPath}.reap\`
   const deadline = Date.now() + 5_000
+  const livenessSock = bindRuntimeLockLivenessSocket(lockPath)
   let acquired = false
   let acquiredAtMs = 0
   let lockToken = ''
-  while (!acquired) {
-    acquiredAtMs = Date.now()
-    lockToken = \`\${process.pid}:\${acquiredAtMs}:v2:\${leaseMs}:\${currentBootId}:\${selfProcStart}:\${randomUUID().slice(0, 8)}\`
-    try {
-      const fd = openSync(lockPath, 'wx', 0o600)
+  try {
+    while (!acquired) {
+      acquiredAtMs = Date.now()
+      lockToken = \`\${process.pid}:\${acquiredAtMs}:v2:\${leaseMs}:\${currentBootId}:\${selfProcStart}:\${livenessSock.marker}\`
       try {
-        writeFileSync(fd, lockToken, 'utf8')
-      } finally {
-        closeSync(fd)
-      }
-      acquired = true
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code
-      if (code === 'EEXIST') {
-        let fatalRuntimeLockErr: Error | null = null
+        const fd = openSync(lockPath, 'wx', 0o600)
         try {
-          const st = statSync(lockPath)
-          const raw = readFileSync(lockPath, 'utf8').trim()
-          if (isRuntimeLockTokenStale(raw, st.mtimeMs, leaseMs, currentBootId)) {
-            const reapToken = \`\${process.pid}:\${Date.now()}:v2:5000:\${currentBootId}:\${selfProcStart}:\${randomUUID().slice(0, 8)}\`
-            let reapAcquired = false
-            try {
-              const rfd = openSync(reapPath, 'wx', 0o600)
+          writeFileSync(fd, lockToken, 'utf8')
+        } finally {
+          closeSync(fd)
+        }
+        acquired = true
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code
+        if (code === 'EEXIST') {
+          let fatalRuntimeLockErr: Error | null = null
+          try {
+            const st = statSync(lockPath)
+            const raw = readFileSync(lockPath, 'utf8').trim()
+            if (isRuntimeLockTokenStale(raw, st.mtimeMs, leaseMs, currentBootId, lockPath)) {
+              const reapSock = bindRuntimeLockLivenessSocket(reapPath)
+              const reapToken = \`\${process.pid}:\${Date.now()}:v2:5000:\${currentBootId}:\${selfProcStart}:\${reapSock.marker}\`
+              let reapAcquired = false
               try {
-                writeFileSync(rfd, reapToken, 'utf8')
-              } finally {
-                closeSync(rfd)
-              }
-              reapAcquired = true
-            } catch (reapErr) {
-              if ((reapErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
+                const rfd = openSync(reapPath, 'wx', 0o600)
                 try {
-                  const rst = statSync(reapPath)
-                  const rraw = readFileSync(reapPath, 'utf8').trim()
-                  if (isRuntimeLockTokenStale(rraw, rst.mtimeMs, 5_000, currentBootId)) {
-                    const rstNow = statSync(reapPath)
-                    if (rstNow.ino === rst.ino && readFileSync(reapPath, 'utf8').trim() === rraw) {
+                  writeFileSync(rfd, reapToken, 'utf8')
+                } finally {
+                  closeSync(rfd)
+                }
+                reapAcquired = true
+              } catch (reapErr) {
+                reapSock.close()
+                if ((reapErr as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
+                  try {
+                    const rst = statSync(reapPath)
+                    const rraw = readFileSync(reapPath, 'utf8').trim()
+                    if (isRuntimeLockTokenStale(rraw, rst.mtimeMs, 5_000, currentBootId, reapPath)) {
+                      const rstNow = statSync(reapPath)
+                      if (rstNow.ino === rst.ino && readFileSync(reapPath, 'utf8').trim() === rraw) {
+                        unlinkSync(reapPath)
+                      }
+                    }
+                  } catch {
+                    // Concurrent reaper release
+                  }
+                }
+              }
+              if (reapAcquired) {
+                try {
+                  const stNow = statSync(lockPath)
+                  const rawNow = readFileSync(lockPath, 'utf8').trim()
+                  if (stNow.ino === st.ino && rawNow === raw) {
+                    unlinkSync(lockPath)
+                  }
+                } catch {
+                  // Concurrent unlock
+                } finally {
+                  try {
+                    if (readFileSync(reapPath, 'utf8').trim() === reapToken) {
                       unlinkSync(reapPath)
                     }
+                  } catch {
+                    // Reaper lock already cleaned up
                   }
-                } catch {
-                  // Concurrent reaper release
+                  reapSock.close()
                 }
               }
             }
-            if (reapAcquired) {
-              try {
-                const stNow = statSync(lockPath)
-                const rawNow = readFileSync(lockPath, 'utf8').trim()
-                if (stNow.ino === st.ino && rawNow === raw) {
-                  unlinkSync(lockPath)
-                }
-              } catch {
-                // Concurrent unlock
-              } finally {
-                try {
-                  if (readFileSync(reapPath, 'utf8').trim() === reapToken) {
-                    unlinkSync(reapPath)
-                  }
-                } catch {
-                  // Reaper lock already cleaned up
-                }
-              }
+          } catch (reapCheckErr) {
+            if (
+              reapCheckErr instanceof Error &&
+              reapCheckErr.message.startsWith(
+                'Refusing concurrent access to file-backed BACKOFFICE_STAFF_STORE_PATH'
+              )
+            ) {
+              fatalRuntimeLockErr = reapCheckErr
             }
           }
-        } catch (reapCheckErr) {
-          if (
-            reapCheckErr instanceof Error &&
-            reapCheckErr.message.startsWith(
-              'Refusing concurrent access to file-backed BACKOFFICE_STAFF_STORE_PATH'
-            )
-          ) {
-            fatalRuntimeLockErr = reapCheckErr
+          if (fatalRuntimeLockErr) throw fatalRuntimeLockErr
+          if (Date.now() >= deadline) {
+            throw new Error(\`Timed out waiting for exclusive file lock \${lockPath}\`)
           }
+          Atomics.wait(waitBuf, 0, 0, 10)
+          continue
         }
-        if (fatalRuntimeLockErr) throw fatalRuntimeLockErr
-        if (Date.now() >= deadline) {
-          throw new Error(\`Timed out waiting for exclusive file lock \${lockPath}\`)
-        }
-        Atomics.wait(waitBuf, 0, 0, 10)
-        continue
+        throw err
       }
-      throw err
     }
+  } catch (acquireErr) {
+    if (!acquired) livenessSock.close()
+    throw acquireErr
   }
   const assertHeld = (): void => {
     if (!existsSync(lockPath) || readFileSync(lockPath, 'utf8') !== lockToken) {
@@ -9432,6 +9598,8 @@ function withExclusiveFileLockSync<T>(lockPath: string, fn: (assertHeld: () => v
       }
     } catch {
       // Lock already cleaned up
+    } finally {
+      livenessSock.close()
     }
   }
 }

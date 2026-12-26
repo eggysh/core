@@ -4231,7 +4231,7 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.doesNotMatch(bootstrapScriptSource, /\b(?:HDEL|SADD|SREM|DEL)\b/)
     assert.match(bootstrapScriptSource, /ERR_UPSTASH_NOT_EMPTY/)
     assert.doesNotMatch(bootstrapScriptSource, /pending-owner\.json/)
-    assert.match(bootstrapScriptSource, /isLockTokenStale\(raw, st\.mtimeMs, leaseMs, currentBootId\)/)
+    assert.match(bootstrapScriptSource, /isLockTokenStale\(raw, st\.mtimeMs, leaseMs, currentBootId, lockPath\)/)
     assert.match(bootstrapScriptSource, /const reapPath = `\$\{lockPath\}\.reap`/)
     assert.match(bootstrapScriptSource, /restoreAtomic0600/)
     assert.match(bootstrapScriptSource, /resolveWorkspaceRoot/)
@@ -4986,9 +4986,11 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
     const authHarnessTs = join(bootDir, 'prod-reset-auth-harness.ts')
     writeFileSync(
       authHarnessTs,
-      `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, scryptSync, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
+      `import { spawnSync } from 'node:child_process'\n` +
+        `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, scryptSync, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
         `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
-        `import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+        `import { chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+        `import { createServer as createNetServer } from 'node:net'\n` +
         `import { hostname } from 'node:os'\n` +
         `import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'\n` +
         `const cache = <T extends (...args: any[]) => any>(fn: T): T => fn\n` +
@@ -5872,9 +5874,11 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
         const bodyStartIdx = sessionServerSrc.indexOf('export const BACKOFFICE_SESSION_COOKIE')
         assert.ok(bodyStartIdx > 0, 'sessionServerSrc must export BACKOFFICE_SESSION_COOKIE')
         const stubbedSessionSrc =
+          `import { spawnSync } from 'node:child_process'\n` +
           `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
           `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
-          `import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync as rawRenameSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+          `import { chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync as rawRenameSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+          `import { createServer as createNetServer } from 'node:net'\n` +
           `const renameSync = (src: string, dest: string) => {\n` +
           `  if (process.env.TEST_FAIL_WEBAUTHN_RENAME === '1' && dest.endsWith('.webauthn.json')) {\n` +
           `    throw Object.assign(new Error('Injected WebAuthn sidecar rename failure'), { code: 'EIO' })\n` +
@@ -7781,6 +7785,8 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
 
               // Session revalidation & 2-step phone MFA unenroll+replace + legacy migration fail-closed guards
               assert.match(sessionServerSrc, /export async function revalidateVerifiedStaffSessionId/)
+              assert.match(sessionServerSrc, /RUNTIME_LOCK_SOCKET_PROBE_JS/)
+              assert.match(sessionServerSrc, /ERR:ECONNREFUSED/)
               assert.match(sessionServerSrc, /ERR_PASSKEY_AUTH_STALE/)
               assert.match(sessionServerSrc, /local sessionIssued = tonumber\(ARGV\[11\]\) or 0/)
               assert.match(sessionServerSrc, /local sessionIssued = tonumber\(ARGV\[12\]\) or 0/)
