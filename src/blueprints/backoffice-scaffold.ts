@@ -488,7 +488,7 @@ export function buildBackofficeOwnerBootstrapScriptMjs(params: {
   const backofficeOrigin = params.backofficeOrigin?.trim() || 'http://localhost:3005'
   const totpIssuer = `${brandName} Backoffice`
   return `import { randomBytes, randomUUID, scryptSync } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -812,6 +812,7 @@ async function main() {
     '.eggy-backoffice-staff.json'
   const STAFF_STORE_PATH = resolve(ROOT, rawConfiguredStorePath)
   assertStaffStoreExcludedFromDockerContext(ROOT, STAFF_STORE_PATH)
+  mkdirSync(dirname(STAFF_STORE_PATH), { recursive: true })
   const configuredEmails = String(
     process.env.BACKOFFICE_OWNER_EMAIL ||
       dotEnv.BACKOFFICE_OWNER_EMAIL ||
@@ -4210,9 +4211,11 @@ import {
 } from 'node:crypto'
 import { resolveMx as dnsResolveMx } from 'node:dns/promises'
 import {
+  chmodSync,
   closeSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   openSync,
   readFileSync,
   realpathSync,
@@ -4373,7 +4376,13 @@ const STAFF_STORE_PATH = resolve(
 )
 const WEBAUTHN_STORE_PATH = \`\${STAFF_STORE_PATH}.webauthn.json\`
 const MFA_STATE_STORE_PATH = \`\${STAFF_STORE_PATH}.mfa.json\`
+const BOOTSTRAP_COMMIT_MARKER_PATH = \`\${STAFF_STORE_PATH}.commit.json\`
+const OWNER_BOOTSTRAP_ENV_PATH = join(WORKSPACE_ROOT, '.env.backoffice-owner.local')
 const TELEMETRY_STORE_PATH = join(WORKSPACE_ROOT, '.eggy-platform-telemetry.json')
+
+function isPendingBootstrapMarkerError(err: unknown): boolean {
+  return err instanceof Error && err.message.includes('ERR_PENDING_BOOTSTRAP_')
+}
 
 export function resolveBackofficeSecret(): string {
   const configured = process.env.AUTH_SECRET?.trim() ?? ''
@@ -5909,6 +5918,14 @@ export async function ensureStaffStateHydrated(): Promise<void> {
     const isStrictDurable = Boolean(
       process.env.NODE_ENV === 'production' || Boolean(process.env.BACKOFFICE_OWNER_PASSWORD_HASH?.trim())
     )
+    const didReconcile = reconcilePendingBootstrapCommitSync()
+    if (didReconcile) {
+      removedStaffIds.clear()
+      revokedStaffBeforeMs.clear()
+      revokedSessionIds.clear()
+      staffWebauthnPasskeys.clear()
+      staffAccounts.splice(0, staffAccounts.length, ...loadOrInitStaffAccounts())
+    }
     if (existsSync(STAFF_STORE_PATH)) {
       try {
         const parsed = JSON.parse(readFileSync(STAFF_STORE_PATH, 'utf8')) as unknown
@@ -5921,6 +5938,9 @@ export async function ensureStaffStateHydrated(): Promise<void> {
     }
     loadLocalMfaReplayStateFromDisk(isStrictDurable)
     loadLocalWebauthnPasskeysFromDisk(isStrictDurable)
+    if (didReconcile) {
+      evictRevokedLocalSessions()
+    }
     return
   }
 
@@ -6259,7 +6279,9 @@ function writeFileAtomicSync(targetPath: string, content: string): void {
   const tmpPath = \`\${targetPath}.tmp.\${process.pid}.\${randomUUID().slice(0, 8)}\`
   try {
     writeFileSync(tmpPath, content, { mode: 0o600 })
+    chmodSync(tmpPath, 0o600)
     renameSync(tmpPath, targetPath)
+    chmodSync(targetPath, 0o600)
   } catch (err) {
     try {
       if (existsSync(tmpPath)) unlinkSync(tmpPath)
@@ -6268,6 +6290,281 @@ function writeFileAtomicSync(targetPath: string, content: string): void {
     }
     throw err
   }
+}
+
+function restoreFileAtomic0600Sync(targetPath: string, prevRaw: string | null): void {
+  if (prevRaw === null) {
+    if (existsSync(targetPath)) unlinkSync(targetPath)
+    return
+  }
+  writeFileAtomicSync(targetPath, prevRaw)
+}
+
+function reconcilePendingBootstrapCommitSync(heldLocks?: {
+  assertStaffHeld: () => void
+  assertWebauthnHeld?: () => void
+}): boolean {
+  if (hasUpstashStaffStore() || !existsSync(BOOTSTRAP_COMMIT_MARKER_PATH)) {
+    return false
+  }
+  assertStaffStoreExcludedFromDockerContext(WORKSPACE_ROOT, STAFF_STORE_PATH)
+  mkdirSync(dirname(STAFF_STORE_PATH), { recursive: true })
+  const runUnderBothLocks = (assertBothHeld: () => void): boolean => {
+    if (!existsSync(BOOTSTRAP_COMMIT_MARKER_PATH)) return false
+    type CommitMarkerPayload = {
+      staffRaw: string
+      mfaRaw: string
+      ownerEnvRaw: string
+      webauthnRaw: string | null
+      prunedStaffIds: string[]
+      prevStaffRaw: string | null
+      prevMfaRaw: string | null
+      prevOwnerEnvRaw: string | null
+      prevWebauthnRaw: string | null
+    }
+    let marker: CommitMarkerPayload | null = null
+    try {
+      const parsedMarker = JSON.parse(readFileSync(BOOTSTRAP_COMMIT_MARKER_PATH, 'utf8')) as Record<
+        string,
+        unknown
+      >
+      if (
+        parsedMarker &&
+        typeof parsedMarker === 'object' &&
+        !Array.isArray(parsedMarker) &&
+        typeof parsedMarker.staffRaw === 'string' &&
+        typeof parsedMarker.mfaRaw === 'string' &&
+        typeof parsedMarker.ownerEnvRaw === 'string' &&
+        (parsedMarker.webauthnRaw === null || typeof parsedMarker.webauthnRaw === 'string') &&
+        (parsedMarker.prevStaffRaw === null || typeof parsedMarker.prevStaffRaw === 'string') &&
+        (parsedMarker.prevMfaRaw === null || typeof parsedMarker.prevMfaRaw === 'string') &&
+        (parsedMarker.prevOwnerEnvRaw === null || typeof parsedMarker.prevOwnerEnvRaw === 'string') &&
+        (parsedMarker.prevWebauthnRaw === null || typeof parsedMarker.prevWebauthnRaw === 'string')
+      ) {
+        marker = {
+          staffRaw: parsedMarker.staffRaw,
+          mfaRaw: parsedMarker.mfaRaw,
+          ownerEnvRaw: parsedMarker.ownerEnvRaw,
+          webauthnRaw: parsedMarker.webauthnRaw,
+          prunedStaffIds: Array.isArray(parsedMarker.prunedStaffIds)
+            ? parsedMarker.prunedStaffIds.filter(
+                (id): id is string => typeof id === 'string' && id.length > 0
+              )
+            : [],
+          prevStaffRaw: parsedMarker.prevStaffRaw,
+          prevMfaRaw: parsedMarker.prevMfaRaw,
+          prevOwnerEnvRaw: parsedMarker.prevOwnerEnvRaw,
+          prevWebauthnRaw: parsedMarker.prevWebauthnRaw,
+        }
+      }
+    } catch {
+      marker = null
+    }
+    if (!marker) {
+      throw new Error(
+        \`ERR_PENDING_BOOTSTRAP_MARKER_UNREADABLE: Incomplete owner bootstrap commit marker (\${BOOTSTRAP_COMMIT_MARKER_PATH}) is unreadable; reconcile \${STAFF_STORE_PATH} and sidecars before retrying.\`
+      )
+    }
+    const parsePlainObjectOrThrow = (raw: string, label: string): Record<string, unknown> => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch (parseErr) {
+        throw new Error(
+          \`ERR_PENDING_BOOTSTRAP_SIDECAR_INVALID: Sidecar file (\${label}) is unreadable during bootstrap commit recovery; reconcile manually before retrying.\`,
+          { cause: parseErr }
+        )
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(
+          \`ERR_PENDING_BOOTSTRAP_SIDECAR_INVALID: Sidecar file (\${label}) has invalid JSON structure during bootstrap commit recovery; reconcile manually before retrying.\`
+        )
+      }
+      return parsed as Record<string, unknown>
+    }
+    const mergeNumericMapsMax = (baseObj: unknown, liveObj: unknown): Record<string, number> => {
+      const out: Record<string, number> = {}
+      for (const src of [baseObj, liveObj]) {
+        if (!src || typeof src !== 'object' || Array.isArray(src)) continue
+        for (const [k, v] of Object.entries(src as Record<string, unknown>)) {
+          if (typeof v === 'number' && v > (Number(out[k]) || 0)) out[k] = v
+        }
+      }
+      return out
+    }
+    const prunedSet = new Set(marker.prunedStaffIds)
+    const diskStaffRaw = existsSync(STAFF_STORE_PATH) ? readFileSync(STAFF_STORE_PATH, 'utf8') : null
+    const diskMfaRaw = existsSync(MFA_STATE_STORE_PATH)
+      ? readFileSync(MFA_STATE_STORE_PATH, 'utf8')
+      : null
+    const diskWebauthnRaw = existsSync(WEBAUTHN_STORE_PATH)
+      ? readFileSync(WEBAUTHN_STORE_PATH, 'utf8')
+      : null
+    const diskOwnerEnvRaw = existsSync(OWNER_BOOTSTRAP_ENV_PATH)
+      ? readFileSync(OWNER_BOOTSTRAP_ENV_PATH, 'utf8')
+      : null
+
+    if (diskStaffRaw === marker.staffRaw) {
+      if (diskMfaRaw === marker.mfaRaw) {
+        // Already committed and unchanged
+      } else if (diskMfaRaw === marker.prevMfaRaw) {
+        assertBothHeld()
+        writeFileAtomicSync(MFA_STATE_STORE_PATH, marker.mfaRaw)
+      } else {
+        const targetMfa = parsePlainObjectOrThrow(marker.mfaRaw, MFA_STATE_STORE_PATH)
+        const liveMfa =
+          diskMfaRaw !== null ? parsePlainObjectOrThrow(diskMfaRaw, MFA_STATE_STORE_PATH) : {}
+        const mergedReceipts: Record<string, unknown> = {}
+        for (const src of [targetMfa.consumedRecoveryReceipts, liveMfa.consumedRecoveryReceipts]) {
+          if (!src || typeof src !== 'object' || Array.isArray(src)) continue
+          for (const [chalId, rec] of Object.entries(src as Record<string, unknown>)) {
+            if (!rec || typeof rec !== 'object') continue
+            if (prunedSet.has(String((rec as { staffId?: unknown }).staffId || ''))) continue
+            mergedReceipts[chalId] = rec
+          }
+        }
+        const mergedMfa = {
+          consumedMfaChallenges: mergeNumericMapsMax(
+            targetMfa.consumedMfaChallenges,
+            liveMfa.consumedMfaChallenges
+          ),
+          consumedRecoveryReceipts: mergedReceipts,
+          usedPasswordResetJtis: mergeNumericMapsMax(
+            targetMfa.usedPasswordResetJtis,
+            liveMfa.usedPasswordResetJtis
+          ),
+        }
+        assertBothHeld()
+        writeFileAtomicSync(MFA_STATE_STORE_PATH, \`\${JSON.stringify(mergedMfa, null, 2)}\\n\`)
+      }
+      const expectedPostWa =
+        marker.webauthnRaw !== null ? marker.webauthnRaw : marker.prevWebauthnRaw
+      if (diskWebauthnRaw === expectedPostWa) {
+        // Already committed and unchanged
+      } else if (diskWebauthnRaw === marker.prevWebauthnRaw) {
+        if (marker.webauthnRaw !== null) {
+          assertBothHeld()
+          writeFileAtomicSync(WEBAUTHN_STORE_PATH, marker.webauthnRaw)
+        }
+      } else if (diskWebauthnRaw !== null) {
+        const liveWa = parsePlainObjectOrThrow(diskWebauthnRaw, WEBAUTHN_STORE_PATH)
+        let waChanged = false
+        for (const id of marker.prunedStaffIds) {
+          if (id in liveWa) {
+            delete liveWa[id]
+            waChanged = true
+          }
+        }
+        if (waChanged) {
+          assertBothHeld()
+          writeFileAtomicSync(WEBAUTHN_STORE_PATH, \`\${JSON.stringify(liveWa, null, 2)}\\n\`)
+        }
+      }
+      if (diskOwnerEnvRaw !== marker.ownerEnvRaw) {
+        assertBothHeld()
+        writeFileAtomicSync(OWNER_BOOTSTRAP_ENV_PATH, marker.ownerEnvRaw)
+      }
+      assertBothHeld()
+      unlinkSync(BOOTSTRAP_COMMIT_MARKER_PATH)
+      return true
+    }
+
+    if (diskStaffRaw === marker.prevStaffRaw) {
+      if (diskOwnerEnvRaw !== marker.prevOwnerEnvRaw) {
+        assertBothHeld()
+        restoreFileAtomic0600Sync(OWNER_BOOTSTRAP_ENV_PATH, marker.prevOwnerEnvRaw)
+      }
+      if (diskWebauthnRaw === marker.prevWebauthnRaw) {
+        // Untouched pre-commit sidecar
+      } else if (marker.webauthnRaw !== null && diskWebauthnRaw === marker.webauthnRaw) {
+        assertBothHeld()
+        restoreFileAtomic0600Sync(WEBAUTHN_STORE_PATH, marker.prevWebauthnRaw)
+      } else if (diskWebauthnRaw === null) {
+        if (marker.prevWebauthnRaw !== null) {
+          throw new Error(
+            \`ERR_PENDING_BOOTSTRAP_SIDECAR_INVALID: Sidecar file (\${WEBAUTHN_STORE_PATH}) is missing during bootstrap commit rollback; reconcile manually before retrying.\`
+          )
+        }
+      } else {
+        const liveWa = parsePlainObjectOrThrow(diskWebauthnRaw, WEBAUTHN_STORE_PATH)
+        if (marker.prevWebauthnRaw !== null && marker.prunedStaffIds.length > 0) {
+          const prevWa = parsePlainObjectOrThrow(marker.prevWebauthnRaw, WEBAUTHN_STORE_PATH)
+          let restored = false
+          for (const id of marker.prunedStaffIds) {
+            if (id in prevWa && !(id in liveWa)) {
+              liveWa[id] = prevWa[id]
+              restored = true
+            }
+          }
+          if (restored) {
+            assertBothHeld()
+            writeFileAtomicSync(WEBAUTHN_STORE_PATH, \`\${JSON.stringify(liveWa, null, 2)}\\n\`)
+          }
+        }
+      }
+      if (diskMfaRaw === marker.prevMfaRaw) {
+        // Untouched pre-commit MFA sidecar
+      } else if (diskMfaRaw === marker.mfaRaw) {
+        assertBothHeld()
+        restoreFileAtomic0600Sync(MFA_STATE_STORE_PATH, marker.prevMfaRaw)
+      } else {
+        const liveMfa = parsePlainObjectOrThrow(diskMfaRaw ?? '', MFA_STATE_STORE_PATH)
+        if (marker.prevMfaRaw !== null) {
+          const prevMfa = parsePlainObjectOrThrow(marker.prevMfaRaw, MFA_STATE_STORE_PATH)
+          const mergedReceipts: Record<string, unknown> = {}
+          for (const src of [prevMfa.consumedRecoveryReceipts, liveMfa.consumedRecoveryReceipts]) {
+            if (!src || typeof src !== 'object' || Array.isArray(src)) continue
+            for (const [chalId, rec] of Object.entries(src as Record<string, unknown>)) {
+              if (rec && typeof rec === 'object') mergedReceipts[chalId] = rec
+            }
+          }
+          const mergedMfa = {
+            consumedMfaChallenges: mergeNumericMapsMax(
+              prevMfa.consumedMfaChallenges,
+              liveMfa.consumedMfaChallenges
+            ),
+            consumedRecoveryReceipts: mergedReceipts,
+            usedPasswordResetJtis: mergeNumericMapsMax(
+              prevMfa.usedPasswordResetJtis,
+              liveMfa.usedPasswordResetJtis
+            ),
+          }
+          assertBothHeld()
+          writeFileAtomicSync(MFA_STATE_STORE_PATH, \`\${JSON.stringify(mergedMfa, null, 2)}\\n\`)
+        }
+      }
+      assertBothHeld()
+      unlinkSync(BOOTSTRAP_COMMIT_MARKER_PATH)
+      return true
+    }
+
+    throw new Error(
+      \`ERR_PENDING_BOOTSTRAP_DIVERGED: Detected incomplete owner bootstrap commit marker (\${BOOTSTRAP_COMMIT_MARKER_PATH}) whose staff store no longer matches pre-commit or post-commit state; reconcile files manually before retrying.\`
+    )
+  }
+
+  if (heldLocks) {
+    if (heldLocks.assertWebauthnHeld) {
+      return runUnderBothLocks(() => {
+        heldLocks.assertStaffHeld()
+        heldLocks.assertWebauthnHeld!()
+      })
+    }
+    return withExclusiveFileLockSync(\`\${WEBAUTHN_STORE_PATH}.lock\`, (assertWebauthnHeld) =>
+      runUnderBothLocks(() => {
+        heldLocks.assertStaffHeld()
+        assertWebauthnHeld()
+      })
+    )
+  }
+  return withExclusiveFileLockSync(\`\${STAFF_STORE_PATH}.lock\`, (assertStaffHeld) =>
+    withExclusiveFileLockSync(\`\${WEBAUTHN_STORE_PATH}.lock\`, (assertWebauthnHeld) =>
+      runUnderBothLocks(() => {
+        assertStaffHeld()
+        assertWebauthnHeld()
+      })
+    )
+  )
 }
 
 async function commitDurableStaffMutation(
@@ -6467,7 +6764,15 @@ async function commitDurableStaffMutation(
     }
   }
 
-  const runLockedLocalStore = (assertLocksHeld: () => void) => {
+  const runLockedLocalStore = (
+    assertStaffHeld: () => void,
+    assertWebauthnHeld?: () => void
+  ) => {
+    const assertLocksHeld = () => {
+      assertStaffHeld()
+      assertWebauthnHeld?.()
+    }
+    reconcilePendingBootstrapCommitSync({ assertStaffHeld, assertWebauthnHeld })
     const prevStaffRaw = existsSync(STAFF_STORE_PATH) ? readFileSync(STAFF_STORE_PATH, 'utf8') : null
     if (prevStaffRaw !== null) {
       try {
@@ -6526,15 +6831,13 @@ async function commitDurableStaffMutation(
     }
   }
   assertStaffStoreExcludedFromDockerContext(WORKSPACE_ROOT, STAFF_STORE_PATH)
+  mkdirSync(dirname(STAFF_STORE_PATH), { recursive: true })
   let lastWriteErr: unknown = null
   try {
     withExclusiveFileLockSync(\`\${STAFF_STORE_PATH}.lock\`, (assertStaffHeld) => {
       if (needsWebauthnLock) {
         withExclusiveFileLockSync(\`\${WEBAUTHN_STORE_PATH}.lock\`, (assertWebauthnHeld) =>
-          runLockedLocalStore(() => {
-            assertStaffHeld()
-            assertWebauthnHeld()
-          })
+          runLockedLocalStore(assertStaffHeld, assertWebauthnHeld)
         )
       } else {
         runLockedLocalStore(assertStaffHeld)
@@ -6547,7 +6850,7 @@ async function commitDurableStaffMutation(
     if (domainError !== null) {
       throw domainError
     }
-    if (err instanceof AggregateError) {
+    if (err instanceof AggregateError || isPendingBootstrapMarkerError(err)) {
       throw err
     }
     if (!localMutated && !isStrictDurable) {
@@ -6567,6 +6870,13 @@ async function commitDurableStaffMutation(
   return fileOk
 }
 
+if (!hasUpstashStaffStore() && existsSync(BOOTSTRAP_COMMIT_MARKER_PATH)) {
+  try {
+    reconcilePendingBootstrapCommitSync()
+  } catch {
+    // Enforced fail-closed on request hydration and mutations
+  }
+}
 const staffAccounts: StaffAccountRecord[] = loadOrInitStaffAccounts()
 const initialBootstrapOwnerRecord: StaffAccountRecord | null = staffAccounts[0]
   ? {
@@ -7401,8 +7711,10 @@ export async function removeStaffMember(
     if (idx < 0 || removedStaffIds.has(staffId)) {
       if (!hasUpstashStaffStore() && removedStaffIds.has(staffId) && existsSync(WEBAUTHN_STORE_PATH)) {
         assertStaffStoreExcludedFromDockerContext(WORKSPACE_ROOT, STAFF_STORE_PATH)
+        mkdirSync(dirname(STAFF_STORE_PATH), { recursive: true })
         const pruned = withExclusiveFileLockSync(\`\${STAFF_STORE_PATH}.lock\`, (assertStaffHeld) =>
           withExclusiveFileLockSync(\`\${WEBAUTHN_STORE_PATH}.lock\`, (assertWebauthnHeld) => {
+            reconcilePendingBootstrapCommitSync({ assertStaffHeld, assertWebauthnHeld })
             if (!existsSync(WEBAUTHN_STORE_PATH)) return false
             const parsedWa = JSON.parse(readFileSync(WEBAUTHN_STORE_PATH, 'utf8')) as unknown
             if (!parsedWa || typeof parsedWa !== 'object' || Array.isArray(parsedWa)) return false
@@ -8165,10 +8477,12 @@ async function consumeMfaChallengeOnce(challengeId: string): Promise<'CONSUMED' 
     process.env.NODE_ENV === 'production' || Boolean(process.env.BACKOFFICE_OWNER_PASSWORD_HASH?.trim())
   )
   assertStaffStoreExcludedFromDockerContext(WORKSPACE_ROOT, STAFF_STORE_PATH)
+  mkdirSync(dirname(STAFF_STORE_PATH), { recursive: true })
   let didSetLocal = false
   let prevExp: number | undefined
   try {
     return withExclusiveFileLockSync(\`\${STAFF_STORE_PATH}.lock\`, (assertHeld) => {
+      reconcilePendingBootstrapCommitSync({ assertStaffHeld: assertHeld })
       const prevStaffRaw = existsSync(STAFF_STORE_PATH) ? readFileSync(STAFF_STORE_PATH, 'utf8') : null
       if (prevStaffRaw !== null) {
         try {
@@ -8231,7 +8545,7 @@ async function consumeMfaChallengeOnce(challengeId: string): Promise<'CONSUMED' 
       return 'CONSUMED' as const
     })
   } catch (err) {
-    if (err instanceof AggregateError) {
+    if (err instanceof AggregateError || isPendingBootstrapMarkerError(err)) {
       if (didSetLocal) {
         if (prevExp === undefined) consumedMfaChallenges.delete(challengeId)
         else consumedMfaChallenges.set(challengeId, prevExp)
@@ -8267,6 +8581,7 @@ async function isMfaChallengeConsumed(challengeId: string): Promise<boolean> {
   const isStrictDurable = Boolean(
     process.env.NODE_ENV === 'production' || Boolean(process.env.BACKOFFICE_OWNER_PASSWORD_HASH?.trim())
   )
+  reconcilePendingBootstrapCommitSync()
   loadLocalMfaReplayStateFromDisk(isStrictDurable)
   const nowMs = Date.now()
   for (const [key, exp] of consumedMfaChallenges.entries()) {
@@ -8457,6 +8772,7 @@ async function isPasswordResetJtiUsed(jti: string): Promise<boolean> {
   const isStrictDurable = Boolean(
     process.env.NODE_ENV === 'production' || Boolean(process.env.BACKOFFICE_OWNER_PASSWORD_HASH?.trim())
   )
+  reconcilePendingBootstrapCommitSync()
   loadLocalMfaReplayStateFromDisk(isStrictDurable)
   const nowMs = Date.now()
   for (const [k, exp] of usedPasswordResetJtis.entries()) {
@@ -8500,10 +8816,12 @@ export async function markBackofficePasswordResetTokenUsed(jti: string): Promise
     process.env.NODE_ENV === 'production' || Boolean(process.env.BACKOFFICE_OWNER_PASSWORD_HASH?.trim())
   )
   assertStaffStoreExcludedFromDockerContext(WORKSPACE_ROOT, STAFF_STORE_PATH)
+  mkdirSync(dirname(STAFF_STORE_PATH), { recursive: true })
   let prevExp: number | undefined
   let didMutateJti = false
   try {
     withExclusiveFileLockSync(\`\${STAFF_STORE_PATH}.lock\`, (assertHeld) => {
+      reconcilePendingBootstrapCommitSync({ assertStaffHeld: assertHeld })
       const prevStaffRaw = existsSync(STAFF_STORE_PATH) ? readFileSync(STAFF_STORE_PATH, 'utf8') : null
       if (prevStaffRaw !== null) {
         try {
@@ -8560,7 +8878,7 @@ export async function markBackofficePasswordResetTokenUsed(jti: string): Promise
       staffStoreWritable = true
     })
   } catch (err) {
-    if (err instanceof AggregateError) {
+    if (err instanceof AggregateError || isPendingBootstrapMarkerError(err)) {
       if (didMutateJti) {
         if (prevExp === undefined) usedPasswordResetJtis.delete(jti)
         else usedPasswordResetJtis.set(jti, prevExp)

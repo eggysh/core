@@ -778,9 +778,12 @@ function collapseLexicalSegments(raw: string): { escapedAboveRoot: boolean; segm
 
 function resolveDockerignoreConfiguredStaffStoreRelPath(
   rawStorePath?: string,
-  contextRoot?: string
+  contextRoot?: string,
+  isLiteralResolvedPath = false
 ): string | null {
-  const cleaned = parseDockerignoreEnvStylePathValue(rawStorePath || '')
+  const cleaned = isLiteralResolvedPath
+    ? String(rawStorePath || '').trim()
+    : parseDockerignoreEnvStylePathValue(rawStorePath || '')
   if (!cleaned) return null
   const isPosixAbs = (p: string) => p.startsWith('/')
   const isWinAbs = (p: string) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
@@ -850,19 +853,27 @@ export function buildBackendDockerignoreContent(
         contextRoot?: string
       }
 ): string {
-  const rawStorePaths: string[] = []
+  const rawStorePaths: Array<{ raw: string; literal: boolean }> = []
   if (typeof options === 'string') {
-    rawStorePaths.push(options)
+    rawStorePaths.push({ raw: options, literal: false })
   } else if (options && typeof options === 'object') {
-    if (options.backofficeStaffStorePath) rawStorePaths.push(options.backofficeStaffStorePath)
+    if (options.backofficeStaffStorePath) {
+      rawStorePaths.push({ raw: options.backofficeStaffStorePath, literal: false })
+    }
     if (Array.isArray(options.backofficeStaffStorePaths)) {
-      rawStorePaths.push(...options.backofficeStaffStorePaths)
+      for (const p of options.backofficeStaffStorePaths) {
+        rawStorePaths.push({ raw: p, literal: true })
+      }
     }
   }
   const contextRoot = typeof options === 'object' && options !== null ? options.contextRoot : undefined
   const configuredRels = new Set<string>()
-  for (const raw of rawStorePaths) {
-    const rel = resolveDockerignoreConfiguredStaffStoreRelPath(raw, contextRoot)
+  for (const entry of rawStorePaths) {
+    const rel = resolveDockerignoreConfiguredStaffStoreRelPath(
+      entry.raw,
+      contextRoot,
+      entry.literal
+    )
     if (rel) configuredRels.add(rel)
   }
   const configuredBlock = [...configuredRels].map((rel) => `${rel}\n${rel}.*\n`).join('')

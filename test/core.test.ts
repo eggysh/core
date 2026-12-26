@@ -4567,7 +4567,7 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
       authHarnessTs,
       `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, scryptSync, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
         `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
-        `import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+        `import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
         `import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'\n` +
         `const cache = <T extends (...args: any[]) => any>(fn: T): T => fn\n` +
         `const cookies = async () => ({ get: () => undefined, set: () => {}, delete: () => {} })\n` +
@@ -5282,7 +5282,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
         const stubbedSessionSrc =
           `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
           `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
-          `import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync as rawRenameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+          `import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync as rawRenameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
           `const renameSync = (src: string, dest: string) => {\n` +
           `  if (process.env.TEST_FAIL_WEBAUTHN_RENAME === '1' && dest.endsWith('.webauthn.json')) {\n` +
           `    throw Object.assign(new Error('Injected WebAuthn sidecar rename failure'), { code: 'EIO' })\n` +
@@ -5452,12 +5452,153 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
             }),
             'utf8'
           )
-          const restartedSessMod = (await import(`${pathToFileURL(tempSessionTs).href}?afterCrash=1`)) as {
-            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>
+          const prevCwdForCrash = process.cwd()
+          process.chdir(sessDir)
+          try {
+            const restartedSessMod = (await import(`${pathToFileURL(tempSessionTs).href}?afterCrash=1`)) as {
+              ensureStaffStateHydrated: () => Promise<void>
+              inviteStaffMember: (
+                input: { name: string; email: string; role: string },
+                actorEmail: string,
+                actorRole?: string
+              ) => Promise<{ staff: { id: string; email: string } }>
+              removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>
+              markBackofficePasswordResetTokenUsed: (jti: string) => Promise<void>
+            }
+            await restartedSessMod.removeStaffMember('bo_staff_02', 'owner@acme.example', 'superadmin')
+            const prunedWa = JSON.parse(readFileSync(waDirObstacle, 'utf8')) as Record<string, unknown>
+            assert.equal(Object.prototype.hasOwnProperty.call(prunedWa, 'bo_staff_02'), false, 'orphaned WebAuthn credential must be pruned on retry')
+
+            // 14. Pending bootstrap commit marker must be reconciled before runtime writes/hydration (and fail closed when diverged)
+            const commitMarkerPath = `${customStorePath}.commit.json`
+            const ownerEnvPath = join(sessDir, '.env.backoffice-owner.local')
+            const committedStaffRaw = `${JSON.stringify(
+              {
+                staff: [
+                  {
+                    ...seedOwner,
+                    id: 'bo_owner_02',
+                    email: 'successor@acme.example',
+                  },
+                ],
+                removedStaffIds: ['bo_owner_01', 'bo_staff_02'],
+                revokedStaffBefore: { bo_owner_01: 1700000000000 },
+                revokedSessionIds: [],
+                consumedMfaChallenges: {},
+                consumedRecoveryReceipts: {},
+                usedPasswordResetJtis: {},
+              },
+              null,
+              2
+            )}\n`
+            const committedMfaRaw = `${JSON.stringify(
+              {
+                consumedMfaChallenges: { chal_committed: Date.now() + 60_000 },
+                consumedRecoveryReceipts: {},
+                usedPasswordResetJtis: {},
+              },
+              null,
+              2
+            )}\n`
+            const committedWaRaw = `${JSON.stringify({}, null, 2)}\n`
+            const committedOwnerEnvRaw = 'BACKOFFICE_OWNER_EMAIL=successor@acme.example\n'
+            writeFileSync(customStorePath, committedStaffRaw, 'utf8')
+            writeFileSync(
+              waDirObstacle,
+              JSON.stringify({ bo_owner_01: [{ id: 'cred_old', credentialId: 'cred_old' }] }),
+              'utf8'
+            )
+            writeFileSync(
+              commitMarkerPath,
+              JSON.stringify({
+                staffRaw: committedStaffRaw,
+                mfaRaw: committedMfaRaw,
+                ownerEnvRaw: committedOwnerEnvRaw,
+                webauthnRaw: committedWaRaw,
+                prunedStaffIds: ['bo_owner_01'],
+                prevStaffRaw: readFileSync(customStorePath, 'utf8') + '/*prev*/',
+                prevMfaRaw: null,
+                prevOwnerEnvRaw: null,
+                prevWebauthnRaw: readFileSync(waDirObstacle, 'utf8'),
+              }),
+              'utf8'
+            )
+            await restartedSessMod.markBackofficePasswordResetTokenUsed('jti_after_commit_marker')
+            assert.equal(
+              existsSync(commitMarkerPath),
+              false,
+              'runtime write must recover and clear pending bootstrap commit marker before mutating staff store'
+            )
+            assert.equal(
+              readFileSync(ownerEnvPath, 'utf8'),
+              committedOwnerEnvRaw,
+              'pending bootstrap owner env file must be rolled forward during runtime recovery'
+            )
+            const reconciledWa = JSON.parse(readFileSync(waDirObstacle, 'utf8')) as Record<string, unknown>
+            assert.equal(
+              Object.prototype.hasOwnProperty.call(reconciledWa, 'bo_owner_01'),
+              false,
+              'retired owner passkey sidecar entry must be pruned during runtime commit-marker recovery'
+            )
+
+            // Unreadable/corrupted commit marker must fail closed on both hydration and runtime writes
+            writeFileSync(commitMarkerPath, '{not-valid-json', 'utf8')
+            await assert.rejects(
+              () => restartedSessMod.ensureStaffStateHydrated(),
+              /ERR_PENDING_BOOTSTRAP_MARKER_UNREADABLE/
+            )
+            await assert.rejects(
+              () => restartedSessMod.markBackofficePasswordResetTokenUsed('jti_blocked'),
+              /ERR_PENDING_BOOTSTRAP_MARKER_UNREADABLE/
+            )
+            rmSync(commitMarkerPath, { force: true })
+          } finally {
+            process.chdir(prevCwdForCrash)
           }
-          await restartedSessMod.removeStaffMember('bo_staff_02', 'owner@acme.example', 'superadmin')
-          const prunedWa = JSON.parse(readFileSync(waDirObstacle, 'utf8')) as Record<string, unknown>
-          assert.equal(Object.prototype.hasOwnProperty.call(prunedWa, 'bo_staff_02'), false, 'orphaned WebAuthn credential must be pruned on retry')
+
+          // 15. Literal resolved paths in buildBackendDockerignoreContent(backofficeStaffStorePaths) must not truncate on space + '#'
+          const literalDockerignore = buildBackendDockerignoreContent({
+            backofficeStaffStorePaths: ['/repo/package.json #staff'],
+            contextRoot: '/repo',
+          })
+          assert.match(literalDockerignore, /^package\.json #staff$/m)
+          assert.match(literalDockerignore, /^package\.json #staff\.\*$/m)
+          assert.doesNotMatch(literalDockerignore, /^package\.json$/m)
+
+          // 16. Bootstrap script auto-creates nested BACKOFFICE_STAFF_STORE_PATH parent directory before acquiring lock
+          const nestedBootDir = mkdtempSync(join(tmpdir(), 'eggy-core-nested-boot-'))
+          try {
+            mkdirSync(join(nestedBootDir, 'scripts'), { recursive: true })
+            const nestedBootScript = join(nestedBootDir, 'scripts', 'bootstrap-backoffice-owner.mjs')
+            writeFileSync(
+              nestedBootScript,
+              boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+                brandName: 'Acme',
+                backofficeOrigin: 'https://backoffice.acme.example',
+              }),
+              'utf8'
+            )
+            writeFileSync(
+              join(nestedBootDir, '.dockerignore'),
+              buildBackendDockerignoreContent({
+                backofficeStaffStorePath: 'nested/sub/staff.json',
+              }),
+              'utf8'
+            )
+            execFileSync(process.execPath, [nestedBootScript, '--email', 'nested@acme.example'], {
+              cwd: nestedBootDir,
+              stdio: 'pipe',
+              env: {
+                ...process.env,
+                BACKOFFICE_STAFF_STORE_PATH: 'nested/sub/staff.json',
+                UPSTASH_REDIS_REST_URL: '',
+                UPSTASH_REDIS_REST_TOKEN: '',
+              },
+            })
+            assert.equal(existsSync(join(nestedBootDir, 'nested', 'sub', 'staff.json')), true)
+          } finally {
+            rmSync(nestedBootDir, { recursive: true, force: true })
+          }
         } finally {
           if (prevStoreEnv === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
           else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStoreEnv
