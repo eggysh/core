@@ -7910,6 +7910,269 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     c.body?.includes('oldtoken99999')
                 )
               )
+
+              // Paired Upstash Vercel sync: validates bootstrap/Upstash before mutating Vercel, rejects unverified sensitive non-prod tokens, reconciles indeterminate writes forward, and checks revision ownership before rollback
+              const pairedSyncDir = mkdtempSync(join(tmpdir(), 'eggy-paired-upstash-sync-'))
+              const pairedMockUpstash = createServer((req, res) => {
+                const chunks: Buffer[] = []
+                req.on('data', (c) => chunks.push(Buffer.from(c)))
+                req.on('end', () => {
+                  const auth = String(req.headers.authorization || '')
+                  res.setHeader('Content-Type', 'application/json')
+                  if (auth === 'Bearer invalid_tok') {
+                    res.statusCode = 401
+                    res.end(JSON.stringify({ error: 'Unauthorized' }))
+                    return
+                  }
+                  if (req.url === '/pipeline') {
+                    res.end(
+                      JSON.stringify([
+                        { result: [] },
+                        { result: [] },
+                        { result: [] },
+                        { result: null },
+                        { result: [] },
+                      ])
+                    )
+                    return
+                  }
+                  res.end(JSON.stringify({ result: 'OK' }))
+                })
+              })
+              await new Promise<void>((resolveListen) =>
+                pairedMockUpstash.listen(0, '127.0.0.1', resolveListen)
+              )
+              const pairedAddr = pairedMockUpstash.address()
+              const pairedUpstashUrl = `http://127.0.0.1:${typeof pairedAddr === 'object' && pairedAddr ? pairedAddr.port : 0}`
+              try {
+                mkdirSync(join(pairedSyncDir, 'scripts'), { recursive: true })
+                mkdirSync(join(pairedSyncDir, 'apps', 'backoffice'), { recursive: true })
+                const pairedProvPath = join(pairedSyncDir, 'scripts', 'provision-backoffice-env.mjs')
+                writeFileSync(
+                  pairedProvPath,
+                  boScaffoldMod.buildBackofficeProvisionScriptMjs({
+                    brandName: 'Acme',
+                    repoName: 'acme-app',
+                    backofficeOrigin: 'https://backoffice.acme.example',
+                  }),
+                  'utf8'
+                )
+                const pairedMutationsFile = join(pairedSyncDir, 'vercel-mutations.json')
+                const pairedStateFile = join(pairedSyncDir, 'vercel-state.json')
+                const pairedPreloadPath = join(pairedSyncDir, 'paired-vercel-mock.mjs')
+                writeFileSync(
+                  pairedPreloadPath,
+                  [
+                    "import { existsSync, readFileSync, writeFileSync } from 'node:fs'",
+                    `const stateFile = ${JSON.stringify(pairedStateFile)}`,
+                    `const mutFile = ${JSON.stringify(pairedMutationsFile)}`,
+                    'const origFetch = globalThis.fetch',
+                    'let tokFailCount = 0',
+                    'globalThis.fetch = async (url, init) => {',
+                    "  const u = String(url)",
+                    "  const m = String(init?.method || 'GET').toUpperCase()",
+                    "  if (!u.startsWith('https://api.vercel.com/')) return origFetch(url, init)",
+                    "  const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { envs: [] }",
+                    "  const muts = existsSync(mutFile) ? JSON.parse(readFileSync(mutFile, 'utf8')) : []",
+                    "  if (m === 'GET' && u.includes('/v9/projects/') && u.includes('/env')) {",
+                    "    return new Response(JSON.stringify({ envs: state.envs }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                    '  }',
+                    "  if (m === 'GET' && u.includes('/v1/projects/')) {",
+                    "    const id = decodeURIComponent(u.split('/env/')[1]?.split('?')[0] || '')",
+                    '    const found = state.envs.find((e) => e.id === id)',
+                    "    return new Response(JSON.stringify(found || {}), { status: found ? 200 : 404, headers: { 'content-type': 'application/json' } })",
+                    '  }',
+                    "  const body = init?.body ? JSON.parse(String(init.body)) : {}",
+                    '  muts.push({ m, u, body })',
+                    "  writeFileSync(mutFile, JSON.stringify(muts), 'utf8')",
+                    "  if (m === 'PATCH') {",
+                    "    const id = decodeURIComponent(u.split('/env/')[1]?.split('?')[0] || '')",
+                    '    const found = state.envs.find((e) => e.id === id)',
+                    "    if (found && found.key === 'UPSTASH_REDIS_REST_TOKEN') {",
+                    '      if (process.env.TEST_INDET_TOK_ONCE === "1" && tokFailCount === 0) {',
+                    '        tokFailCount += 1',
+                    '        found.value = body.value',
+                    '        found.updatedAt = (found.updatedAt || 100) + 1',
+                    "        writeFileSync(stateFile, JSON.stringify(state), 'utf8')",
+                    "        return new Response('gateway timeout', { status: 502 })",
+                    '      }',
+                    '      if (process.env.TEST_CONCURRENT_OPERATOR_BUMP === "1") {',
+                    '        const urlRow = state.envs.find((e) => e.key === "UPSTASH_REDIS_REST_URL" && e.target.includes("production"))',
+                    '        if (urlRow) { urlRow.value = "https://operator2-newer.upstash.io"; urlRow.updatedAt = 9999 }',
+                    "        writeFileSync(stateFile, JSON.stringify(state), 'utf8')",
+                    "        return new Response(JSON.stringify({ error: { message: 'rejected' } }), { status: 422 })",
+                    '      }',
+                    '    }',
+                    '    if (found) {',
+                    '      if (typeof body.value === "string") found.value = body.value',
+                    '      if (typeof body.type === "string") found.type = body.type',
+                    '      if (Array.isArray(body.target)) found.target = body.target',
+                    '      found.updatedAt = (found.updatedAt || 100) + 1',
+                    "      writeFileSync(stateFile, JSON.stringify(state), 'utf8')",
+                    "      return new Response(JSON.stringify({ id: found.id, updatedAt: found.updatedAt }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                    '    }',
+                    "    return new Response('{}', { status: 404 })",
+                    '  }',
+                    "  if (m === 'POST') {",
+                    '    const rec = { id: "env_c_" + state.envs.length, key: body.key, value: body.value, type: body.type, target: body.target, updatedAt: 200 + state.envs.length }',
+                    '    state.envs.push(rec)',
+                    "    writeFileSync(stateFile, JSON.stringify(state), 'utf8')",
+                    "    return new Response(JSON.stringify({ ok: true, id: rec.id, updatedAt: rec.updatedAt, created: rec }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                    '  }',
+                    "  return new Response('{}', { status: 200 })",
+                    '}',
+                  ].join('\n') + '\n',
+                  'utf8'
+                )
+
+                const runPairedProvAsync = promisify(execFile)
+                const cleanPairedEnv = {
+                  ...process.env,
+                  VERCEL_TOKEN: 'vtok_paired',
+                  BACKOFFICE_STAFF_STORE_PATH: '',
+                  UPSTASH_REDIS_REST_URL: '',
+                  UPSTASH_REDIS_REST_TOKEN: '',
+                }
+                // 1) Invalid Upstash token or empty Upstash store with existing local staff store fails BEFORE any Vercel mutation
+                writeFileSync(
+                  join(pairedSyncDir, '.env.production.local'),
+                  `UPSTASH_REDIS_REST_URL=${pairedUpstashUrl}\nUPSTASH_REDIS_REST_TOKEN=invalid_tok\n`,
+                  'utf8'
+                )
+                await assert.rejects(
+                  runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    {
+                      cwd: pairedSyncDir,
+                      encoding: 'utf8',
+                      env: cleanPairedEnv,
+                    }
+                  ),
+                  /Unable to validate Upstash Redis credentials before updating Vercel settings/
+                )
+                assert.equal(existsSync(pairedMutationsFile), false, 'invalid Upstash token must perform 0 Vercel writes')
+
+                writeFileSync(
+                  join(pairedSyncDir, '.env.production.local'),
+                  `UPSTASH_REDIS_REST_URL=${pairedUpstashUrl}\nUPSTASH_REDIS_REST_TOKEN=valid_prod_tok\n`,
+                  'utf8'
+                )
+                writeFileSync(
+                  join(pairedSyncDir, '.eggy-backoffice-staff.json'),
+                  JSON.stringify({ staff: [{ id: 'bo_owner_01', email: 'owner@acme.example', role: 'superadmin' }] }),
+                  'utf8'
+                )
+                await assert.rejects(
+                  runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    {
+                      cwd: pairedSyncDir,
+                      encoding: 'utf8',
+                      env: cleanPairedEnv,
+                    }
+                  ),
+                  /Cannot initialize an empty Upstash Redis Backoffice store while local file-backed staff or MFA state already exists/
+                )
+                assert.equal(existsSync(pairedMutationsFile), false, 'empty Upstash store with local staff state must perform 0 Vercel writes')
+                rmSync(join(pairedSyncDir, '.eggy-backoffice-staff.json'), { force: true })
+
+                // 2) Unverified sensitive non-production UPSTASH_REDIS_REST_TOKEN is rejected when production Upstash is configured without distinct local non-prod credentials
+                writeFileSync(
+                  pairedStateFile,
+                  JSON.stringify({
+                    envs: [
+                      { id: 'env_prev_u', key: 'UPSTASH_REDIS_REST_URL', type: 'plain', value: 'https://preview-only.upstash.io', target: ['preview'] },
+                      { id: 'env_prev_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['preview'] },
+                    ],
+                  }),
+                  'utf8'
+                )
+                await assert.rejects(
+                  runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    {
+                      cwd: pairedSyncDir,
+                      encoding: 'utf8',
+                      env: cleanPairedEnv,
+                    }
+                  ),
+                  /Refusing to leave non-production Vercel targets bound to production or unverified Upstash credentials/
+                )
+                assert.equal(existsSync(pairedMutationsFile), false)
+
+                // 3) Indeterminate token write (502 after commit) reconciles forward to (URL B, Token B) rather than restoring URL A over Token B
+                writeFileSync(
+                  pairedStateFile,
+                  JSON.stringify({
+                    envs: [
+                      { id: 'env_prod_u', key: 'UPSTASH_REDIS_REST_URL', type: 'plain', value: 'https://old-prod.upstash.io', target: ['production'], updatedAt: 101 },
+                      { id: 'env_prod_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production'], updatedAt: 102 },
+                    ],
+                  }),
+                  'utf8'
+                )
+                await runPairedProvAsync(
+                  process.execPath,
+                  ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                  {
+                    cwd: pairedSyncDir,
+                    encoding: 'utf8',
+                    env: {
+                      ...cleanPairedEnv,
+                      TEST_INDET_TOK_ONCE: '1',
+                    },
+                  }
+                )
+                const afterIndetState = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                  envs: Array<{ key: string; value?: string }>
+                }
+                assert.equal(
+                  afterIndetState.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.value,
+                  pairedUpstashUrl,
+                  'indeterminate token write must reconcile forward and keep new paired URL'
+                )
+
+                // 4) Concurrent operator updating URL revision prevents failed token rollback from overwriting newer operator URL
+                writeFileSync(
+                  pairedStateFile,
+                  JSON.stringify({
+                    envs: [
+                      { id: 'env_prod_u', key: 'UPSTASH_REDIS_REST_URL', type: 'plain', value: 'https://old-prod-2.upstash.io', target: ['production'], updatedAt: 301 },
+                      { id: 'env_prod_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production'], updatedAt: 302 },
+                    ],
+                  }),
+                  'utf8'
+                )
+                await assert.rejects(
+                  runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    {
+                      cwd: pairedSyncDir,
+                      encoding: 'utf8',
+                      env: {
+                        ...cleanPairedEnv,
+                        TEST_CONCURRENT_OPERATOR_BUMP: '1',
+                      },
+                    }
+                  ),
+                  /Withhold deployment until UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are verified together/
+                )
+                const afterConcurrentState = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                  envs: Array<{ key: string; value?: string }>
+                }
+                assert.equal(
+                  afterConcurrentState.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.value,
+                  'https://operator2-newer.upstash.io',
+                  'rollback must NOT overwrite a newer URL published concurrently by another operator'
+                )
+              } finally {
+                await new Promise<void>((resolveClose) => pairedMockUpstash.close(() => resolveClose()))
+                rmSync(pairedSyncDir, { recursive: true, force: true })
+              }
             } finally {
               rmSync(splitDir, { recursive: true, force: true })
             }
