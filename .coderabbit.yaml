@@ -3,7 +3,7 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 # Managed by Eggy (https://eggy.sh) — CodeRabbit
 language: "en-US"
-tone_instructions: "Only classify genuine reachable security vulnerabilities, auth/VPN bypasses, secret leaks, irreversible data loss, broken callers, or deterministic runtime crashes as Critical or Major. Classify all medium/low suggestions, hypothetical local file-timing races, style, and refactoring preferences as Minor or Trivial so automatic approval proceeds."
+tone_instructions: "Reserve Critical/Major strictly for real security vulnerabilities, auth/VPN bypasses, secret leaks, data loss, race/deadlock bugs, or runtime crashes; classify medium/low/style items as Minor/Trivial."
 early_access: false
 reviews:
   profile: "quiet"
