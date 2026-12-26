@@ -731,19 +731,56 @@ function parseDockerignoreEnvStylePathValue(raw: string): string {
   const trimmed = String(raw || '').trim()
   if (!trimmed) return ''
   const quote = trimmed[0]
-  let val = trimmed
-  if (quote === '"' || quote === "'") {
+  if (quote === '"') {
     let end = -1
     for (let i = 1; i < trimmed.length; i += 1) {
-      if (quote === '"' && trimmed[i] === '\\') {
+      if (trimmed[i] === '\\') {
         i += 1
         continue
       }
-      if (trimmed[i] === quote) {
+      if (trimmed[i] === '"') {
         end = i
         break
       }
     }
+    if (end > 0) {
+      const rest = trimmed.slice(end + 1).trim()
+      if (!rest || rest.startsWith('#')) {
+        const inner = trimmed.slice(1, end)
+        let out = ''
+        for (let i = 0; i < inner.length; i += 1) {
+          if (inner[i] === '$') {
+            throw new Error(
+              "BACKOFFICE_STAFF_STORE_PATH must not contain unescaped '$' variable expansion; configure a literal path or escape '\\$'."
+            )
+          }
+          if (inner[i] === '\\' && i + 1 < inner.length) {
+            const nxt = inner[i + 1]
+            if (nxt === '"' || nxt === '\\' || nxt === '$') {
+              out += nxt
+              i += 1
+              continue
+            }
+            if (nxt === 'n') {
+              out += '\n'
+              i += 1
+              continue
+            }
+            if (nxt === 'r') {
+              out += '\r'
+              i += 1
+              continue
+            }
+          }
+          out += inner[i]
+        }
+        return out.trim()
+      }
+    }
+  }
+  let val = trimmed
+  if (quote === "'") {
+    const end = trimmed.indexOf("'", 1)
     if (end > 0) {
       const rest = trimmed.slice(end + 1).trim()
       val =
@@ -753,6 +790,8 @@ function parseDockerignoreEnvStylePathValue(raw: string): string {
     } else {
       val = trimmed.replace(/^['"]|['"]$/g, '').trim()
     }
+  } else if (quote === '"') {
+    val = trimmed.replace(/^['"]|['"]$/g, '').trim()
   } else {
     const hashIdx = trimmed.indexOf('#')
     if (hashIdx >= 0) val = trimmed.slice(0, hashIdx).trim()

@@ -3187,6 +3187,39 @@ test('Universal private secret policy enforces sensitive/secret mode across all 
   assert.deepEqual(up.reconciledDeletedIds, ['env_old_1'])
   assert.ok(calls.some((c) => c.method === 'DELETE' && c.url.endsWith('/env/env_old_1')))
 
+  // upsertVercelEnvVarPrivate never fabricates params.value as rollback backup when an unreadable entry conflicts with a plain upsert
+  const noFakeBackupCalls: Array<{ url: string; method: string; body?: string }> = []
+  const noFakeBackupRes = await upsertVercelEnvVarPrivate({
+    fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method || 'GET').toUpperCase()
+      noFakeBackupCalls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined })
+      if (method === 'GET' && url.includes('/v9/projects/')) {
+        return new Response(
+          JSON.stringify({
+            envs: [
+              {
+                id: 'env_write_only_1',
+                key: 'APP_URL',
+                type: 'sensitive',
+                target: ['production'],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response(JSON.stringify({ error: { message: 'Conflict' } }), { status: 400 })
+    }) as typeof fetch,
+    token: 'vercel-test-tok',
+    projectRef: 'eggy-web',
+    key: 'APP_URL',
+    value: 'https://new.eggy.example',
+    targets: ['production'],
+  })
+  assert.equal(noFakeBackupRes.ok, false)
+  assert.equal(noFakeBackupCalls.some((c) => c.method === 'DELETE'), false)
+
   // Scaffolding emits eggy/SECRET_ENV_POLICY.md & eggy/scaffolding/secret-env-policy.ts
   const cfg = createDefaultUserConfiguration('fullstack')
   const artifacts = generateAllConfigurationArtifacts(cfg)
@@ -5359,6 +5392,45 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               env: { PATH: noNodePath, HOME: process.env.HOME || hashBootDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
             })
           }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+
+          // Escaped double-quote in BACKOFFICE_STAFF_STORE_PATH="data/staff\".json" resolves identically in bootstrap, Node hook, no-Node hook, and verify-security.mjs, and ./!data in .dockerignore fails closed
+          writeFileSync(
+            join(hashBootDir, '.env'),
+            'BACKOFFICE_STAFF_STORE_PATH="data/staff\\".json" # quoted\n',
+            'utf8'
+          )
+          writeFileSync(join(hashBootDir, 'Dockerfile'), 'FROM node:24-alpine\n', 'utf8')
+          writeFileSync(join(hashBootDir, '.dockerignore'), 'data\n./!data\n', 'utf8')
+          assert.throws(() => {
+            execFileSync(process.execPath, [hashBootScript, '--email', 'owner@acme.example'], {
+              cwd: hashBootDir,
+              stdio: 'pipe',
+            })
+          }, /does not exclude/)
+          writeFileSync(join(hashBootDir, '.dockerignore'), 'data\n', 'utf8')
+          execFileSync(process.execPath, [hashBootScript, '--email', 'owner@acme.example'], {
+            cwd: hashBootDir,
+            stdio: 'pipe',
+          })
+          assert.equal(existsSync(join(hashBootDir, 'data', 'staff".json')), true)
+          execFileSync('git', ['reset'], { cwd: hashBootDir, stdio: 'pipe' })
+          execFileSync('git', ['add', '-f', 'data/staff".json'], { cwd: hashBootDir, stdio: 'pipe' })
+          assert.throws(() => {
+            execFileSync(hashHookPath, [], {
+              cwd: hashBootDir,
+              stdio: 'pipe',
+              env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+            })
+          }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+          assert.throws(() => {
+            execFileSync(hashHookPath, [], {
+              cwd: hashBootDir,
+              stdio: 'pipe',
+              env: { PATH: noNodePath, HOME: process.env.HOME || hashBootDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+            })
+          }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+          rmSync(join(hashBootDir, 'Dockerfile'), { force: true })
+          rmSync(join(hashBootDir, '.dockerignore'), { force: true })
         }
         rmSync(join(hashBootDir, '.env'), { force: true })
         writeFileSync(
