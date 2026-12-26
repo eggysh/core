@@ -6450,6 +6450,143 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
             assert.match(readFileSync(boProdLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
             assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
             assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
+
+            // Stage-specific dev/prod credentials must never leak from .env.development.local into shared .env.local or shadow .env.production
+            const splitDir = mkdtempSync(join(tmpdir(), 'eggy-core-prov-split-'))
+            try {
+              mkdirSync(join(splitDir, 'scripts'), { recursive: true })
+              mkdirSync(join(splitDir, 'apps', 'backoffice'), { recursive: true })
+              const splitProvPath = join(splitDir, 'scripts', 'provision-backoffice.mjs')
+              writeFileSync(
+                splitProvPath,
+                boScaffoldMod.buildBackofficeProvisionScriptMjs({
+                  brandName: 'Acme',
+                  repoName: 'acme-app',
+                  backofficeOrigin: 'https://backoffice.acme.example',
+                }),
+                'utf8'
+              )
+              const splitBoDevLocal = join(splitDir, 'apps', 'backoffice', '.env.development.local')
+              const splitBoProd = join(splitDir, 'apps', 'backoffice', '.env.production')
+              const splitBoLocal = join(splitDir, 'apps', 'backoffice', '.env.local')
+              writeFileSync(
+                join(splitDir, '.env'),
+                'BACKOFFICE_OWNER_EMAIL=root-default@acme.example\n',
+                'utf8'
+              )
+              writeFileSync(
+                splitBoDevLocal,
+                [
+                  'BACKOFFICE_OWNER_EMAIL=dev-owner@acme.example',
+                  'BACKOFFICE_OWNER_PASSWORD_HASH=scrypt$16384$8$1$devsalt$devhash',
+                ].join('\n') + '\n',
+                'utf8'
+              )
+              writeFileSync(
+                splitBoProd,
+                [
+                  'BACKOFFICE_OWNER_EMAIL=prod-owner@acme.example',
+                  'BACKOFFICE_OWNER_PASSWORD_HASH=scrypt$16384$8$1$prodsalt$prodhash',
+                ].join('\n') + '\n',
+                'utf8'
+              )
+              const splitEnv = { ...cleanProvEnv }
+              delete splitEnv.NODE_ENV
+              delete splitEnv.BACKOFFICE_OWNER_EMAIL
+              delete splitEnv.BACKOFFICE_SUPERADMIN_EMAILS
+              delete splitEnv.BACKOFFICE_OWNER_PASSWORD_HASH
+              delete splitEnv.BACKOFFICE_OWNER_TOTP_SECRET_HEX
+              delete splitEnv.BACKOFFICE_OWNER_ID
+              execFileSync(
+                process.execPath,
+                [splitProvPath, '--no-bootstrap-owner', '--no-vercel', '--json'],
+                { cwd: splitDir, stdio: 'pipe', env: splitEnv }
+              )
+              const sharedLocalContent = readFileSync(splitBoLocal, 'utf8')
+              assert.doesNotMatch(
+                sharedLocalContent,
+                /dev-owner@acme\.example|root-default@acme\.example|devsalt|devhash/,
+                'development-only or root-default credentials must never be copied into shared apps/backoffice/.env.local when .env.production overrides them'
+              )
+              assert.doesNotMatch(
+                sharedLocalContent,
+                /^BACKOFFICE_OWNER_EMAIL=/m,
+                'shared apps/backoffice/.env.local must not shadow stage-specific BACKOFFICE_OWNER_EMAIL in .env.production'
+              )
+              assert.doesNotMatch(
+                sharedLocalContent,
+                /^BACKOFFICE_OWNER_PASSWORD_HASH=/m,
+                'shared apps/backoffice/.env.local must not shadow stage-specific BACKOFFICE_OWNER_PASSWORD_HASH in .env.production'
+              )
+
+              // --vercel resolves production owner email BEFORE bootstrapping and syncs matching prod credentials to Vercel
+              const splitBootPath = join(splitDir, 'scripts', 'bootstrap-backoffice-owner.mjs')
+              writeFileSync(
+                splitBootPath,
+                boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+                  brandName: 'Acme',
+                  backofficeOrigin: 'https://backoffice.acme.example',
+                }),
+                'utf8'
+              )
+              const capturedVercelFile = join(splitDir, 'captured-vercel.json')
+              const vercelFetchPreload = join(splitDir, 'vercel-fetch-mock.mjs')
+              writeFileSync(
+                vercelFetchPreload,
+                [
+                  "import { writeFileSync } from 'node:fs'",
+                  'const synced = {}',
+                  'globalThis.fetch = async (url, init) => {',
+                  "  if (String(url).startsWith('https://api.vercel.com/')) {",
+                  "    const body = JSON.parse(String(init?.body || '{}'))",
+                  '    synced[body.key] = body.value',
+                  `    writeFileSync(${JSON.stringify(capturedVercelFile)}, JSON.stringify(synced), 'utf8')`,
+                  "    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                  '  }',
+                  "  return new Response('{}', { status: 200 })",
+                  '}',
+                ].join('\n') + '\n',
+                'utf8'
+              )
+              const vercelProvOut = execFileSync(
+                process.execPath,
+                ['--import', pathToFileURL(vercelFetchPreload).href, splitProvPath, '--vercel', '--json'],
+                {
+                  cwd: splitDir,
+                  encoding: 'utf8',
+                  env: {
+                    ...splitEnv,
+                    VERCEL_TOKEN: 'vtok_split_test',
+                    UPSTASH_REDIS_REST_URL: '',
+                    UPSTASH_REDIS_REST_TOKEN: '',
+                    RESEND_API_KEY: '',
+                  },
+                }
+              )
+              const vercelProvSummary = JSON.parse(vercelProvOut.trim()) as {
+                ownerEmail?: string
+                ownerBootstrapped?: boolean
+              }
+              assert.equal(vercelProvSummary.ownerBootstrapped, true)
+              assert.equal(vercelProvSummary.ownerEmail, 'prod-owner@acme.example')
+              const ownerEnvAfterSplitBoot = readFileSync(
+                join(splitDir, '.env.backoffice-owner.local'),
+                'utf8'
+              )
+              assert.match(ownerEnvAfterSplitBoot, /^BACKOFFICE_OWNER_EMAIL=prod-owner@acme\.example$/m)
+              const bootedHash =
+                /^BACKOFFICE_OWNER_PASSWORD_HASH=(.+)$/m.exec(ownerEnvAfterSplitBoot)?.[1]?.trim() || ''
+              assert.ok(bootedHash.startsWith('scrypt$'))
+              const syncedVercel = JSON.parse(readFileSync(capturedVercelFile, 'utf8')) as Record<string, string>
+              assert.equal(syncedVercel.BACKOFFICE_OWNER_EMAIL, 'prod-owner@acme.example')
+              assert.equal(
+                syncedVercel.BACKOFFICE_OWNER_PASSWORD_HASH,
+                bootedHash,
+                'Vercel sync must use the freshly bootstrapped hash bound to prod-owner@acme.example'
+              )
+            } finally {
+              rmSync(splitDir, { recursive: true, force: true })
+            }
           } finally {
             rmSync(provReconcileDir, { recursive: true, force: true })
           }
