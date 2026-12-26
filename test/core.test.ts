@@ -3901,9 +3901,8 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   assert.equal(unrestorableNarrowRes.ok, false)
   assert.equal(unrestorableNarrowCalls.some((r) => r.method === 'PATCH' || r.method === 'DELETE'), false)
 
-  // Non-production sensitive entry (['preview', 'development']) narrows to ['development'] for Preview-only update and restores via version-checked PATCH on failure
+  // Non-production write-only sensitive entry (['preview', 'development']) fails closed (409) before mutating because value cannot be safely restored on rollback
   const nonProdSensCalls: Array<{ url: string; method: string; body?: string }> = []
-  let nonProdNarrowed = false
   const nonProdSensFailRes = await upsertVercelEnvVarPrivate({
     token: 'vtok_test',
     projectRef: 'prj_test',
@@ -3922,26 +3921,22 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
                 id: 'env_sens_nonprod',
                 key: 'AUTH_SECRET',
                 type: 'sensitive',
-                target: nonProdNarrowed ? ['development'] : ['preview', 'development'],
-                updatedAt: 1700001111,
+                target: ['preview', 'development'],
               },
             ],
           }),
           { status: 200 }
         )
       }
-      if (m === 'PATCH') {
-        nonProdNarrowed = !nonProdNarrowed
-        return new Response(JSON.stringify({ id: 'env_sens_nonprod', updatedAt: 1700001111 }), { status: 200 })
-      }
       return new Response(JSON.stringify({ error: { message: 'Temporary outage' } }), { status: 503 })
     },
   })
   assert.equal(nonProdSensFailRes.ok, false)
+  assert.equal(nonProdSensFailRes.status, 409)
   assert.equal(
-    nonProdSensCalls.filter((r) => r.method === 'PATCH').length,
-    2,
-    'non-production sensitive narrowing must narrow via PATCH and restore targets via version-checked PATCH on failure'
+    nonProdSensCalls.filter((r) => r.method === 'PATCH' || r.method === 'DELETE').length,
+    0,
+    'write-only sensitive entry must fail closed before mutating when safe value restoration is unavailable'
   )
 
   // Anthropic & OpenAI provider keys must be classified as sensitive even under explicit/forced plain keys
