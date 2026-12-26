@@ -8265,16 +8265,69 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     pairedStateFile,
                     JSON.stringify({
                       envs: [
-                        { id: 'env_legacy_sens_u', key: 'UPSTASH_REDIS_REST_URL', type: 'sensitive', target: ['production'], updatedAt: 401 },
+                        { id: 'env_legacy_sens_u', key: 'UPSTASH_REDIS_REST_URL', type: 'sensitive', value: distinctNonProdUrl, target: ['production'], updatedAt: 401 },
                         { id: 'env_legacy_sens_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production'], updatedAt: 402 },
                       ],
                     }),
                     'utf8'
                   )
+                  // Without a recoverable prior pair, rotating an unreadable sensitive URL must fail closed before mutating either binding
+                  await assert.rejects(
+                    runPairedProvAsync(
+                      process.execPath,
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      { cwd: pairedSyncDir, encoding: 'utf8', env: cleanPairedEnv }
+                    ),
+                    /Refusing to rotate unreadable sensitive 'UPSTASH_REDIS_REST_URL'.*without a recoverable prior pair/
+                  )
+                  const afterRefusedSens = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                    envs: Array<{ key: string; value?: string; updatedAt?: number }>
+                  }
+                  assert.equal(
+                    afterRefusedSens.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.updatedAt,
+                    401,
+                    'unrecoverable sensitive URL rotation refusal must leave existing URL untouched'
+                  )
+
+                  // With a validated recoverable prior pair, rejected token PATCH restores the prior URL onto the sensitive binding
+                  await assert.rejects(
+                    runPairedProvAsync(
+                      process.execPath,
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      {
+                        cwd: pairedSyncDir,
+                        encoding: 'utf8',
+                        env: {
+                          ...cleanPairedEnv,
+                          UPSTASH_PREVIOUS_REDIS_REST_URL: distinctNonProdUrl,
+                          UPSTASH_PREVIOUS_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                          TEST_PLAIN_REJECT_TOK: '1',
+                        },
+                      }
+                    ),
+                    /Restored previous UPSTASH_REDIS_REST_URL/
+                  )
+                  const afterSensRollback = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                    envs: Array<{ key: string; value?: string }>
+                  }
+                  assert.equal(
+                    afterSensRollback.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.value,
+                    distinctNonProdUrl,
+                    'recoverable sensitive URL rotation must restore prior URL when token PATCH is rejected'
+                  )
+
                   await runPairedProvAsync(
                     process.execPath,
                     ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
-                    { cwd: pairedSyncDir, encoding: 'utf8', env: cleanPairedEnv }
+                    {
+                      cwd: pairedSyncDir,
+                      encoding: 'utf8',
+                      env: {
+                        ...cleanPairedEnv,
+                        UPSTASH_PREVIOUS_REDIS_REST_URL: distinctNonProdUrl,
+                        UPSTASH_PREVIOUS_REDIS_REST_TOKEN: 'distinct_nonprod_tok',
+                      },
+                    }
                   )
                   const afterSensMig = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
                     envs: Array<{ key: string; type: string; value?: string; target: string[] }>
@@ -8294,6 +8347,42 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     join(pairedSyncDir, '.env'),
                     `UPSTASH_REDIS_REST_URL=${distinctNonProdUrl}\nUPSTASH_REDIS_REST_TOKEN=distinct_nonprod_tok\n`,
                     'utf8'
+                  )
+
+                  // Shared rescoped URL + existing Production token: when replacement token PATCH is rejected, replacement URL is deleted AND rescoped targets are restored
+                  writeFileSync(
+                    pairedStateFile,
+                    JSON.stringify({
+                      envs: [
+                        { id: 'env_shared_rescope_u', key: 'UPSTASH_REDIS_REST_URL', type: 'plain', value: distinctNonProdUrl, target: ['production', 'preview', 'development'], updatedAt: 451 },
+                        { id: 'env_prev_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['preview', 'development'], updatedAt: 452 },
+                        { id: 'env_prod_only_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production'], updatedAt: 453 },
+                      ],
+                    }),
+                    'utf8'
+                  )
+                  await assert.rejects(
+                    runPairedProvAsync(
+                      process.execPath,
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      {
+                        cwd: pairedSyncDir,
+                        encoding: 'utf8',
+                        env: {
+                          ...cleanPairedEnv,
+                          TEST_PLAIN_REJECT_TOK: '1',
+                        },
+                      }
+                    ),
+                    /Rolled back newly written UPSTASH_REDIS_REST_URL\. Restored rescoped target bindings\./
+                  )
+                  const afterSharedRescopeRollback = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                    envs: Array<{ id: string; target: string[] }>
+                  }
+                  assert.deepEqual(
+                    afterSharedRescopeRollback.envs.find((e) => e.id === 'env_shared_rescope_u')?.target,
+                    ['production', 'preview', 'development'],
+                    'rescoped shared URL binding must be restored to include production when replacement pair fails'
                   )
                   writeFileSync(
                     pairedStateFile,
