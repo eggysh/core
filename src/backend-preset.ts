@@ -851,7 +851,7 @@ function resolveDockerignoreConfiguredStaffStoreRelPath(
     }
   }
   if (
-    /[\r\n*?[\]\\]/.test(relCandidate) ||
+    /[\r\n*?[\]\\^]/.test(relCandidate) ||
     relCandidate.startsWith('!') ||
     relCandidate.startsWith('#') ||
     relCandidate.trim() !== relCandidate

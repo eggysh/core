@@ -4032,7 +4032,9 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(authRoute, /verifyAndCompleteStaffMfaChallenge\(rawChallenge, code\)/)
     assert.match(authRoute, /verification\.status === 'locked'/)
     assert.match(authRoute, /deliverBackofficePhoneOtp\(pendingStaff, channel, code\)/)
-    assert.match(authRoute, /createStaffSessionId\(verification\.staffId, \{ mfaVerified: true \}\)/)
+    assert.match(authRoute, /revalidateVerifiedStaffSessionId\(sid, verification\.staffId\)/)
+    assert.equal(authRoute.includes('createStaffSessionId(verification.staffId'), false)
+    assert.equal(authRoute.includes('createStaffSessionId(verifiedStaff.id'), false)
     assert.match(authRoute, /confirmBackofficePhoneEnrollment\(rawEnroll, targetStaff\.id, code, \{/)
     assert.match(authRoute, /result\.status === 'auth_stale'/)
 
@@ -4271,7 +4273,8 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   )
   assert.ok(preReserveIdx > 0 && reserveIdx > preReserveIdx, 'Recovery receipt must be checked before reserve')
   assert.ok(
-    authRoute.includes('verification.sessionId ?? createStaffSessionId(verification.staffId, { mfaVerified: true })')
+    authRoute.includes('revalidateVerifiedStaffSessionId(sid, verification.staffId)') &&
+      authRoute.includes('revalidateVerifiedStaffSessionId(sid, verifiedStaff.id)')
   )
 
   // 3. excludeCredentials declared on SecurityTab optData type
@@ -6886,6 +6889,257 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               } finally {
                 rmSync(localDevOnlyDir, { recursive: true, force: true })
               }
+
+              // Caret '^' paths/rules must fail closed in buildBackendDockerignoreContent and verify-security.mjs
+              const { buildBackendDockerignoreContent } = await import('../src/backend-preset.ts')
+              assert.throws(
+                () =>
+                  buildBackendDockerignoreContent({
+                    backofficeStaffStorePaths: ['data^/staff.json'],
+                    contextRoot: splitDir,
+                  }),
+                /cannot be safely represented in \.dockerignore/
+              )
+              const caretDir = mkdtempSync(join(tmpdir(), 'eggy-core-caret-dockerignore-'))
+              try {
+                mkdirSync(join(caretDir, 'scripts'), { recursive: true })
+                const { buildVerifySecurityScriptMjs } = await import('../src/blueprints/autopilot-and-tests.ts')
+                writeFileSync(join(caretDir, 'scripts', 'verify-security.mjs'), buildVerifySecurityScriptMjs(), 'utf8')
+                writeFileSync(join(caretDir, 'Dockerfile'), 'FROM node:24-alpine\n', 'utf8')
+                writeFileSync(join(caretDir, '.dockerignore'), 'data^/*\n', 'utf8')
+                writeFileSync(join(caretDir, '.env'), 'BACKOFFICE_STAFF_STORE_PATH=data^/staff.json\n', 'utf8')
+                assert.throws(() => {
+                  execFileSync(process.execPath, [join(caretDir, 'scripts', 'verify-security.mjs')], {
+                    cwd: caretDir,
+                    encoding: 'utf8',
+                    stdio: 'pipe',
+                  })
+                }, 'caret-bearing BACKOFFICE_STAFF_STORE_PATH / wildcard rule must fail closed')
+              } finally {
+                rmSync(caretDir, { recursive: true, force: true })
+              }
+
+              // Production Upstash bootstrap: persist pending credentials before EVAL, recover on retry, ignore retired bo_owner_01 tombstones, and never leak Upstash-seeded creds into shared .env or apps/backoffice/.env.local
+              const upstashBootDir = mkdtempSync(join(tmpdir(), 'eggy-core-upstash-pending-'))
+              const upstashState = {
+                accounts: {} as Record<string, string>,
+                removed: [] as string[],
+                revoked: {} as Record<string, string>,
+                webauthn: {} as Record<string, string>,
+                failEvalOnce: true,
+              }
+              const { createServer } = await import('node:http')
+              const { execFile } = await import('node:child_process')
+              const { promisify } = await import('node:util')
+              const execFileAsync = promisify(execFile)
+              const upstashMockServer = createServer((req, res) => {
+                const chunks: Buffer[] = []
+                req.on('data', (c) => chunks.push(Buffer.from(c)))
+                req.on('end', () => {
+                  const rawBody = Buffer.concat(chunks).toString('utf8')
+                  res.setHeader('Content-Type', 'application/json')
+                  if (req.url === '/pipeline') {
+                    res.end(
+                      JSON.stringify([
+                        { result: Object.entries(upstashState.accounts).flat() },
+                        { result: upstashState.removed },
+                        { result: Object.entries(upstashState.revoked).flat() },
+                        { result: null },
+                        { result: Object.entries(upstashState.webauthn).flat() },
+                      ])
+                    )
+                    return
+                  }
+                  const parsed = JSON.parse(rawBody) as unknown[]
+                  if (parsed[0] === 'EVAL') {
+                    const payload = String(parsed[8] ?? '')
+                    upstashState.accounts.bo_owner_01 = payload
+                    if (upstashState.failEvalOnce) {
+                      upstashState.failEvalOnce = false
+                      res.statusCode = 502
+                      res.end(JSON.stringify({ error: 'simulated post-commit gateway timeout' }))
+                      return
+                    }
+                    res.end(JSON.stringify({ result: 'OK' }))
+                    return
+                  }
+                  res.end(JSON.stringify({ result: 'OK' }))
+                })
+              })
+              await new Promise<void>((resolveListen) => upstashMockServer.listen(0, '127.0.0.1', resolveListen))
+              const upstashAddr = upstashMockServer.address()
+              const upstashUrl = `http://127.0.0.1:${typeof upstashAddr === 'object' && upstashAddr ? upstashAddr.port : 0}`
+              try {
+                mkdirSync(join(upstashBootDir, 'scripts'), { recursive: true })
+                mkdirSync(join(upstashBootDir, 'apps', 'backoffice'), { recursive: true })
+                const upstashBootScript = join(upstashBootDir, 'scripts', 'bootstrap-backoffice-owner.mjs')
+                const upstashProvScript = join(upstashBootDir, 'scripts', 'provision-backoffice.mjs')
+                writeFileSync(
+                  upstashBootScript,
+                  boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+                    brandName: 'Acme',
+                    backofficeOrigin: 'https://backoffice.acme.example',
+                  }),
+                  'utf8'
+                )
+                writeFileSync(
+                  upstashProvScript,
+                  boScaffoldMod.buildBackofficeProvisionScriptMjs({
+                    brandName: 'Acme',
+                    repoName: 'acme-app',
+                    backofficeOrigin: 'https://backoffice.acme.example',
+                  }),
+                  'utf8'
+                )
+                // Attempt 1: Redis commits bo_owner_01, then simulated 502 response fails bootstrap; pending credentials file must already be durable on disk
+                await assert.rejects(
+                  execFileAsync(
+                    process.execPath,
+                    [upstashBootScript, '--production', '--email', 'founder@acme.example'],
+                    {
+                      cwd: upstashBootDir,
+                      encoding: 'utf8',
+                      env: {
+                        ...process.env,
+                        BACKOFFICE_STAFF_STORE_PATH: '',
+                        BACKOFFICE_OWNER_EMAIL: '',
+                        BACKOFFICE_OWNER_PASSWORD_HASH: '',
+                        BACKOFFICE_OWNER_ID: '',
+                        UPSTASH_REDIS_REST_URL: upstashUrl,
+                        UPSTASH_REDIS_REST_TOKEN: 'upstash_test_tok',
+                        RESEND_API_KEY: '',
+                      },
+                    }
+                  )
+                )
+                const pendingFileRaw = readFileSync(join(upstashBootDir, '.env.backoffice-owner.local'), 'utf8')
+                assert.match(pendingFileRaw, /# eggy-upstash-bootstrap-state: pending/)
+                const recoveredPw = /^BACKOFFICE_OWNER_TEMP_PASSWORD=(.+)$/m.exec(pendingFileRaw)?.[1]?.trim() || ''
+                assert.ok(recoveredPw.length >= 24)
+
+                // Attempt 2: retry reconciles the pending credentials against committed Upstash owner and clears pending marker while preserving exact password
+                const { stdout: retryOut } = await execFileAsync(
+                  process.execPath,
+                  [upstashBootScript, '--production', '--email', 'founder@acme.example'],
+                  {
+                    cwd: upstashBootDir,
+                    encoding: 'utf8',
+                    env: {
+                      ...process.env,
+                      BACKOFFICE_STAFF_STORE_PATH: '',
+                      BACKOFFICE_OWNER_EMAIL: '',
+                      BACKOFFICE_OWNER_PASSWORD_HASH: '',
+                      BACKOFFICE_OWNER_ID: '',
+                      UPSTASH_REDIS_REST_URL: upstashUrl,
+                      UPSTASH_REDIS_REST_TOKEN: 'upstash_test_tok',
+                      RESEND_API_KEY: '',
+                    },
+                  }
+                )
+                const retrySummary = JSON.parse(retryOut.trim()) as { mustChangePassword?: boolean; reusedExistingUpstashOwner?: boolean }
+                assert.equal(retrySummary.mustChangePassword, true)
+                assert.equal(retrySummary.reusedExistingUpstashOwner, undefined)
+                const finalizedRaw = readFileSync(join(upstashBootDir, '.env.backoffice-owner.local'), 'utf8')
+                assert.doesNotMatch(finalizedRaw, /# eggy-upstash-bootstrap-state: pending/)
+                assert.equal(
+                  /^BACKOFFICE_OWNER_TEMP_PASSWORD=(.+)$/m.exec(finalizedRaw)?.[1]?.trim(),
+                  recoveredPw
+                )
+
+                // Attempt 3: established owner rerun reuses without rotating or modifying file
+                const { stdout: reuseOut } = await execFileAsync(
+                  process.execPath,
+                  [upstashBootScript, '--production', '--email', 'founder@acme.example'],
+                  {
+                    cwd: upstashBootDir,
+                    encoding: 'utf8',
+                    env: {
+                      ...process.env,
+                      BACKOFFICE_STAFF_STORE_PATH: '',
+                      BACKOFFICE_OWNER_EMAIL: '',
+                      BACKOFFICE_OWNER_PASSWORD_HASH: '',
+                      BACKOFFICE_OWNER_ID: '',
+                      UPSTASH_REDIS_REST_URL: upstashUrl,
+                      UPSTASH_REDIS_REST_TOKEN: 'upstash_test_tok',
+                      RESEND_API_KEY: '',
+                    },
+                  }
+                )
+                assert.equal((JSON.parse(reuseOut.trim()) as { reusedExistingUpstashOwner?: boolean }).reusedExistingUpstashOwner, true)
+
+                // Active-only owner detection in Upstash: retired bo_owner_01 tombstone must NOT reject active custom-ID owner bo_ceo
+                const ceoHash = /^BACKOFFICE_OWNER_PASSWORD_HASH=(.+)$/m.exec(finalizedRaw)?.[1]?.trim() || ''
+                upstashState.accounts = {
+                  bo_ceo: JSON.stringify({
+                    id: 'bo_ceo',
+                    email: 'founder@acme.example',
+                    role: 'superadmin',
+                    passwordHash: ceoHash,
+                    totpSecretHex: 'a'.repeat(40),
+                    totpEnabled: false,
+                  }),
+                }
+                upstashState.removed = ['bo_owner_01']
+                rmSync(join(upstashBootDir, '.env.backoffice-owner.local'), { force: true })
+                const { stdout: ceoReuseOut } = await execFileAsync(
+                  process.execPath,
+                  [upstashBootScript, '--production', '--email', 'founder@acme.example'],
+                  {
+                    cwd: upstashBootDir,
+                    encoding: 'utf8',
+                    env: {
+                      ...process.env,
+                      BACKOFFICE_STAFF_STORE_PATH: '',
+                      BACKOFFICE_OWNER_EMAIL: '',
+                      BACKOFFICE_OWNER_PASSWORD_HASH: '',
+                      BACKOFFICE_OWNER_ID: '',
+                      UPSTASH_REDIS_REST_URL: upstashUrl,
+                      UPSTASH_REDIS_REST_TOKEN: 'upstash_test_tok',
+                      RESEND_API_KEY: '',
+                    },
+                  }
+                )
+                assert.equal((JSON.parse(ceoReuseOut.trim()) as { reusedExistingUpstashOwner?: boolean }).reusedExistingUpstashOwner, true)
+
+                // Provisioner with production-only Upstash must NOT copy Upstash-seeded owner hash/TOTP into shared .env or apps/backoffice/.env.local
+                writeFileSync(join(upstashBootDir, '.env.backoffice-owner.local'), finalizedRaw, 'utf8')
+                writeFileSync(
+                  join(upstashBootDir, 'apps', 'backoffice', '.env.production.local'),
+                  `UPSTASH_REDIS_REST_URL=${upstashUrl}\nUPSTASH_REDIS_REST_TOKEN=upstash_test_tok\n`,
+                  'utf8'
+                )
+                execFileSync(
+                  process.execPath,
+                  [upstashProvScript, '--no-vercel', '--no-bootstrap-owner', '--email', 'founder@acme.example'],
+                  {
+                    cwd: upstashBootDir,
+                    encoding: 'utf8',
+                    env: {
+                      ...splitEnv,
+                      UPSTASH_REDIS_REST_URL: '',
+                      UPSTASH_REDIS_REST_TOKEN: '',
+                      BACKOFFICE_OWNER_PASSWORD_HASH: '',
+                      BACKOFFICE_OWNER_TOTP_SECRET_HEX: '',
+                      BACKOFFICE_OWNER_ID: '',
+                    },
+                  }
+                )
+                const sharedEnvAfterUpstash = readFileSync(join(upstashBootDir, '.env'), 'utf8')
+                const boLocalAfterUpstash = readFileSync(join(upstashBootDir, 'apps', 'backoffice', '.env.local'), 'utf8')
+                assert.doesNotMatch(sharedEnvAfterUpstash, /^BACKOFFICE_OWNER_PASSWORD_HASH=/m)
+                assert.doesNotMatch(sharedEnvAfterUpstash, /^BACKOFFICE_OWNER_TOTP_SECRET_HEX=/m)
+                assert.doesNotMatch(boLocalAfterUpstash, /^BACKOFFICE_OWNER_PASSWORD_HASH=/m)
+                assert.doesNotMatch(boLocalAfterUpstash, /^BACKOFFICE_OWNER_TOTP_SECRET_HEX=/m)
+              } finally {
+                await new Promise<void>((resolveClose) => upstashMockServer.close(() => resolveClose()))
+                rmSync(upstashBootDir, { recursive: true, force: true })
+              }
+
+              // Session revalidation must reject verified MFA/Passkey session if password or cutoff changes in the interim
+              assert.match(sessionServerSrc, /export async function revalidateVerifiedStaffSessionId/)
+              assert.match(sessionServerSrc, /ERR_PASSKEY_AUTH_STALE/)
+              assert.match(sessionServerSrc, /local sessionIssued = tonumber\(ARGV\[11\]\) or 0/)
+              assert.match(sessionServerSrc, /local sessionIssued = tonumber\(ARGV\[12\]\) or 0/)
             } finally {
               rmSync(splitDir, { recursive: true, force: true })
             }
