@@ -7913,32 +7913,65 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
 
               // Paired Upstash Vercel sync: validates bootstrap/Upstash before mutating Vercel, rejects unverified sensitive non-prod tokens, reconciles indeterminate writes forward, and checks revision ownership before rollback
               const pairedSyncDir = mkdtempSync(join(tmpdir(), 'eggy-paired-upstash-sync-'))
-              const pairedMockUpstash = createServer((req, res) => {
-                const chunks: Buffer[] = []
-                req.on('data', (c) => chunks.push(Buffer.from(c)))
-                req.on('end', () => {
-                  const auth = String(req.headers.authorization || '')
-                  res.setHeader('Content-Type', 'application/json')
-                  if (auth === 'Bearer invalid_tok') {
-                    res.statusCode = 401
-                    res.end(JSON.stringify({ error: 'Unauthorized' }))
-                    return
-                  }
-                  if (req.url === '/pipeline') {
-                    res.end(
-                      JSON.stringify([
-                        { result: [] },
-                        { result: [] },
-                        { result: [] },
-                        { result: null },
-                        { result: [] },
-                      ])
-                    )
-                    return
-                  }
-                  res.end(JSON.stringify({ result: 'OK' }))
-                })
-              })
+              const makeMockLeaseUpstashHandler = (rejectInvalidTok: boolean) => {
+                const kv = new Map<string, string>()
+                return (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
+                  const chunks: Buffer[] = []
+                  req.on('data', (c) => chunks.push(Buffer.from(c)))
+                  req.on('end', () => {
+                    const auth = String(req.headers.authorization || '')
+                    res.setHeader('Content-Type', 'application/json')
+                    if (rejectInvalidTok && auth === 'Bearer invalid_tok') {
+                      res.statusCode = 401
+                      res.end(JSON.stringify({ error: 'Unauthorized' }))
+                      return
+                    }
+                    if (req.url === '/pipeline') {
+                      res.end(
+                        JSON.stringify([
+                          { result: [] },
+                          { result: [] },
+                          { result: [] },
+                          { result: null },
+                          { result: [] },
+                        ])
+                      )
+                      return
+                    }
+                    let cmd: unknown[]
+                    try {
+                      cmd = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown[]
+                    } catch {
+                      cmd = []
+                    }
+                    const op = String(cmd[0] || '').toUpperCase()
+                    if (op === 'SET' && typeof cmd[1] === 'string' && typeof cmd[2] === 'string') {
+                      if (cmd.includes('NX') && kv.has(cmd[1])) {
+                        res.end(JSON.stringify({ result: null }))
+                        return
+                      }
+                      kv.set(cmd[1], cmd[2])
+                      res.end(JSON.stringify({ result: 'OK' }))
+                      return
+                    }
+                    if (op === 'GET' && typeof cmd[1] === 'string') {
+                      res.end(JSON.stringify({ result: kv.get(cmd[1]) ?? null }))
+                      return
+                    }
+                    if (op === 'EVAL' && typeof cmd[3] === 'string' && typeof cmd[4] === 'string') {
+                      if (kv.get(cmd[3]) === cmd[4]) {
+                        kv.delete(cmd[3])
+                        res.end(JSON.stringify({ result: 1 }))
+                      } else {
+                        res.end(JSON.stringify({ result: 0 }))
+                      }
+                      return
+                    }
+                    res.end(JSON.stringify({ result: 'OK' }))
+                  })
+                }
+              }
+              const pairedMockUpstash = createServer(makeMockLeaseUpstashHandler(true))
               await new Promise<void>((resolveListen) =>
                 pairedMockUpstash.listen(0, '127.0.0.1', resolveListen)
               )
@@ -8000,6 +8033,9 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     '        const urlRow = state.envs.find((e) => e.key === "UPSTASH_REDIS_REST_URL" && e.target.includes("production"))',
                     '        if (urlRow) { urlRow.value = "https://operator2-newer.upstash.io"; urlRow.updatedAt = 9999 }',
                     "        writeFileSync(stateFile, JSON.stringify(state), 'utf8')",
+                    "        return new Response(JSON.stringify({ error: { message: 'rejected' } }), { status: 422 })",
+                    '      }',
+                    '      if (process.env.TEST_PLAIN_REJECT_TOK === "1") {',
                     "        return new Response(JSON.stringify({ error: { message: 'rejected' } }), { status: 422 })",
                     '      }',
                     '    }',
@@ -8176,26 +8212,43 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   'rollback must NOT overwrite a newer URL published concurrently by another operator'
                 )
 
-                // 5) Legacy sensitive UPSTASH_REDIS_REST_URL binding + all-target ['production', 'preview', 'development'] binding migrate & rescope cleanly when distinct non-prod pair is provided
-                const distinctNonProdMockUpstash = createServer((req, res) => {
-                  req.resume()
-                  req.on('end', () => {
-                    res.setHeader('Content-Type', 'application/json')
-                    if (req.url === '/pipeline') {
-                      res.end(
-                        JSON.stringify([
-                          { result: [] },
-                          { result: [] },
-                          { result: [] },
-                          { result: null },
-                          { result: [] },
-                        ])
-                      )
-                      return
+                // Control case without concurrent operator update: verifyHeld returns stored leaseNonce and rollback restores old URL
+                writeFileSync(
+                  pairedStateFile,
+                  JSON.stringify({
+                    envs: [
+                      { id: 'env_prod_u', key: 'UPSTASH_REDIS_REST_URL', type: 'plain', value: 'https://old-prod-control.upstash.io', target: ['production'], updatedAt: 351 },
+                      { id: 'env_prod_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production'], updatedAt: 352 },
+                    ],
+                  }),
+                  'utf8'
+                )
+                await assert.rejects(
+                  runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    {
+                      cwd: pairedSyncDir,
+                      encoding: 'utf8',
+                      env: {
+                        ...cleanPairedEnv,
+                        TEST_PLAIN_REJECT_TOK: '1',
+                      },
                     }
-                    res.end(JSON.stringify({ result: 'OK' }))
-                  })
-                })
+                  ),
+                  /Restored previous UPSTASH_REDIS_REST_URL/
+                )
+                const afterControlRollback = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                  envs: Array<{ key: string; value?: string }>
+                }
+                assert.equal(
+                  afterControlRollback.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.value,
+                  'https://old-prod-control.upstash.io',
+                  'control case with held lease and matching revision must restore previous UPSTASH_REDIS_REST_URL'
+                )
+
+                // 5) Legacy sensitive UPSTASH_REDIS_REST_URL binding + all-target ['production', 'preview', 'development'] binding migrate & rescope cleanly when distinct non-prod pair is provided
+                const distinctNonProdMockUpstash = createServer(makeMockLeaseUpstashHandler(false))
                 await new Promise<void>((r) => distinctNonProdMockUpstash.listen(0, '127.0.0.1', r))
                 const distinctAddr = distinctNonProdMockUpstash.address()
                 const distinctNonProdUrl = `http://127.0.0.1:${typeof distinctAddr === 'object' && distinctAddr ? distinctAddr.port : 0}`
