@@ -5323,6 +5323,50 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
         assert.equal(existsSync(join(hashBootDir, 'data', 'staff # prod.json')), true)
         assert.equal(existsSync(join(hashBootDir, 'data', 'staff')), false)
 
+        // 10a. Unquoted BACKOFFICE_STAFF_STORE_PATH=data/staff.json#local truncates to data/staff.json and both Node & no-Node hooks reject staging it
+        rmSync(join(hashBootDir, 'apps', 'backoffice', '.env'), { force: true })
+        writeFileSync(
+          join(hashBootDir, '.env'),
+          'BACKOFFICE_STAFF_STORE_PATH=data/staff.json#local\n',
+          'utf8'
+        )
+        execFileSync(process.execPath, [hashBootScript, '--email', 'owner@acme.example'], {
+          cwd: hashBootDir,
+          stdio: 'pipe',
+        })
+        assert.equal(existsSync(join(hashBootDir, 'data', 'staff.json')), true)
+        assert.equal(existsSync(join(hashBootDir, 'data', 'staff.json#local')), false)
+        mkdirSync(join(hashBootDir, '.githooks'), { recursive: true })
+        const hashHookPath = join(hashBootDir, '.githooks', 'pre-commit')
+        writeFileSync(hashHookPath, buildPreCommitHookContent(['main', 'dev']), 'utf8')
+        chmodSync(hashHookPath, 0o755)
+        execFileSync('git', ['init', '-b', 'feat/hash-comment'], { cwd: hashBootDir, stdio: 'pipe' })
+        execFileSync('git', ['config', 'user.email', 'test@eggy.example'], { cwd: hashBootDir, stdio: 'pipe' })
+        execFileSync('git', ['config', 'user.name', 'Eggy Test'], { cwd: hashBootDir, stdio: 'pipe' })
+        execFileSync('git', ['add', '-f', 'data/staff.json'], { cwd: hashBootDir, stdio: 'pipe' })
+        assert.throws(() => {
+          execFileSync(hashHookPath, [], {
+            cwd: hashBootDir,
+            stdio: 'pipe',
+            env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+          })
+        }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+        if (process.platform !== 'win32') {
+          assert.throws(() => {
+            execFileSync(hashHookPath, [], {
+              cwd: hashBootDir,
+              stdio: 'pipe',
+              env: { PATH: noNodePath, HOME: process.env.HOME || hashBootDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+            })
+          }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+        }
+        rmSync(join(hashBootDir, '.env'), { force: true })
+        writeFileSync(
+          join(hashBootDir, 'apps', 'backoffice', '.env'),
+          'BACKOFFICE_STAFF_STORE_PATH="data/staff # prod.json"\n',
+          'utf8'
+        )
+
         // 10b. Bootstrap readDotEnv must NEVER load inactive-environment Upstash credentials (neither dev<-prod nor prod<-dev)
         writeFileSync(
           join(hashBootDir, '.env.production'),
