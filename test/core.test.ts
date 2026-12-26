@@ -4552,6 +4552,44 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
     assert.equal(existsSync(storePath), false)
     assert.equal(existsSync(ownerEnvPath), false)
 
+    // Same-owner Upstash reuse with rotated owner ID bo_owner_02 must preserve BACKOFFICE_OWNER_ID=bo_owner_02
+    upstashPipelineResponse = [
+      {
+        result: [
+          'bo_owner_02',
+          JSON.stringify({
+            id: 'bo_owner_02',
+            email: 'owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$aa$bb',
+            totpEnabled: true,
+            totpSecretHex: 'a'.repeat(40),
+          }),
+        ],
+      },
+      { result: [] },
+      { result: [] },
+      { result: null },
+      { result: [] },
+    ]
+    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
+      cwd: bootDir,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        UPSTASH_REDIS_REST_URL: upstashUrl,
+        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+        RESEND_API_KEY: '',
+      },
+    })
+    assert.equal(existsSync(storePath), false)
+    assert.match(
+      readFileSync(ownerEnvPath, 'utf8'),
+      /^BACKOFFICE_OWNER_ID=bo_owner_02$/m,
+      'Upstash reuse must preserve non-default Redis owner ID bo_owner_02 in .env.backoffice-owner.local'
+    )
+    rmSync(ownerEnvPath, { force: true })
+
     // 2. File-backed --production setup (without Upstash) succeeds and --production --reset retires prior owner password & P-256 passkey in the runtime
     await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
       cwd: bootDir,
@@ -5623,6 +5661,107 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               /ERR_PENDING_BOOTSTRAP_MARKER_UNREADABLE/
             )
             rmSync(commitMarkerPath, { force: true })
+
+            // 14b. Roll-forward commit marker restores missing required WebAuthn sidecar before clearing marker
+            const preservedWaPayload = `${JSON.stringify(
+              {
+                bo_owner_02: [
+                  {
+                    id: 'cred_keep_owner2',
+                    credentialId: 'cred_keep_owner2',
+                    label: 'Owner Passkey',
+                    publicKeySpkiBase64: 'abc',
+                    counter: 1,
+                    createdAt: '2026-01-01T00:00:00.000Z',
+                  },
+                ],
+              },
+              null,
+              2
+            )}\n`
+            rmSync(waDirObstacle, { force: true })
+            writeFileSync(customStorePath, committedStaffRaw, 'utf8')
+            writeFileSync(
+              commitMarkerPath,
+              JSON.stringify({
+                staffRaw: committedStaffRaw,
+                mfaRaw: committedMfaRaw,
+                ownerEnvRaw: committedOwnerEnvRaw,
+                webauthnRaw: null,
+                prunedStaffIds: [],
+                prevStaffRaw: `${committedStaffRaw}/*prev*/`,
+                prevMfaRaw: null,
+                prevOwnerEnvRaw: null,
+                prevWebauthnRaw: preservedWaPayload,
+              }),
+              'utf8'
+            )
+            await restartedSessMod.ensureStaffStateHydrated()
+            assert.equal(
+              existsSync(commitMarkerPath),
+              false,
+              'commit marker must be cleared only after restoring missing required WebAuthn sidecar'
+            )
+            assert.equal(
+              readFileSync(waDirObstacle, 'utf8'),
+              preservedWaPayload,
+              'missing required WebAuthn sidecar must be restored from expectedPostWa during roll-forward'
+            )
+
+            // 14c. Redis hydration evicts env-seeded bo_owner_01 placeholder when Redis holds rotated bo_owner_02 (CWE-287)
+            const prevUpstashUrl = process.env.UPSTASH_REDIS_REST_URL
+            const prevUpstashToken = process.env.UPSTASH_REDIS_REST_TOKEN
+            const prevOwnerIdEnv = process.env.BACKOFFICE_OWNER_ID
+            const prevFetch = globalThis.fetch
+            const isolatedRedisStore = join(sessDir, 'nonexistent-redis-cold-start.json')
+            process.env.BACKOFFICE_STAFF_STORE_PATH = isolatedRedisStore
+            process.env.BACKOFFICE_OWNER_EMAIL = 'owner@acme.example'
+            process.env.BACKOFFICE_OWNER_PASSWORD_HASH = seedOwner.passwordHash
+            delete process.env.BACKOFFICE_OWNER_ID
+            process.env.UPSTASH_REDIS_REST_URL = 'https://mock-upstash.acme.example'
+            process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token-123'
+            globalThis.fetch = (async () =>
+              new Response(
+                JSON.stringify([
+                  {
+                    result: [
+                      'bo_owner_02',
+                      JSON.stringify({
+                        ...seedOwner,
+                        id: 'bo_owner_02',
+                        email: 'owner@acme.example',
+                        totpEnabled: true,
+                        mustChangePassword: false,
+                      }),
+                    ],
+                  },
+                  { result: [] },
+                  { result: [] },
+                  { result: [] },
+                  { result: null },
+                  { result: [] },
+                ]),
+                { status: 200, headers: { 'content-type': 'application/json' } }
+              )) as typeof fetch
+            try {
+              const redisHydrateMod = (await import(`${pathToFileURL(tempSessionTs).href}?redisOwnerEvict=1`)) as {
+                ensureStaffStateHydrated: () => Promise<void>
+                getStaffAccountByEmail: (email: string) => { id: string; totpEnabled: boolean } | null
+              }
+              await redisHydrateMod.ensureStaffStateHydrated()
+              const hydratedOwner = redisHydrateMod.getStaffAccountByEmail('owner@acme.example')
+              assert.equal(hydratedOwner?.id, 'bo_owner_02', 'Redis owner bo_owner_02 must evict env-seeded bo_owner_01 placeholder')
+              assert.equal(hydratedOwner?.totpEnabled, true, 'Redis owner totpEnabled=true must not be bypassed by env-seeded placeholder')
+            } finally {
+              globalThis.fetch = prevFetch
+              process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
+              if (prevUpstashUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL
+              else process.env.UPSTASH_REDIS_REST_URL = prevUpstashUrl
+              if (prevUpstashToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN
+              else process.env.UPSTASH_REDIS_REST_TOKEN = prevUpstashToken
+              if (prevOwnerIdEnv === undefined) delete process.env.BACKOFFICE_OWNER_ID
+              else process.env.BACKOFFICE_OWNER_ID = prevOwnerIdEnv
+            }
           } finally {
             process.chdir(prevCwdForCrash)
           }
