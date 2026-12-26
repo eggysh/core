@@ -7327,7 +7327,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   "    if (method === 'GET' && u.includes('/v9/projects/') && u.includes('/env')) {",
                   '      const envs = process.env.TEST_CONFLICTING_COMBINED_UPSTASH === "1"',
                   "        ? [{ id: 'env_comb_upstash', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production', 'preview'] }]",
-                  "        : [{ id: 'env_stale_preview_upstash_url', key: 'UPSTASH_REDIS_REST_URL', type: 'sensitive', target: ['preview', 'development'] }, { id: 'env_stale_preview_upstash_tok', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['preview'] }]",
+                  "        : [{ id: 'env_distinct_preview_upstash_url', key: 'UPSTASH_REDIS_REST_URL', type: 'plain', value: 'https://preview-distinct.upstash.io', target: ['preview', 'development'] }, { id: 'env_distinct_preview_upstash_tok', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['preview', 'development'] }, ...synced.map((s, idx) => ({ id: 'env_synced_' + idx, key: s.key, value: s.value, type: s.type, target: s.target }))]",
                   "      return new Response(JSON.stringify({ envs }), { status: 200, headers: { 'content-type': 'application/json' } })",
                   '    }',
                   "    if (method === 'DELETE' && u.includes('/v9/projects/')) {",
@@ -7336,9 +7336,9 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   "      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })",
                   '    }',
                   "    const body = JSON.parse(String(init?.body || '{}'))",
-                  '    synced.push({ key: body.key, value: body.value, target: body.target })',
+                  '    synced.push({ key: body.key, value: body.value, type: body.type, target: body.target })',
                   `    writeFileSync(${JSON.stringify(capturedVercelFile)}, JSON.stringify(synced), 'utf8')`,
-                  "    return new Response(JSON.stringify({ ok: true, envs: [] }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                  "    return new Response(JSON.stringify({ ok: true, id: 'env_new_' + body.key, created: { id: 'env_new_' + body.key, key: body.key, type: body.type, target: body.target }, envs: [] }), { status: 200, headers: { 'content-type': 'application/json' } })",
                   '  }',
                   "  if (u.includes('/oauth/token')) {",
                   "    return new Response(JSON.stringify({ access_token: 'tok_ts' }), { status: 200, headers: { 'content-type': 'application/json' } })",
@@ -7408,13 +7408,10 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 syntheticDevTsSecret,
                 'preview/development Vercel sync must NOT receive .env.production secret'
               )
-              const deletedVercelUrls = JSON.parse(
-                readFileSync(capturedDeletedFile, 'utf8')
-              ) as string[]
-              assert.ok(
-                deletedVercelUrls.some((u) => u.endsWith('/env/env_stale_preview_upstash_url')) &&
-                  deletedVercelUrls.some((u) => u.endsWith('/env/env_stale_preview_upstash_tok')),
-                'stale non-production Upstash entries must be removed when hasDistinctNonProdUpstash is false'
+              assert.equal(
+                existsSync(capturedDeletedFile),
+                false,
+                'independently managed distinct non-production Upstash bindings must NOT be deleted when hasDistinctNonProdUpstash is false'
               )
               assert.throws(
                 () =>
@@ -7435,7 +7432,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                       },
                     }
                   ),
-                /Refusing to leave non-production Vercel targets bound to Upstash credentials/
+                /Refusing to leave non-production Vercel targets bound to production or unverified Upstash credentials/
               )
 
               // --no-vercel local provisioning uses active development precedence (.env.development.local) for bootstrap owner email
