@@ -8019,6 +8019,12 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     "    writeFileSync(stateFile, JSON.stringify(state), 'utf8')",
                     "    return new Response(JSON.stringify({ ok: true, id: rec.id, updatedAt: rec.updatedAt, created: rec }), { status: 200, headers: { 'content-type': 'application/json' } })",
                     '  }',
+                    "  if (m === 'DELETE') {",
+                    "    const id = decodeURIComponent(u.split('/env/')[1]?.split('?')[0] || '')",
+                    '    state.envs = state.envs.filter((e) => e.id !== id)',
+                    "    writeFileSync(stateFile, JSON.stringify(state), 'utf8')",
+                    "    return new Response(JSON.stringify({ id }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                    '  }',
                     "  return new Response('{}', { status: 200 })",
                     '}',
                   ].join('\n') + '\n',
@@ -8169,6 +8175,93 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   'https://operator2-newer.upstash.io',
                   'rollback must NOT overwrite a newer URL published concurrently by another operator'
                 )
+
+                // 5) Legacy sensitive UPSTASH_REDIS_REST_URL binding + all-target ['production', 'preview', 'development'] binding migrate & rescope cleanly when distinct non-prod pair is provided
+                const distinctNonProdMockUpstash = createServer((req, res) => {
+                  req.resume()
+                  req.on('end', () => {
+                    res.setHeader('Content-Type', 'application/json')
+                    if (req.url === '/pipeline') {
+                      res.end(
+                        JSON.stringify([
+                          { result: [] },
+                          { result: [] },
+                          { result: [] },
+                          { result: null },
+                          { result: [] },
+                        ])
+                      )
+                      return
+                    }
+                    res.end(JSON.stringify({ result: 'OK' }))
+                  })
+                })
+                await new Promise<void>((r) => distinctNonProdMockUpstash.listen(0, '127.0.0.1', r))
+                const distinctAddr = distinctNonProdMockUpstash.address()
+                const distinctNonProdUrl = `http://127.0.0.1:${typeof distinctAddr === 'object' && distinctAddr ? distinctAddr.port : 0}`
+                try {
+                  writeFileSync(
+                    pairedStateFile,
+                    JSON.stringify({
+                      envs: [
+                        { id: 'env_legacy_sens_u', key: 'UPSTASH_REDIS_REST_URL', type: 'sensitive', target: ['production'], updatedAt: 401 },
+                        { id: 'env_legacy_sens_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production'], updatedAt: 402 },
+                      ],
+                    }),
+                    'utf8'
+                  )
+                  await runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    { cwd: pairedSyncDir, encoding: 'utf8', env: cleanPairedEnv }
+                  )
+                  const afterSensMig = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                    envs: Array<{ key: string; type: string; value?: string; target: string[] }>
+                  }
+                  const migProdUrl = afterSensMig.envs.find(
+                    (e) => e.key === 'UPSTASH_REDIS_REST_URL' && e.target.includes('production')
+                  )
+                  assert.equal(migProdUrl?.type, 'plain', 'legacy sensitive UPSTASH_REDIS_REST_URL must migrate to plain')
+                  assert.equal(migProdUrl?.value, pairedUpstashUrl)
+
+                  writeFileSync(
+                    join(pairedSyncDir, '.env'),
+                    `UPSTASH_REDIS_REST_URL=${distinctNonProdUrl}\nUPSTASH_REDIS_REST_TOKEN=distinct_nonprod_tok\n`,
+                    'utf8'
+                  )
+                  writeFileSync(
+                    pairedStateFile,
+                    JSON.stringify({
+                      envs: [
+                        { id: 'env_all_u', key: 'UPSTASH_REDIS_REST_URL', type: 'plain', value: 'https://legacy-all.upstash.io', target: ['production', 'preview', 'development'], updatedAt: 501 },
+                        { id: 'env_all_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production', 'preview', 'development'], updatedAt: 502 },
+                      ],
+                    }),
+                    'utf8'
+                  )
+                  await runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    { cwd: pairedSyncDir, encoding: 'utf8', env: cleanPairedEnv }
+                  )
+                  const afterRescope = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                    envs: Array<{ key: string; value?: string; target: string[] }>
+                  }
+                  assert.equal(
+                    afterRescope.envs.find(
+                      (e) => e.key === 'UPSTASH_REDIS_REST_URL' && e.target.length === 1 && e.target[0] === 'production'
+                    )?.value,
+                    pairedUpstashUrl
+                  )
+                  assert.equal(
+                    afterRescope.envs.find(
+                      (e) => e.key === 'UPSTASH_REDIS_REST_URL' && e.target.includes('preview') && !e.target.includes('production')
+                    )?.value,
+                    distinctNonProdUrl
+                  )
+                } finally {
+                  await new Promise<void>((r) => distinctNonProdMockUpstash.close(() => r()))
+                }
               } finally {
                 await new Promise<void>((resolveClose) => pairedMockUpstash.close(() => resolveClose()))
                 rmSync(pairedSyncDir, { recursive: true, force: true })
