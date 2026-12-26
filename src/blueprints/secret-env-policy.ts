@@ -70,6 +70,7 @@ export interface UpsertVercelEnvPrivateParams {
   readonly forcePlain?: boolean
   readonly timeoutMs?: number
   readonly reconcileExisting?: boolean
+  readonly allowWriteOnlyTypeReplacement?: boolean
 }
 
 export interface UpsertVercelEnvPrivateResult {
@@ -78,6 +79,7 @@ export interface UpsertVercelEnvPrivateResult {
   readonly envType: VercelEnvVarType
   readonly targetGroups: string[][]
   readonly reconciledDeletedIds: string[]
+  readonly unrecoverableReplacedIds?: string[]
 }
 
 /**
@@ -421,10 +423,12 @@ async function upsertVercelEnvVarPrivateLocked(
   }
 
   const reconciledDeletedIds: string[] = []
+  const unrecoverableReplacedIds: string[] = []
+  const succeededTargets = new Set<string>()
   const patchedBackups: Array<{
     id: string
     key: string
-    originalValue: string | null
+    originalValue: string
     type: string
     strippedTargets: string[]
     gitBranch?: string
@@ -513,16 +517,18 @@ async function upsertVercelEnvVarPrivateLocked(
         group.some((t) => entryTargets.includes(t))
       )
       if (!overlapsWanted) continue
-      const exactGroupMatch =
-        entryCustomIds.length === 0 &&
-        targetGroups.some(
-          (group) =>
-            group.length === entryTargets.length && group.every((t) => entryTargets.includes(t))
-        )
+      const exactGroupMatch = targetGroups.some(
+        (group) =>
+          group.length === entryTargets.length && group.every((t) => entryTargets.includes(t))
+      )
       if (entry.type !== envType || !exactGroupMatch) {
         const unrequestedTargets = entryTargets.filter((t) => !wantedTargetSet.has(t))
-        if (unrequestedTargets.length > 0 || entryCustomIds.length > 0) {
+        if (unrequestedTargets.length > 0) {
           const priorValue = await readRestorableEntryValue(entry)
+          if (priorValue === null) {
+            await rollbackReconciledChanges(succeededTargets)
+            return { ok: false, status: 409 }
+          }
           const entryComment = typeof entry.comment === 'string' ? entry.comment : ''
           const patchPayload: Record<string, unknown> = { target: unrequestedTargets }
           if (entryCustomIds.length > 0) {
@@ -548,16 +554,52 @@ async function upsertVercelEnvVarPrivateLocked(
               signal: AbortSignal.timeout(timeoutMs),
             }
           ).catch(() => null)
-          if (patchRes && !patchRes.ok) {
+          if (!patchRes?.ok) {
             patchedBackups.pop()
+            await rollbackReconciledChanges(succeededTargets)
+            return { ok: false, status: patchRes?.status ?? 502 }
           }
           continue
         }
-        const backupValue = await readRestorableEntryValue(entry)
-        if (backupValue === null) {
+        if (
+          entry.type === envType &&
+          entryCustomIds.length === 0 &&
+          entryTargets.length > 0 &&
+          targetGroups.some((group) => entryTargets.every((t) => group.includes(t)))
+        ) {
           continue
         }
         const entryComment = typeof entry.comment === 'string' ? entry.comment : ''
+        const backupValue = await readRestorableEntryValue(entry)
+        if (backupValue === null) {
+          if (
+            params.allowWriteOnlyTypeReplacement === true &&
+            entry.type === 'sensitive' &&
+            envType === 'plain'
+          ) {
+            if (entryComment && !preservedComment) {
+              preservedComment = entryComment
+            }
+            const writeOnlyDelRes = await fetchImpl(
+              `${apiBase}/v9/projects/${projPath}/env/${encodeURIComponent(entry.id)}${teamQs}`,
+              {
+                method: 'DELETE',
+                headers,
+                redirect: 'error',
+                signal: AbortSignal.timeout(timeoutMs),
+              }
+            ).catch(() => null)
+            if (!writeOnlyDelRes?.ok) {
+              await rollbackReconciledChanges(succeededTargets)
+              return { ok: false, status: writeOnlyDelRes?.status ?? 502 }
+            }
+            reconciledDeletedIds.push(entry.id)
+            unrecoverableReplacedIds.push(entry.id)
+            continue
+          }
+          await rollbackReconciledChanges(succeededTargets)
+          return { ok: false, status: 409 }
+        }
         if (entryComment && !preservedComment) {
           preservedComment = entryComment
         }
@@ -581,9 +623,11 @@ async function upsertVercelEnvVarPrivateLocked(
             signal: AbortSignal.timeout(timeoutMs),
           }
         ).catch(() => null)
-        if (delRes && !delRes.ok) {
+        if (!delRes?.ok) {
           deletedBackups.pop()
           reconciledDeletedIds.pop()
+          await rollbackReconciledChanges(succeededTargets)
+          return { ok: false, status: delRes?.status ?? 502 }
         }
       }
     }
@@ -630,7 +674,6 @@ async function upsertVercelEnvVarPrivateLocked(
     }
 
     for (const p of patchedBackups) {
-      if (p.originalValue === null) continue
       const remainingStripped = p.strippedTargets.filter(
         (t) => !succeededTargets.has(t) && !allOccupiedTargets.has(t)
       )
@@ -697,20 +740,24 @@ async function upsertVercelEnvVarPrivateLocked(
     }
   }
 
+  const buildResult = (ok: boolean, status: number): UpsertVercelEnvPrivateResult => ({
+    ok,
+    status,
+    envType,
+    targetGroups,
+    reconciledDeletedIds,
+    ...(unrecoverableReplacedIds.length > 0
+      ? { unrecoverableReplacedIds }
+      : {}),
+  })
+
   if (params.reconcileExisting) {
     const snap = await reconcileConflictingEntries()
     if (!snap.ok) {
-      return {
-        ok: false,
-        status: snap.status,
-        envType,
-        targetGroups,
-        reconciledDeletedIds,
-      }
+      return buildResult(false, snap.status)
     }
   }
 
-  const succeededTargets = new Set<string>()
   let lastStatus = 200
   for (const body of payloads) {
     const url = `${apiBase}/v10/projects/${projPath}/env?upsert=true${teamAmpQs}`
@@ -744,13 +791,7 @@ async function upsertVercelEnvVarPrivateLocked(
     ) {
       const snap = await reconcileConflictingEntries()
       if (!snap.ok) {
-        return {
-          ok: false,
-          status: verdict.status,
-          envType,
-          targetGroups,
-          reconciledDeletedIds,
-        }
+        return buildResult(false, snap.status)
       }
       const retryRes = await fetchImpl(url, {
         method: 'POST',
@@ -822,26 +863,14 @@ async function upsertVercelEnvVarPrivateLocked(
       if (reconcileAttempted) {
         await rollbackReconciledChanges(succeededTargets)
       }
-      return {
-        ok: false,
-        status: lastStatus,
-        envType,
-        targetGroups,
-        reconciledDeletedIds,
-      }
+      return buildResult(false, lastStatus)
     }
     for (const t of body.target) {
       succeededTargets.add(t)
     }
   }
 
-  return {
-    ok: true,
-    status: lastStatus,
-    envType,
-    targetGroups,
-    reconciledDeletedIds,
-  }
+  return buildResult(true, lastStatus)
 }
 
 /**

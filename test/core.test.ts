@@ -3792,6 +3792,9 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     fetchFn: async (url, init) => {
       const m = String(init?.method || 'GET').toUpperCase()
       patchBodies.push({ url: String(url), method: m, body: init?.body ? String(init.body) : undefined })
+      if (m === 'GET' && String(url).includes('/v1/projects/')) {
+        return new Response(JSON.stringify({ id: 'env_combined_1', value: 'legacy_auth_secret' }), { status: 200 })
+      }
       if (m === 'GET') {
         return new Response(
           JSON.stringify({
@@ -3799,7 +3802,7 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
               {
                 id: 'env_combined_1',
                 key: 'AUTH_SECRET',
-                type: 'sensitive',
+                type: 'encrypted',
                 target: ['production', 'preview', 'development'],
               },
             ],
@@ -3815,6 +3818,72 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
   const patchReq = patchBodies.find((r) => r.method === 'PATCH')
   assert.ok(patchReq)
   assert.deepEqual(JSON.parse(patchReq.body || '{}'), { target: ['development'] })
+
+  // Custom environment IDs on a same-type exact-target sensitive entry must never trigger destructive target stripping, and unrestorable sensitive combined entries fail closed without mutating
+  const customEnvCalls: Array<{ url: string; method: string; body?: string }> = []
+  const customEnvSameTargetRes = await upsertVercelEnvVarPrivate({
+    token: 'vtok_test',
+    projectRef: 'prj_test',
+    key: 'AUTH_SECRET',
+    value: 's'.repeat(40),
+    targets: ['production'],
+    reconcileExisting: true,
+    fetchFn: async (url, init) => {
+      const m = String(init?.method || 'GET').toUpperCase()
+      customEnvCalls.push({ url: String(url), method: m, body: init?.body ? String(init.body) : undefined })
+      if (m === 'GET') {
+        return new Response(
+          JSON.stringify({
+            envs: [
+              {
+                id: 'env_prod_custom',
+                key: 'AUTH_SECRET',
+                type: 'sensitive',
+                target: ['production'],
+                customEnvironmentIds: ['ce_staging'],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    },
+  })
+  assert.equal(customEnvSameTargetRes.ok, true)
+  assert.equal(customEnvCalls.some((r) => r.method === 'PATCH' || r.method === 'DELETE'), false)
+
+  const unrestorableNarrowCalls: Array<{ url: string; method: string }> = []
+  const unrestorableNarrowRes = await upsertVercelEnvVarPrivate({
+    token: 'vtok_test',
+    projectRef: 'prj_test',
+    key: 'AUTH_SECRET',
+    value: 's'.repeat(40),
+    targets: ['preview'],
+    reconcileExisting: true,
+    fetchFn: async (url, init) => {
+      const m = String(init?.method || 'GET').toUpperCase()
+      unrestorableNarrowCalls.push({ url: String(url), method: m })
+      if (m === 'GET') {
+        return new Response(
+          JSON.stringify({
+            envs: [
+              {
+                id: 'env_sens_comb',
+                key: 'AUTH_SECRET',
+                type: 'sensitive',
+                target: ['preview', 'development'],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 })
+    },
+  })
+  assert.equal(unrestorableNarrowRes.ok, false)
+  assert.equal(unrestorableNarrowCalls.some((r) => r.method === 'PATCH' || r.method === 'DELETE'), false)
 
   // Anthropic & OpenAI provider keys must be classified as sensitive even under explicit/forced plain keys
   const { resolveVercelEnvType } = await import('../src/blueprints/secret-env-policy.ts')
