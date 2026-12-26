@@ -3754,7 +3754,7 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     repoName: 'acme',
     backofficeOrigin: 'https://backoffice.acme.example',
   })
-  assert.match(provSrc, /BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN:\s*allowCgnatAsn/)
+  assert.match(provSrc, /BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN:\s*generalAllowCgnat/)
 
   const bootDir = mkdtempSync(join(tmpdir(), 'eggy-core-bo-boot-'))
   try {
@@ -4021,14 +4021,17 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.match(sessionServer, /deliverBackofficePhoneOtp/)
     assert.match(sessionServer, /isStaffMfaAccountLocked/)
     assert.match(sessionServer, /verifyAndCompleteStaffMfaChallenge/)
-    assert.match(sessionServer, /export function createStaffSessionId\(staffId: string\): string/)
+    assert.match(
+      sessionServer,
+      /export function createStaffSessionId\(staffId: string, options\?: \{ mfaVerified\?: boolean \}\): string/
+    )
     assert.match(sessionServer, /authGuard\?: StaffAuthGuard/)
     assert.match(sessionServer, /status: 'auth_stale'/)
     assert.match(authRoute, /setBackofficeMfaChallengeCookie\(res, staff\)/)
     assert.match(authRoute, /verifyAndCompleteStaffMfaChallenge\(rawChallenge, code\)/)
     assert.match(authRoute, /verification\.status === 'locked'/)
     assert.match(authRoute, /deliverBackofficePhoneOtp\(pendingStaff, channel, code\)/)
-    assert.match(authRoute, /createStaffSessionId\(verification\.staffId\)/)
+    assert.match(authRoute, /createStaffSessionId\(verification\.staffId, \{ mfaVerified: true \}\)/)
     assert.match(authRoute, /confirmBackofficePhoneEnrollment\(rawEnroll, targetStaff\.id, code, \{/)
     assert.match(authRoute, /result\.status === 'auth_stale'/)
 
@@ -4266,7 +4269,9 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
     "const reservation = await runMfaAttemptOp('reserve', liveAccount.id, pending.challengeId)"
   )
   assert.ok(preReserveIdx > 0 && reserveIdx > preReserveIdx, 'Recovery receipt must be checked before reserve')
-  assert.ok(authRoute.includes('verification.sessionId ?? createStaffSessionId(verification.staffId)'))
+  assert.ok(
+    authRoute.includes('verification.sessionId ?? createStaffSessionId(verification.staffId, { mfaVerified: true })')
+  )
 
   // 3. excludeCredentials declared on SecurityTab optData type
   assert.ok(securityTab.includes("excludeCredentials?: Array<{ id: string; type?: 'public-key' }>"))
@@ -4294,13 +4299,13 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   )
   assert.ok(sessionServer.includes("elseif op == 'consume_phone_otp_challenge' then"))
 
-  // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + legacy alias compatibility + strictExactIp '1' forwarding (never template default '0')
+  // 7. CGNAT explicit process env '0'/'1' pass-through + scoped local file '0' withdrawal + legacy alias compatibility + strictExactIp '1' forwarding (never template default '0')
   assert.ok(provisionBackoffice.includes("explicitProcessCgnat === '0' || explicitProcessCgnat === '1'"))
-  assert.ok(provisionBackoffice.includes("allowCgnatAsn === '0'"))
-  assert.ok(provisionBackoffice.includes("strictExactIp === '0' || strictExactIp === '1'"))
+  assert.ok(provisionBackoffice.includes("prodAllowCgnat === '0' || prodAllowCgnat === '1'"))
+  assert.ok(provisionBackoffice.includes("prodStrictExactIp === '0' || prodStrictExactIp === '1'"))
   assert.ok(
     provisionBackoffice.includes(
-      "pick('BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN', 'EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN')"
+      "'BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN',\n    'EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN'"
     )
   )
 
@@ -4464,6 +4469,7 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
     // 1. Both local AND --production / --reset invocations MUST reject when active Upstash credentials are configured (zero Redis requests, zero local file mutations)
     for (const [cmdScript, cmdArgs, extraEnv] of [
       [scriptPath, ['--email', 'owner@acme.example'], {}],
+      [scriptPath, ['--production', '--email', 'owner@acme.example'], {}],
       [scriptPath, ['--production', '--email', 'owner@acme.example', '--reset'], {}],
       [provScriptPath, ['--no-vercel', '--email', 'owner@acme.example'], {}],
       [
@@ -4491,220 +4497,6 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
     assert.equal(redisRequestCount, 0, 'rejected bootstrap invocations must never contact Upstash Redis')
     assert.equal(existsSync(storePath), false, 'rejected bootstrap must not write local staff store')
     assert.equal(existsSync(ownerEnvPath), false, 'rejected bootstrap must not write owner env')
-
-    // 1b. Production bootstrap WITHOUT --reset succeeds in Redis-aware mode when Upstash is empty (writes only .env.backoffice-owner.local, never local staff store), and rejects owner replacement when Upstash is populated with another owner
-    const upstashProdOut = await execFileAsync(
-      process.execPath,
-      [scriptPath, '--production', '--email', 'owner@acme.example'],
-      {
-        cwd: bootDir,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          UPSTASH_REDIS_REST_URL: upstashUrl,
-          UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-          RESEND_API_KEY: '',
-        },
-      }
-    )
-    const upstashProdSummary = JSON.parse(upstashProdOut.stdout.trim().split(/\r?\n/).pop() || '{}') as {
-      ok?: boolean
-      mode?: string
-      isolatedStore?: string
-    }
-    assert.equal(upstashProdSummary.ok, true)
-    assert.equal(upstashProdSummary.mode, 'production-upstash')
-    assert.equal(upstashProdSummary.isolatedStore, 'upstash-redis')
-    assert.equal(existsSync(storePath), false, 'Redis-aware production bootstrap must not create unused local staff store')
-    assert.equal(existsSync(ownerEnvPath), true, 'Redis-aware production bootstrap must write .env.backoffice-owner.local')
-    rmSync(ownerEnvPath, { force: true })
-
-    upstashPipelineResponse = [
-      {
-        result: [
-          'bo_owner_01',
-          JSON.stringify({
-            id: 'bo_owner_01',
-            email: 'existing-owner@acme.example',
-            role: 'superadmin',
-            passwordHash: 'scrypt$16384$8$1$aa$bb',
-          }),
-        ],
-      },
-      { result: [] },
-      { result: [] },
-      { result: null },
-      { result: [] },
-    ]
-    await assert.rejects(
-      () =>
-        execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
-          cwd: bootDir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            UPSTASH_REDIS_REST_URL: upstashUrl,
-            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-            RESEND_API_KEY: '',
-          },
-        }),
-      /Cannot replace Backoffice owner while Upstash Redis is already populated/
-    )
-    assert.equal(existsSync(storePath), false)
-    assert.equal(existsSync(ownerEnvPath), false)
-
-    // Same-owner Upstash reuse with rotated owner ID bo_owner_02 must preserve BACKOFFICE_OWNER_ID=bo_owner_02
-    upstashPipelineResponse = [
-      {
-        result: [
-          'bo_owner_02',
-          JSON.stringify({
-            id: 'bo_owner_02',
-            email: 'owner@acme.example',
-            role: 'superadmin',
-            passwordHash: 'scrypt$16384$8$1$aa$bb',
-            totpEnabled: true,
-            totpSecretHex: 'a'.repeat(40),
-          }),
-        ],
-      },
-      { result: [] },
-      { result: [] },
-      { result: null },
-      { result: [] },
-    ]
-    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
-      cwd: bootDir,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        UPSTASH_REDIS_REST_URL: upstashUrl,
-        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-        RESEND_API_KEY: '',
-      },
-    })
-    assert.equal(existsSync(storePath), false)
-    assert.match(
-      readFileSync(ownerEnvPath, 'utf8'),
-      /^BACKOFFICE_OWNER_ID=bo_owner_02$/m,
-      'Upstash reuse must preserve non-default Redis owner ID bo_owner_02 in .env.backoffice-owner.local'
-    )
-    rmSync(ownerEnvPath, { force: true })
-
-    // Coexisting bo:staff:accounts (invited colleague) + legacy bo:staff_state (owner) must merge both representations
-    upstashPipelineResponse = [
-      {
-        result: [
-          'bo_a1b2c3d4-e',
-          JSON.stringify({
-            id: 'bo_a1b2c3d4-e',
-            email: 'invited@acme.example',
-            role: 'readonly',
-            passwordHash: 'scrypt$16384$8$1$11$22',
-          }),
-        ],
-      },
-      { result: [] },
-      { result: [] },
-      {
-        result: JSON.stringify({
-          staff: [
-            {
-              id: 'bo_owner_05',
-              email: 'owner@acme.example',
-              role: 'superadmin',
-              passwordHash: 'scrypt$16384$8$1$cc$dd',
-              totpSecretHex: 'b'.repeat(40),
-            },
-          ],
-        }),
-      },
-      { result: [] },
-    ]
-    await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
-      cwd: bootDir,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        UPSTASH_REDIS_REST_URL: upstashUrl,
-        UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-        RESEND_API_KEY: '',
-      },
-    })
-    assert.match(
-      readFileSync(ownerEnvPath, 'utf8'),
-      /^BACKOFFICE_OWNER_ID=bo_owner_05$/m,
-      'legacy bo:staff_state owner must be merged when bo:staff:accounts also holds an invited staff member'
-    )
-    rmSync(ownerEnvPath, { force: true })
-
-    // Empty Upstash + retained local store (even with retained .env.backoffice-owner.local) MUST fail closed so enrolled MFA / rotated passwords are never silently dropped or superseded (CWE-308)
-    upstashPipelineResponse = [
-      { result: [] },
-      { result: [] },
-      { result: [] },
-      { result: null },
-      { result: [] },
-    ]
-    writeFileSync(
-      storePath,
-      JSON.stringify({
-        staff: [
-          {
-            id: 'bo_owner_07',
-            email: 'owner@acme.example',
-            role: 'superadmin',
-            passwordHash: 'scrypt$16384$8$1$localhash$localdigest',
-            totpEnabled: true,
-            totpSecretHex: 'e'.repeat(40),
-          },
-        ],
-        removedStaffIds: [],
-      }),
-      'utf8'
-    )
-    await assert.rejects(
-      () =>
-        execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
-          cwd: bootDir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            UPSTASH_REDIS_REST_URL: upstashUrl,
-            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-            RESEND_API_KEY: '',
-          },
-        }),
-      /local file-backed staff or MFA state already exists/,
-      'empty Upstash bootstrap must fail closed when a local staff store with MFA exists'
-    )
-    writeFileSync(
-      ownerEnvPath,
-      [
-        'BACKOFFICE_OWNER_EMAIL=owner@acme.example',
-        'BACKOFFICE_OWNER_ID=bo_owner_01',
-        'BACKOFFICE_OWNER_PASSWORD_HASH=scrypt$16384$8$1$oldenv$olddigest',
-        '',
-      ].join('\n'),
-      'utf8'
-    )
-    await assert.rejects(
-      () =>
-        execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
-          cwd: bootDir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            UPSTASH_REDIS_REST_URL: upstashUrl,
-            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
-            RESEND_API_KEY: '',
-          },
-        }),
-      /local file-backed staff or MFA state already exists/,
-      'retained setup file must not outrank local staff state when Upstash is empty'
-    )
-    rmSync(ownerEnvPath, { force: true })
-    rmSync(storePath, { force: true })
 
     // 2. File-backed --production setup (without Upstash) succeeds and --production --reset retires prior owner password & P-256 passkey in the runtime
     await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
@@ -6392,20 +6184,79 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               '+6282222222222',
               'stale challenge must not overwrite newly verified phone number'
             )
+
+            // Concurrent passkey written to .webauthn.json after module hydration MUST be reloaded under lock and reject stale phone enrollment challenge
+            writeFileSync(factorBindStorePath, JSON.stringify({ staff: [factorBindOwner] }, null, 2), 'utf8')
+            rmSync(`${factorBindStorePath}.webauthn.json`, { force: true })
+            const factorBindWaMod = (await import(`${pathToFileURL(tempSessionTs).href}?phoneFactorBindWa=1`)) as {
+              getStaffAccountByEmail: (email: string) => Record<string, unknown> | null
+              setBackofficePhoneEnrollCookie: (
+                res: { cookies: { set: (n: string, v: string) => void } },
+                account: Record<string, unknown>,
+                phoneE164: string,
+                channel: 'whatsapp',
+                code: string
+              ) => void
+              confirmBackofficePhoneEnrollment: (
+                rawCookie: string | undefined,
+                staffId: string,
+                code: string
+              ) => Promise<{ status: string }>
+            }
+            const prePasskeyAcc = factorBindWaMod.getStaffAccountByEmail('owner@acme.example')!
+            let capturedWaEnrollCookie = ''
+            factorBindWaMod.setBackofficePhoneEnrollCookie(
+              { cookies: { set: (_n, v) => { capturedWaEnrollCookie = v } } },
+              prePasskeyAcc,
+              '+6281111111111',
+              'whatsapp',
+              '777888'
+            )
+            // Another process writes a verified passkey to .webauthn.json without reloading factorBindWaMod in memory
+            writeFileSync(
+              `${factorBindStorePath}.webauthn.json`,
+              JSON.stringify(
+                {
+                  bo_owner_01: [
+                    {
+                      id: 'cred_disk_wa',
+                      credentialId: 'cred_disk_wa',
+                      label: 'Concurrent Passkey',
+                      publicKeySpkiBase64: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest',
+                      counter: 0,
+                      createdAt: '2026-01-01T00:00:00.000Z',
+                    },
+                  ],
+                },
+                null,
+                2
+              ),
+              'utf8'
+            )
+            const staleWaConfirmRes = await factorBindWaMod.confirmBackofficePhoneEnrollment(
+              capturedWaEnrollCookie,
+              'bo_owner_01',
+              '777888'
+            )
+            assert.equal(
+              staleWaConfirmRes.status,
+              'auth_stale',
+              'confirmBackofficePhoneEnrollment must reload .webauthn.json under lock and reject stale challenge when a concurrent passkey was registered'
+            )
           } finally {
             if (prevAuthSecretForFactorBind === undefined) delete process.env.AUTH_SECRET
             else process.env.AUTH_SECRET = prevAuthSecretForFactorBind
             process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
           }
 
-          // 18b. CWE-308: Existing session cookie without an enrolled second factor is rejected over tailscale_control_plane_cgnat_asn
+          // 18b. CWE-308 & CWE-200: Coarse CGNAT requires completed MFA session assurance (mfaVerified) AND totpOtpAuthUri is redacted once TOTP is enabled
           const cgnatSessStorePath = join(sessDir, 'cgnat-session-check.json')
           const cgnatOwnerNoMfa = {
             ...seedOwner,
             id: 'bo_owner_01',
             totpEnabled: false,
-            phoneE164: '',
-            verifiedPhoneChannels: [],
+            phoneE164: '+6281234567890',
+            verifiedPhoneChannels: ['whatsapp'],
             passkeys: [],
           }
           writeFileSync(cgnatSessStorePath, JSON.stringify({ staff: [cgnatOwnerNoMfa] }, null, 2), 'utf8')
@@ -6413,42 +6264,70 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           delete process.env.UPSTASH_REDIS_REST_URL
           delete process.env.UPSTASH_REDIS_REST_TOKEN
           const cgnatViewerMod = (await import(`${pathToFileURL(tempSessionTs).href}?cgnatSessionCheck=1`)) as {
-            createStaffSessionId: (staffId: string) => string
-            getServerBackofficeViewer: (opts?: { vpnReason?: string }) => Promise<{ authenticated: boolean; authorized: boolean }>
+            createStaffSessionId: (staffId: string, opts?: { mfaVerified?: boolean }) => string
+            getServerBackofficeViewer: (opts?: { vpnReason?: string }) => Promise<{
+              authenticated: boolean
+              authorized: boolean
+              user: { totpOtpAuthUri: string } | null
+            }>
           }
-          const cgnatSid = cgnatViewerMod.createStaffSessionId('bo_owner_01')
-          process.env.TEST_BO_SESSION_TOKEN = `test_sid:${cgnatSid}`
+          const cgnatPwOnlySid = cgnatViewerMod.createStaffSessionId('bo_owner_01')
+          process.env.TEST_BO_SESSION_TOKEN = `test_sid:${cgnatPwOnlySid}`
           try {
             const exactViewer = await cgnatViewerMod.getServerBackofficeViewer({
               vpnReason: 'tailscale_control_plane_endpoint',
             })
-            assert.equal(exactViewer.authenticated, true, 'exact-IP VPN admission accepts existing session')
-            const coarseViewer = await cgnatViewerMod.getServerBackofficeViewer({
+            assert.equal(exactViewer.authenticated, true, 'exact-IP VPN admission accepts password-only session')
+            assert.ok(
+              exactViewer.user?.totpOtpAuthUri.startsWith('otpauth://totp/'),
+              'unenrolled TOTP viewer exposes otpauth:// provisioning URI'
+            )
+            const coarsePwOnlyViewer = await cgnatViewerMod.getServerBackofficeViewer({
               vpnReason: 'tailscale_control_plane_cgnat_asn',
             })
             assert.equal(
-              coarseViewer.authenticated,
+              coarsePwOnlyViewer.authenticated,
               false,
-              'coarse CGNAT admission must reject existing session when no second factor is enrolled'
+              'coarse CGNAT admission must reject password-only session even when verified phone MFA is enrolled'
             )
-            // With TOTP enrolled, the same session over coarse CGNAT is accepted
+            // With completed MFA assurance (mfaVerified: true) and enrolled factor, coarse CGNAT accepts the session
+            const cgnatMfaSid = cgnatViewerMod.createStaffSessionId('bo_owner_01', { mfaVerified: true })
+            process.env.TEST_BO_SESSION_TOKEN = `test_sid:${cgnatMfaSid}`
+            const coarsePhoneMfaViewer = await cgnatViewerMod.getServerBackofficeViewer({
+              vpnReason: 'tailscale_control_plane_cgnat_asn',
+            })
+            assert.equal(
+              coarsePhoneMfaViewer.authenticated,
+              true,
+              'coarse CGNAT admission accepts MFA-verified session with enrolled factor'
+            )
+            // With TOTP enabled, totpOtpAuthUri MUST be redacted (CWE-200 / CWE-522) and MFA-verified session accepted on coarse CGNAT
             writeFileSync(
               cgnatSessStorePath,
               JSON.stringify({ staff: [{ ...cgnatOwnerNoMfa, totpEnabled: true }] }, null, 2),
               'utf8'
             )
             const cgnatViewerMfaMod = (await import(`${pathToFileURL(tempSessionTs).href}?cgnatSessionMfaOk=1`)) as {
-              createStaffSessionId: (staffId: string) => string
-              getServerBackofficeViewer: (opts?: { vpnReason?: string }) => Promise<{ authenticated: boolean; authorized: boolean }>
+              createStaffSessionId: (staffId: string, opts?: { mfaVerified?: boolean }) => string
+              getServerBackofficeViewer: (opts?: { vpnReason?: string }) => Promise<{
+                authenticated: boolean
+                authorized: boolean
+                user: { totpOtpAuthUri: string } | null
+              }>
             }
-            process.env.TEST_BO_SESSION_TOKEN = `test_sid:${cgnatViewerMfaMod.createStaffSessionId('bo_owner_01')}`
+            process.env.TEST_BO_SESSION_TOKEN = `test_sid:${cgnatViewerMfaMod.createStaffSessionId('bo_owner_01', { mfaVerified: true })}`
             const coarseViewerWithMfa = await cgnatViewerMfaMod.getServerBackofficeViewer({
               vpnReason: 'tailscale_control_plane_cgnat_asn',
             })
             assert.equal(
               coarseViewerWithMfa.authenticated,
               true,
-              'coarse CGNAT admission accepts existing session once a second factor is enrolled'
+              'coarse CGNAT admission accepts MFA-verified session when TOTP is enabled'
+            )
+            assert.equal(
+              coarseViewerWithMfa.user?.totpOtpAuthUri,
+              '',
+              'totpOtpAuthUri must be redacted once totpEnabled is true (CWE-200)'
             )
           } finally {
             delete process.env.TEST_BO_SESSION_TOKEN
@@ -6555,6 +6434,22 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
             assert.match(readFileSync(join(provReconcileDir, '.env'), 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
             assert.match(readFileSync(join(provReconcileDir, '.env'), 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
             assert.match(readFileSync(join(provReconcileDir, '.env'), 'utf8'), /^BACKOFFICE_OWNER_PASSWORD_HASH=scrypt\\\$16384\\\$8\\\$1\\\$aa\\\$bb$/m)
+
+            // CWE-863: Separate dev (.env.development.local) vs prod (.env.production.local) VPN settings must remain isolated on normal runs without override flags
+            const boDevLocalPath = join(provReconcileDir, 'apps', 'backoffice', '.env.development.local')
+            writeFileSync(boDevLocalPath, 'BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1\nBACKOFFICE_TAILSCALE_STRICT_EXACT_IP=0\n', 'utf8')
+            writeFileSync(boProdLocalPath, 'BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0\nBACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1\nUNRELATED_KEY=keep_me\n', 'utf8')
+            execFileSync(
+              process.execPath,
+              [provScriptPath, '--no-bootstrap-owner', '--no-vercel', '--json'],
+              { cwd: provReconcileDir, stdio: 'pipe', env: cleanProvEnv }
+            )
+            assert.match(readFileSync(boDevLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1$/m)
+            assert.match(readFileSync(boDevLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=0$/m)
+            assert.match(readFileSync(boProdLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
+            assert.match(readFileSync(boProdLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
+            assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
+            assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
           } finally {
             rmSync(provReconcileDir, { recursive: true, force: true })
           }
