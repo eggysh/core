@@ -3706,6 +3706,22 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.equal(tier2Mac.reason, 'tailscale_control_plane_cgnat_asn')
     assert.equal(queried.some((q) => q.includes('173')), false)
 
+    // Differing x-vercel-ip-country geolocation must not block same-ASN & same-registry-country CGNAT match
+    const tier2GeolocDiffAllowed = await vpnMod.evaluateBackofficeVpnAccessAsync(
+      {
+        url: 'https://backoffice.acme.example/login',
+        headers: {
+          'x-vercel-forwarded-for': '112.215.45.173',
+          'x-vercel-ip-country': 'US',
+          'sec-ch-ua-platform': '"macOS"',
+        },
+      },
+      env,
+      { fetchImpl: mockFetch, resolveTxtImpl: mockTxt, nowMs: 2_000_550 }
+    )
+    assert.equal(tier2GeolocDiffAllowed.allowed, true)
+    assert.equal(tier2GeolocDiffAllowed.reason, 'tailscale_control_plane_cgnat_asn')
+
     // Dual-SIM iPhone IPv6 NAT64 -> IPv4 egress on same ASN (AS24203 ID)
     const tier2Ios = await vpnMod.evaluateBackofficeVpnAccessAsync(
       {
@@ -5457,6 +5473,30 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
       }, /refusing to commit sensitive files/)
       execFileSync('git', ['reset', '--', bsEnvName], { cwd: repoDir, stdio: 'pipe' })
     }
+
+    // 6b. Backtick-quoted BACKOFFICE_STAFF_STORE_PATH fails closed across verify-security.mjs, pre-commit (Node + no-Node awk), and .dockerignore resolver
+    writeFileSync(join(repoDir, '.env'), 'BACKOFFICE_STAFF_STORE_PATH=`private/staff.json`\n', 'utf8')
+    writeFileSync(join(repoDir, 'stage-probe.txt'), 'ok\n', 'utf8')
+    execFileSync('git', ['add', 'stage-probe.txt'], { cwd: repoDir, stdio: 'pipe' })
+    assert.throws(() => {
+      execFileSync(process.execPath, [join(repoDir, 'scripts/verify-security.mjs')], { cwd: repoDir, stdio: 'pipe' })
+    }, /must not use backtick quotes/)
+    assert.throws(() => {
+      execFileSync(hookPath, [], { cwd: repoDir, stdio: 'pipe', env: { ...process.env, EGGY_VERIFIERS_ALREADY_RAN: '1' } })
+    }, /must not use backtick quotes/)
+    assert.throws(() => {
+      execFileSync(hookPath, [], {
+        cwd: repoDir,
+        stdio: 'pipe',
+        env: { PATH: noNodePath, HOME: process.env.HOME || repoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+      })
+    }, /must not use backtick quotes/)
+    execFileSync('git', ['reset', '--', 'stage-probe.txt'], { cwd: repoDir, stdio: 'pipe' })
+    rmSync(join(repoDir, 'stage-probe.txt'), { force: true })
+    assert.throws(
+      () => buildBackendDockerignoreContent('`private/staff.json`'),
+      /must not use backtick quotes/
+    )
 
     // 7. Large commit (>3,500 staged files, ~210 KiB of paths) must pass on stdin without ARG_MAX / E2BIG
     rmSync(join(repoDir, '.env'), { force: true })
