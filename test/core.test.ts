@@ -6157,19 +6157,23 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               cwd: dollarRepoDir,
               stdio: 'pipe',
             })
-            // Directory exclusion (data/ + trailing unrelated !README.md) must cover data/$staff.json and all sidecars, while !data/$staff.json.mfa.json fails closed
-            writeFileSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), 'data/\n!README.md\n', 'utf8')
-            execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
-              cwd: dollarRepoDir,
-              stdio: 'pipe',
-            })
-            writeFileSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), 'data/\n!data/$staff.json.mfa.json\n', 'utf8')
-            assert.throws(() => {
+            // Directory exclusion (data/ or data/** + trailing unrelated !README.md) must cover data/$staff.json and all sidecars, while data/$staff.json/** and !data/$staff.json.mfa.json fail closed (CWE-200)
+            for (const dirRule of ['data/\n!README.md\n', 'data/**\n!README.md\n']) {
+              writeFileSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), dirRule, 'utf8')
               execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
                 cwd: dollarRepoDir,
                 stdio: 'pipe',
               })
-            }, /Dockerfile\.dockerignore: must exclude configured BACKOFFICE_STAFF_STORE_PATH/)
+            }
+            for (const badDirRule of ['data/$staff.json/**\n', 'data/\n!data/$staff.json.mfa.json\n']) {
+              writeFileSync(join(dollarRepoDir, 'Dockerfile.dockerignore'), badDirRule, 'utf8')
+              assert.throws(() => {
+                execFileSync(process.execPath, [join(dollarRepoDir, 'scripts', 'verify-security.mjs')], {
+                  cwd: dollarRepoDir,
+                  stdio: 'pipe',
+                })
+              }, /Dockerfile\.dockerignore: must exclude configured BACKOFFICE_STAFF_STORE_PATH/)
+            }
             // Unrelated trailing '!' exceptions (!README.md, !.env.example) must be accepted, while matching exceptions must fail closed
             writeFileSync(
               join(dollarRepoDir, 'Dockerfile.dockerignore'),
@@ -6204,6 +6208,25 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               })
             }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
             if (process.platform !== 'win32') {
+              assert.throws(() => {
+                execFileSync(dollarHook, [], {
+                  cwd: dollarRepoDir,
+                  stdio: 'pipe',
+                  env: { PATH: noNodePath, HOME: process.env.HOME || dollarRepoDir, EGGY_VERIFIERS_ALREADY_RAN: '1' },
+                })
+              }, /refusing to commit configured BACKOFFICE_STAFF_STORE_PATH/)
+              // CWE-180: Literal __EGGY_ESC_DLR__ / __EGGY_BS2__ marker text in filename must survive POSIX no-Node \$ decoding intact
+              execFileSync('git', ['reset', '--', 'data/$staff.json'], { cwd: dollarRepoDir, stdio: 'pipe' })
+              writeFileSync(
+                join(dollarRepoDir, '.env'),
+                'BACKOFFICE_STAFF_STORE_PATH=data/__EGGY_ESC_DLR__\\$__EGGY_BS2__staff.json\n',
+                'utf8'
+              )
+              writeFileSync(join(dollarRepoDir, 'data', '__EGGY_ESC_DLR__$__EGGY_BS2__staff.json'), '{"staff":[]}\n', 'utf8')
+              execFileSync('git', ['add', '-f', 'data/__EGGY_ESC_DLR__$__EGGY_BS2__staff.json'], {
+                cwd: dollarRepoDir,
+                stdio: 'pipe',
+              })
               assert.throws(() => {
                 execFileSync(dollarHook, [], {
                   cwd: dollarRepoDir,

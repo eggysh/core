@@ -1210,15 +1210,24 @@ if [ "$git_diff_rc" -eq 1 ]; then
       esac
       case "$parsed_v" in
         *\\$*)
-          no_bs2=$(printf '%s' "$parsed_v" | sed 's/\\\\\\\\/__EGGY_BS2__/g')
-          no_esc_dlr=$(printf '%s' "$no_bs2" | sed 's/\\\\\\$/__EGGY_ESC_DLR__/g')
-          case "$no_esc_dlr" in
-            *\\$*)
-              echo "eggy: refusing commit because BACKOFFICE_STAFF_STORE_PATH in .env* contains unescaped '$' variable expansion; configure a literal path or escape '\\\\$'." >&2
-              return 1
-              ;;
-          esac
-          parsed_v=$(printf '%s' "$no_esc_dlr" | sed 's/__EGGY_ESC_DLR__/$/g; s/__EGGY_BS2__/\\\\\\\\/g')
+          parsed_v=$(printf '%s\\n' "$parsed_v" | awk '{
+            s = $0; out = ""; n = length(s);
+            for (i = 1; i <= n; i++) {
+              c = substr(s, i, 1);
+              if (c == "$") {
+                bs = 0; j = i - 1;
+                while (j >= 1 && substr(s, j, 1) == "\\\\") { bs++; j--; }
+                if (bs % 2 == 0) { exit 2; }
+                out = substr(out, 1, length(out) - 1) "$";
+              } else {
+                out = out c;
+              }
+            }
+            printf "%s", out;
+          }') || {
+            echo "eggy: refusing commit because BACKOFFICE_STAFF_STORE_PATH in .env* contains unescaped '$' variable expansion; configure a literal path or escape '\\\\$'." >&2
+            return 1
+          }
           ;;
       esac
       printf '%s' "$parsed_v"
