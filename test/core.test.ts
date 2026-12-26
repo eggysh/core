@@ -8001,6 +8001,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     `const mutFile = ${JSON.stringify(pairedMutationsFile)}`,
                     'const origFetch = globalThis.fetch',
                     'let tokFailCount = 0',
+                    'let nextMockEnvSeq = 1',
                     'globalThis.fetch = async (url, init) => {',
                     "  const u = String(url)",
                     "  const m = String(init?.method || 'GET').toUpperCase()",
@@ -8050,7 +8051,14 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     "    return new Response('{}', { status: 404 })",
                     '  }',
                     "  if (m === 'POST') {",
-                    '    const rec = { id: "env_c_" + state.envs.length, key: body.key, value: body.value, type: body.type, target: body.target, updatedAt: 200 + state.envs.length }',
+                    "    if (!u.includes('upsert=true') && Array.isArray(body.target)) {",
+                    '      const dup = state.envs.find((e) => e.key === body.key && Array.isArray(e.target) && e.target.some((t) => body.target.includes(t)))',
+                    '      if (dup) {',
+                    "        return new Response(JSON.stringify({ error: { code: 'ENV_CONFLICT' } }), { status: 409, headers: { 'content-type': 'application/json' } })",
+                    '      }',
+                    '    }',
+                    '    const seq = nextMockEnvSeq++',
+                    '    const rec = { id: "env_c_" + seq, key: body.key, value: body.value, type: body.type, target: body.target, updatedAt: 200 + seq }',
                     '    state.envs.push(rec)',
                     "    writeFileSync(stateFile, JSON.stringify(state), 'utf8')",
                     "    return new Response(JSON.stringify({ ok: true, id: rec.id, updatedAt: rec.updatedAt, created: rec }), { status: 200, headers: { 'content-type': 'application/json' } })",
@@ -8274,8 +8282,13 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   const migProdUrl = afterSensMig.envs.find(
                     (e) => e.key === 'UPSTASH_REDIS_REST_URL' && e.target.includes('production')
                   )
-                  assert.equal(migProdUrl?.type, 'plain', 'legacy sensitive UPSTASH_REDIS_REST_URL must migrate to plain')
+                  assert.equal(migProdUrl?.type, 'sensitive', 'legacy sensitive UPSTASH_REDIS_REST_URL must update in-place without destructive delete-before-create conversion')
                   assert.equal(migProdUrl?.value, pairedUpstashUrl)
+                  assert.equal(
+                    afterSensMig.envs.some((e) => e.key === 'EGGY_BACKOFFICE_UPSTASH_SYNC_LEASE'),
+                    false,
+                    'Vercel destination coordination lease must be released cleanly in finally'
+                  )
 
                   writeFileSync(
                     join(pairedSyncDir, '.env'),
