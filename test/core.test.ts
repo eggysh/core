@@ -3931,9 +3931,10 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'analyst@acme.example')?.totpEnabled, true)
     assert.equal(afterSameOwnerRerun.staff.find((s) => s.email === 'cto@acme.example')?.id, 'bo_cto_99')
 
-    // Bootstrap script must never mutate hosted Upstash Redis (read-only inspection only in --production mode), reject local/--reset bootstrap when Upstash credentials are active, and preserve live-PID locks & atomic rollback
+    // Bootstrap script must never delete/retire hosted Upstash Redis records (only guarded empty-store initial seed), reject local/--reset bootstrap when Upstash credentials are active, and preserve live-PID locks & atomic rollback
     const bootstrapScriptSource = readFileSync(scriptPath, 'utf8')
-    assert.doesNotMatch(bootstrapScriptSource, /\b(?:HSET|HDEL|SADD|SREM|EVAL)\b/)
+    assert.doesNotMatch(bootstrapScriptSource, /\b(?:HDEL|SADD|SREM|DEL)\b/)
+    assert.match(bootstrapScriptSource, /ERR_UPSTASH_NOT_EMPTY/)
     assert.doesNotMatch(bootstrapScriptSource, /pending-owner\.json/)
     assert.match(bootstrapScriptSource, /isLockTokenStale\(raw, st\.mtimeMs, leaseMs, currentBootId\)/)
     assert.match(bootstrapScriptSource, /const reapPath = `\$\{lockPath\}\.reap`/)
@@ -4466,10 +4467,9 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
   const upstashUrl = `http://127.0.0.1:${addr.port}`
 
   try {
-    // 1. Both local AND --production / --reset invocations MUST reject when active Upstash credentials are configured (zero Redis requests, zero local file mutations)
+    // 1. Local AND --reset invocations MUST reject when active Upstash credentials are configured (zero Redis requests, zero local file mutations)
     for (const [cmdScript, cmdArgs, extraEnv] of [
       [scriptPath, ['--email', 'owner@acme.example'], {}],
-      [scriptPath, ['--production', '--email', 'owner@acme.example'], {}],
       [scriptPath, ['--production', '--email', 'owner@acme.example', '--reset'], {}],
       [provScriptPath, ['--no-vercel', '--email', 'owner@acme.example'], {}],
       [
@@ -4497,6 +4497,111 @@ test('bootstrap-backoffice-owner.mjs enforces store alignment with Upstash acros
     assert.equal(redisRequestCount, 0, 'rejected bootstrap invocations must never contact Upstash Redis')
     assert.equal(existsSync(storePath), false, 'rejected bootstrap must not write local staff store')
     assert.equal(existsSync(ownerEnvPath), false, 'rejected bootstrap must not write owner env')
+
+    // 1b. Production bootstrap WITHOUT --reset succeeds in Redis-aware mode when Upstash is empty (atomically seeds Upstash via EVAL + writes one-time .env.backoffice-owner.local), and when populated verifies matching owner WITHOUT writing or exporting Redis secrets
+    const upstashProdOut = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--production', '--email', 'owner@acme.example'],
+      {
+        cwd: bootDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          UPSTASH_REDIS_REST_URL: upstashUrl,
+          UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+          RESEND_API_KEY: '',
+        },
+      }
+    )
+    const upstashProdSummary = JSON.parse(upstashProdOut.stdout.trim().split(/\r?\n/).pop() || '{}') as {
+      ok?: boolean
+      mode?: string
+      isolatedStore?: string
+    }
+    assert.equal(upstashProdSummary.ok, true)
+    assert.equal(upstashProdSummary.mode, 'production-upstash')
+    assert.equal(upstashProdSummary.isolatedStore, 'upstash-redis')
+    assert.equal(existsSync(storePath), false, 'Redis-aware production bootstrap must not create unused local staff store')
+    assert.equal(existsSync(ownerEnvPath), true, 'empty-Upstash production bootstrap must write one-time .env.backoffice-owner.local')
+    rmSync(ownerEnvPath, { force: true })
+
+    upstashPipelineResponse = [
+      {
+        result: [
+          'bo_owner_01',
+          JSON.stringify({
+            id: 'bo_owner_01',
+            email: 'owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$aa$bb',
+            totpEnabled: true,
+            totpSecretHex: 'a'.repeat(40),
+          }),
+        ],
+      },
+      { result: [] },
+      { result: [] },
+      { result: null },
+      { result: [] },
+    ]
+    const upstashReuseOut = await execFileAsync(
+      process.execPath,
+      [scriptPath, '--production', '--email', 'owner@acme.example'],
+      {
+        cwd: bootDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          UPSTASH_REDIS_REST_URL: upstashUrl,
+          UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+          RESEND_API_KEY: '',
+        },
+      }
+    )
+    const upstashReuseSummary = JSON.parse(upstashReuseOut.stdout.trim().split(/\r?\n/).pop() || '{}') as {
+      ok?: boolean
+      reusedExistingUpstashOwner?: boolean
+    }
+    assert.equal(upstashReuseSummary.ok, true)
+    assert.equal(upstashReuseSummary.reusedExistingUpstashOwner, true)
+    assert.equal(
+      existsSync(ownerEnvPath),
+      false,
+      'populated-Upstash reuse must NOT copy live Redis credentials into local .env.backoffice-owner.local'
+    )
+    assert.equal(existsSync(storePath), false)
+
+    upstashPipelineResponse = [
+      {
+        result: [
+          'bo_owner_01',
+          JSON.stringify({
+            id: 'bo_owner_01',
+            email: 'existing-owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$aa$bb',
+          }),
+        ],
+      },
+      { result: [] },
+      { result: [] },
+      { result: null },
+      { result: [] },
+    ]
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            UPSTASH_REDIS_REST_URL: upstashUrl,
+            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+            RESEND_API_KEY: '',
+          },
+        }),
+      /Cannot replace Backoffice owner while Upstash Redis is already populated/
+    )
 
     // 2. File-backed --production setup (without Upstash) succeeds and --production --reset retires prior owner password & P-256 passkey in the runtime
     await execFileAsync(process.execPath, [scriptPath, '--production', '--email', 'owner@acme.example'], {
@@ -5886,7 +5991,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
             process.chdir(prevCwdForCrash)
           }
 
-          // 15. Literal resolved paths in buildBackendDockerignoreContent(backofficeStaffStorePaths) must not truncate on space + '#'
+          // 15. Literal resolved paths in buildBackendDockerignoreContent(backofficeStaffStorePaths) must not truncate on space + '#' and handle Windows directory-case differences fail-closed (CWE-200)
           const literalDockerignore = buildBackendDockerignoreContent({
             backofficeStaffStorePaths: ['/repo/package.json #staff'],
             contextRoot: '/repo',
@@ -5894,6 +5999,20 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           assert.match(literalDockerignore, /^package\.json #staff$/m)
           assert.match(literalDockerignore, /^package\.json #staff\.\*$/m)
           assert.doesNotMatch(literalDockerignore, /^package\.json$/m)
+          const winCaseDockerignore = buildBackendDockerignoreContent({
+            backofficeStaffStorePaths: ['c:\\work\\app\\state\\staff.json'],
+            contextRoot: 'C:\\Work\\App',
+          })
+          assert.match(winCaseDockerignore, /^state\/staff\.json$/m)
+          assert.match(winCaseDockerignore, /^state\/staff\.json\.\*$/m)
+          assert.throws(
+            () =>
+              buildBackendDockerignoreContent({
+                backofficeStaffStorePaths: ['c:\\work\\app'],
+                contextRoot: 'C:\\Work\\App',
+              }),
+            /must not resolve to the Docker build context root/
+          )
 
           // 16. Bootstrap script auto-creates nested BACKOFFICE_STAFF_STORE_PATH parent directory before acquiring lock
           const nestedBootDir = mkdtempSync(join(tmpdir(), 'eggy-core-nested-boot-'))
@@ -6243,6 +6362,60 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               'auth_stale',
               'confirmBackofficePhoneEnrollment must reload .webauthn.json under lock and reject stale challenge when a concurrent passkey was registered'
             )
+
+            // Rotating totpSecretHex while totpEnabled remains true MUST invalidate a pending phone enrollment challenge
+            rmSync(`${factorBindStorePath}.webauthn.json`, { force: true })
+            writeFileSync(
+              factorBindStorePath,
+              JSON.stringify(
+                { staff: [{ ...factorBindOwner, totpEnabled: true, totpSecretHex: '1'.repeat(40) }] },
+                null,
+                2
+              ),
+              'utf8'
+            )
+            const factorBindTotpMod = (await import(`${pathToFileURL(tempSessionTs).href}?phoneFactorBindTotpRot=1`)) as {
+              getStaffAccountByEmail: (email: string) => Record<string, unknown> | null
+              setBackofficePhoneEnrollCookie: (
+                res: { cookies: { set: (n: string, v: string) => void } },
+                account: Record<string, unknown>,
+                phoneE164: string,
+                channel: 'whatsapp',
+                code: string
+              ) => void
+              confirmBackofficePhoneEnrollment: (
+                rawCookie: string | undefined,
+                staffId: string,
+                code: string
+              ) => Promise<{ status: string }>
+            }
+            let capturedTotpRotCookie = ''
+            factorBindTotpMod.setBackofficePhoneEnrollCookie(
+              { cookies: { set: (_n, v) => { capturedTotpRotCookie = v } } },
+              factorBindTotpMod.getStaffAccountByEmail('owner@acme.example')!,
+              '+6281111111111',
+              'whatsapp',
+              '333444'
+            )
+            writeFileSync(
+              factorBindStorePath,
+              JSON.stringify(
+                { staff: [{ ...factorBindOwner, totpEnabled: true, totpSecretHex: '2'.repeat(40) }] },
+                null,
+                2
+              ),
+              'utf8'
+            )
+            const staleTotpRotRes = await factorBindTotpMod.confirmBackofficePhoneEnrollment(
+              capturedTotpRotCookie,
+              'bo_owner_01',
+              '333444'
+            )
+            assert.equal(
+              staleTotpRotRes.status,
+              'auth_stale',
+              'rotating totpSecretHex while totpEnabled stays true must invalidate pending phone enrollment challenge'
+            )
           } finally {
             if (prevAuthSecretForFactorBind === undefined) delete process.env.AUTH_SECRET
             else process.env.AUTH_SECRET = prevAuthSecretForFactorBind
@@ -6550,7 +6723,27 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 'shared apps/backoffice/.env.local must not shadow stage-specific BACKOFFICE_OWNER_PASSWORD_HASH in .env.production'
               )
 
-              // --vercel resolves production owner email BEFORE bootstrapping and syncs matching prod credentials to Vercel
+              // --vercel resolves production owner email BEFORE bootstrapping, derives same-source OAuth pair, and restricts production credentials/values to target=['production']
+              const syntheticDevTsSecret = ['tskey', 'client', 'kDevOnlyId', 'devmock'].join('-')
+              const syntheticProdTsSecret = ['tskey', 'client', 'kProdOnlyId', 'prodmock'].join('-')
+              writeFileSync(
+                join(splitDir, '.env'),
+                [
+                  'BACKOFFICE_OWNER_EMAIL=root-default@acme.example',
+                  'BACKOFFICE_TAILSCALE_OAUTH_CLIENT_ID=kDevOnlyId',
+                  `BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET=${syntheticDevTsSecret}`,
+                ].join('\n') + '\n',
+                'utf8'
+              )
+              writeFileSync(
+                splitBoProd,
+                [
+                  'BACKOFFICE_OWNER_EMAIL=prod-owner@acme.example',
+                  'BACKOFFICE_OWNER_PASSWORD_HASH=scrypt$16384$8$1$prodsalt$prodhash',
+                  `BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET=${syntheticProdTsSecret}`,
+                ].join('\n') + '\n',
+                'utf8'
+              )
               const splitBootPath = join(splitDir, 'scripts', 'bootstrap-backoffice-owner.mjs')
               writeFileSync(
                 splitBootPath,
@@ -6566,13 +6759,19 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 vercelFetchPreload,
                 [
                   "import { writeFileSync } from 'node:fs'",
-                  'const synced = {}',
+                  'const synced = []',
                   'globalThis.fetch = async (url, init) => {',
                   "  if (String(url).startsWith('https://api.vercel.com/')) {",
                   "    const body = JSON.parse(String(init?.body || '{}'))",
-                  '    synced[body.key] = body.value',
+                  '    synced.push({ key: body.key, value: body.value, target: body.target })',
                   `    writeFileSync(${JSON.stringify(capturedVercelFile)}, JSON.stringify(synced), 'utf8')`,
                   "    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                  '  }',
+                  "  if (String(url).includes('/oauth/token')) {",
+                  "    return new Response(JSON.stringify({ access_token: 'tok_ts' }), { status: 200, headers: { 'content-type': 'application/json' } })",
+                  '  }',
+                  "  if (String(url).includes('/devices')) {",
+                  "    return new Response(JSON.stringify({ devices: [] }), { status: 200, headers: { 'content-type': 'application/json' } })",
                   '  }',
                   "  return new Response('{}', { status: 200 })",
                   '}',
@@ -6608,13 +6807,85 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               const bootedHash =
                 /^BACKOFFICE_OWNER_PASSWORD_HASH=(.+)$/m.exec(ownerEnvAfterSplitBoot)?.[1]?.trim() || ''
               assert.ok(bootedHash.startsWith('scrypt$'))
-              const syncedVercel = JSON.parse(readFileSync(capturedVercelFile, 'utf8')) as Record<string, string>
-              assert.equal(syncedVercel.BACKOFFICE_OWNER_EMAIL, 'prod-owner@acme.example')
-              assert.equal(
-                syncedVercel.BACKOFFICE_OWNER_PASSWORD_HASH,
-                bootedHash,
-                'Vercel sync must use the freshly bootstrapped hash bound to prod-owner@acme.example'
+              const syncedVercelCalls = JSON.parse(readFileSync(capturedVercelFile, 'utf8')) as Array<{
+                key: string
+                value: string
+                target: string[]
+              }>
+              const prodHashCalls = syncedVercelCalls.filter((c) => c.key === 'BACKOFFICE_OWNER_PASSWORD_HASH')
+              const prodTotpCalls = syncedVercelCalls.filter((c) => c.key === 'BACKOFFICE_OWNER_TOTP_SECRET_HEX')
+              assert.equal(prodHashCalls.length, 1, 'BACKOFFICE_OWNER_PASSWORD_HASH must be written ONLY once (production target)')
+              assert.deepEqual(prodHashCalls[0]?.target, ['production'])
+              assert.equal(prodHashCalls[0]?.value, bootedHash)
+              assert.equal(prodTotpCalls.length, 1, 'BACKOFFICE_OWNER_TOTP_SECRET_HEX must be written ONLY once (production target)')
+              assert.deepEqual(prodTotpCalls[0]?.target, ['production'])
+              const prodClientIdCall = syncedVercelCalls.find(
+                (c) => c.key === 'BACKOFFICE_TAILSCALE_OAUTH_CLIENT_ID' && c.target.includes('production')
               )
+              assert.equal(
+                prodClientIdCall?.value,
+                'kProdOnlyId',
+                'production OAuth client ID must be derived from .env.production secret rather than inherited from .env dev client ID'
+              )
+              const previewSecretCall = syncedVercelCalls.find(
+                (c) => c.key === 'BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET' && c.target.includes('preview')
+              )
+              assert.equal(
+                previewSecretCall?.value,
+                syntheticDevTsSecret,
+                'preview/development Vercel sync must NOT receive .env.production secret'
+              )
+
+              // --no-vercel local provisioning uses active development precedence (.env.development.local) for bootstrap owner email
+              const localDevOnlyDir = mkdtempSync(join(tmpdir(), 'eggy-core-prov-local-dev-'))
+              try {
+                mkdirSync(join(localDevOnlyDir, 'scripts'), { recursive: true })
+                mkdirSync(join(localDevOnlyDir, 'apps', 'backoffice'), { recursive: true })
+                writeFileSync(
+                  join(localDevOnlyDir, 'scripts', 'provision-backoffice.mjs'),
+                  boScaffoldMod.buildBackofficeProvisionScriptMjs({
+                    brandName: 'Acme',
+                    repoName: 'acme-app',
+                    backofficeOrigin: 'https://backoffice.acme.example',
+                  }),
+                  'utf8'
+                )
+                writeFileSync(
+                  join(localDevOnlyDir, 'scripts', 'bootstrap-backoffice-owner.mjs'),
+                  boScaffoldMod.buildBackofficeOwnerBootstrapScriptMjs({
+                    brandName: 'Acme',
+                    backofficeOrigin: 'https://backoffice.acme.example',
+                  }),
+                  'utf8'
+                )
+                writeFileSync(
+                  join(localDevOnlyDir, '.env.development.local'),
+                  'BACKOFFICE_OWNER_EMAIL=alice-dev@acme.example\n',
+                  'utf8'
+                )
+                const localDevOut = execFileSync(
+                  process.execPath,
+                  [join(localDevOnlyDir, 'scripts', 'provision-backoffice.mjs'), '--no-vercel', '--json'],
+                  {
+                    cwd: localDevOnlyDir,
+                    encoding: 'utf8',
+                    env: {
+                      ...splitEnv,
+                      UPSTASH_REDIS_REST_URL: '',
+                      UPSTASH_REDIS_REST_TOKEN: '',
+                      RESEND_API_KEY: '',
+                    },
+                  }
+                )
+                const localDevSummary = JSON.parse(localDevOut.trim()) as { ownerEmail?: string }
+                assert.equal(
+                  localDevSummary.ownerEmail,
+                  'alice-dev@acme.example',
+                  '--no-vercel must use .env.development.local owner email matching bootstrap precedence'
+                )
+              } finally {
+                rmSync(localDevOnlyDir, { recursive: true, force: true })
+              }
             } finally {
               rmSync(splitDir, { recursive: true, force: true })
             }

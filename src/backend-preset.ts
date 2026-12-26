@@ -826,7 +826,7 @@ function resolveDockerignoreConfiguredStaffStoreRelPath(
       targetCollapsed.length < rootCollapsed.length ||
       rootCollapsed.some((seg, idx) => {
         const targetSeg = targetCollapsed[idx]!
-        if (idx === 0 && cleanedWinAbs && /^[A-Za-z]:$/.test(seg)) {
+        if (cleanedWinAbs) {
           return targetSeg.toLowerCase() !== seg.toLowerCase()
         }
         return targetSeg !== seg
