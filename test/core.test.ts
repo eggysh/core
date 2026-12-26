@@ -5865,6 +5865,23 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               const redisInitOwner = redisEnvInitMod.getStaffAccountByEmail('owner@acme.example')
               assert.equal(redisInitOwner?.id, 'bo_owner_08', 'Upstash-mode runtime init must ignore leftover local staff store and honor BACKOFFICE_OWNER_ID')
               assert.equal(redisInitOwner?.passwordHash, seedOwner.passwordHash, 'Upstash-mode runtime init must use BACKOFFICE_OWNER_PASSWORD_HASH over leftover local file')
+
+              // CWE-319: Non-loopback HTTP UPSTASH_REDIS_REST_URL must fail closed without sending Bearer token over cleartext HTTP
+              let cleartextFetchCalls = 0
+              globalThis.fetch = (async () => {
+                cleartextFetchCalls += 1
+                return new Response('[]', { status: 200 })
+              }) as typeof fetch
+              process.env.UPSTASH_REDIS_REST_URL = 'http://insecure-redis.acme.example'
+              process.env.UPSTASH_REDIS_REST_TOKEN = 'secret-token-never-send-http'
+              const insecureHttpMod = (await import(`${pathToFileURL(tempSessionTs).href}?insecureHttp=1`)) as {
+                ensureStaffStateHydrated: () => Promise<void>
+              }
+              await assert.rejects(
+                () => insecureHttpMod.ensureStaffStateHydrated(),
+                /Unable to read Backoffice staff state from Upstash Redis/
+              )
+              assert.equal(cleartextFetchCalls, 0, 'non-loopback HTTP UPSTASH_REDIS_REST_URL must never issue fetch or leak Bearer token')
             } finally {
               globalThis.fetch = prevFetch
               process.env.BACKOFFICE_STAFF_STORE_PATH = customStorePath
@@ -6065,7 +6082,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               cwd: dollarRepoDir,
               stdio: 'pipe',
             })
-            for (const badNeg of ['!data/$staff.json', '!data/$staff.json.mfa.json', '!data']) {
+            for (const badNeg of ['!data/$staff.json', '!data/$staff.json.mfa.json', '!data', '!**$staff.json']) {
               writeFileSync(
                 join(dollarRepoDir, 'Dockerfile.dockerignore'),
                 `${escapedDollarDockerignore}\n${badNeg}\n`,
@@ -6119,6 +6136,63 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           assert.match(authActionRoute, /authorizeStaffPhoneFactorMutation/)
           assert.match(googleCbRoute, /cgnat_mfa_enrollment_required/)
           assert.match(secTabUi, /id="staff-phone-stepup"/)
+
+          // 19. CWE-346: evaluateBackofficeVpnAccess never grants local-interface exemption in production for spoofed Host: localhost
+          const vpnModuleSrc = authFiles.find(([p]) => p === 'apps/backoffice/lib/vpn-access.ts')?.[1] || ''
+          const tempVpnTs = join(sessDir, 'backoffice-vpn-harness.ts')
+          writeFileSync(tempVpnTs, vpnModuleSrc, 'utf8')
+          const vpnMod = (await import(pathToFileURL(tempVpnTs).href)) as {
+            evaluateBackofficeVpnAccess: (
+              req: { url?: string; headers: Record<string, string> },
+              env?: Record<string, string | undefined>
+            ) => { allowed: boolean; reason: string }
+          }
+          const spoofedProdVpn = vpnMod.evaluateBackofficeVpnAccess(
+            { url: 'http://localhost:3005/login', headers: { host: 'localhost:3005' } },
+            { NODE_ENV: 'production', BACKOFFICE_CHECK_LOCAL_VPN_INTERFACES: '1' }
+          )
+          assert.equal(spoofedProdVpn.allowed, false, 'production must reject spoofed Host: localhost without trusted client IP')
+          assert.equal(spoofedProdVpn.reason, 'missing_client_ip')
+
+          // 20. provision-backoffice.mjs --disallow-cgnat-asn reconciles higher-priority apps/backoffice/.env.local across subsequent runs
+          const provReconcileDir = mkdtempSync(join(tmpdir(), 'eggy-core-prov-reconcile-'))
+          try {
+            mkdirSync(join(provReconcileDir, 'scripts'), { recursive: true })
+            mkdirSync(join(provReconcileDir, 'apps', 'backoffice'), { recursive: true })
+            const provScriptPath = join(provReconcileDir, 'scripts', 'provision-backoffice.mjs')
+            writeFileSync(
+              provScriptPath,
+              boScaffoldMod.buildBackofficeProvisionScriptMjs({
+                brandName: 'Acme',
+                repoName: 'acme-app',
+                backofficeOrigin: 'https://backoffice.acme.example',
+              }),
+              'utf8'
+            )
+            const boLocalPath = join(provReconcileDir, 'apps', 'backoffice', '.env.local')
+            writeFileSync(boLocalPath, 'BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=1\nBACKOFFICE_TAILSCALE_STRICT_EXACT_IP=0\n', 'utf8')
+            const cleanProvEnv = { ...process.env }
+            delete cleanProvEnv.BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN
+            delete cleanProvEnv.EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN
+            delete cleanProvEnv.BACKOFFICE_TAILSCALE_STRICT_EXACT_IP
+            delete cleanProvEnv.EGGY_BACKOFFICE_TAILSCALE_STRICT_EXACT_IP
+            execFileSync(
+              process.execPath,
+              [provScriptPath, '--disallow-cgnat-asn', '--strict-exact-ip', '--no-bootstrap-owner', '--no-vercel', '--json'],
+              { cwd: provReconcileDir, stdio: 'pipe', env: cleanProvEnv }
+            )
+            execFileSync(
+              process.execPath,
+              [provScriptPath, '--no-bootstrap-owner', '--no-vercel', '--json'],
+              { cwd: provReconcileDir, stdio: 'pipe', env: cleanProvEnv }
+            )
+            assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
+            assert.match(readFileSync(boLocalPath, 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
+            assert.match(readFileSync(join(provReconcileDir, '.env'), 'utf8'), /^BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN=0$/m)
+            assert.match(readFileSync(join(provReconcileDir, '.env'), 'utf8'), /^BACKOFFICE_TAILSCALE_STRICT_EXACT_IP=1$/m)
+          } finally {
+            rmSync(provReconcileDir, { recursive: true, force: true })
+          }
         } finally {
           if (prevStoreEnv === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
           else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStoreEnv
