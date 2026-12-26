@@ -6778,6 +6778,62 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 'shared apps/backoffice/.env.local must not shadow stage-specific BACKOFFICE_OWNER_PASSWORD_HASH in .env.production'
               )
 
+              // Dotenv scalar serialization round-trip preserves secrets both with '#' and without '#' across provisioning runs
+              const hashRoundTripDir = mkdtempSync(join(tmpdir(), 'eggy-core-prov-hash-rt-'))
+              try {
+                mkdirSync(join(hashRoundTripDir, 'scripts'), { recursive: true })
+                const rtProvPath = join(hashRoundTripDir, 'scripts', 'provision-backoffice.mjs')
+                writeFileSync(
+                  rtProvPath,
+                  boScaffoldMod.buildBackofficeProvisionScriptMjs({
+                    brandName: 'Acme',
+                    repoName: 'acme-saas',
+                    backofficeOrigin: 'https://backoffice.acme.example',
+                  }),
+                  'utf8'
+                )
+                for (const secretCandidate of [
+                  '0123456789abcdef#0123456789abcdef',
+                  '0123456789abcdef0123456789abcdef',
+                ]) {
+                  rmSync(join(hashRoundTripDir, '.env'), { force: true })
+                  execFileSync(
+                    process.execPath,
+                    [rtProvPath, '--no-bootstrap-owner', '--no-vercel', '--json'],
+                    {
+                      cwd: hashRoundTripDir,
+                      stdio: 'pipe',
+                      env: { ...splitEnv, BACKOFFICE_VPN_HEADER_SECRET: secretCandidate },
+                    }
+                  )
+                  const rerunEnv = { ...splitEnv }
+                  delete rerunEnv.BACKOFFICE_VPN_HEADER_SECRET
+                  execFileSync(
+                    process.execPath,
+                    [rtProvPath, '--no-bootstrap-owner', '--no-vercel', '--json'],
+                    { cwd: hashRoundTripDir, stdio: 'pipe', env: rerunEnv }
+                  )
+                  const persistedAfterRerun = readFileSync(join(hashRoundTripDir, '.env'), 'utf8')
+                  if (secretCandidate.includes('#')) {
+                    assert.ok(
+                      persistedAfterRerun.includes(
+                        `BACKOFFICE_VPN_HEADER_SECRET="${secretCandidate}"`
+                      ),
+                      'secret containing # must be quoted and preserved verbatim across provisioning reruns'
+                    )
+                  } else {
+                    assert.ok(
+                      persistedAfterRerun.includes(
+                        `BACKOFFICE_VPN_HEADER_SECRET=${secretCandidate}`
+                      ),
+                      'secret without # must round-trip unchanged across provisioning reruns'
+                    )
+                  }
+                }
+              } finally {
+                rmSync(hashRoundTripDir, { recursive: true, force: true })
+              }
+
               // --vercel resolves production owner email BEFORE bootstrapping, derives same-source OAuth pair, and restricts production credentials/values to target=['production']
               const syntheticDevTsSecret = ['tskey', 'client', 'kDevOnlyId', 'devmock'].join('-')
               const syntheticProdTsSecret = ['tskey', 'client', 'kProdOnlyId', 'prodmock'].join('-')

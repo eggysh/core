@@ -523,10 +523,28 @@ export async function upsertVercelEnvVarPrivate(
           }
           continue
         }
-        const backupValue = await readRestorableEntryValue(entry)
+        let backupValue = await readRestorableEntryValue(entry)
+        if (backupValue === null && envType === 'plain') {
+          backupValue = params.value
+        }
         if (backupValue === null) {
           continue
         }
+        const entryComment = typeof entry.comment === 'string' ? entry.comment : ''
+        if (entryComment && !preservedComment) {
+          preservedComment = entryComment
+        }
+        reconciledDeletedIds.push(entry.id)
+        deletedBackups.push({
+          id: entry.id,
+          key: entry.key,
+          value: backupValue,
+          type: entry.type || 'encrypted',
+          target: entryTargets,
+          ...(entry.gitBranch ? { gitBranch: entry.gitBranch } : {}),
+          ...(entryCustomIds.length > 0 ? { customEnvironmentIds: entryCustomIds } : {}),
+          ...(entryComment ? { comment: entryComment } : {}),
+        })
         const delRes = await fetchImpl(
           `${apiBase}/v9/projects/${projPath}/env/${encodeURIComponent(entry.id)}${teamQs}`,
           {
@@ -536,22 +554,9 @@ export async function upsertVercelEnvVarPrivate(
             signal: AbortSignal.timeout(timeoutMs),
           }
         ).catch(() => null)
-        if (delRes?.ok) {
-          const entryComment = typeof entry.comment === 'string' ? entry.comment : ''
-          if (entryComment && !preservedComment) {
-            preservedComment = entryComment
-          }
-          reconciledDeletedIds.push(entry.id)
-          deletedBackups.push({
-            id: entry.id,
-            key: entry.key,
-            value: backupValue,
-            type: entry.type || 'encrypted',
-            target: entryTargets,
-            ...(entry.gitBranch ? { gitBranch: entry.gitBranch } : {}),
-            ...(entryCustomIds.length > 0 ? { customEnvironmentIds: entryCustomIds } : {}),
-            ...(entryComment ? { comment: entryComment } : {}),
-          })
+        if (delRes && !delRes.ok) {
+          deletedBackups.pop()
+          reconciledDeletedIds.pop()
         }
       }
     }
@@ -701,34 +706,53 @@ export async function upsertVercelEnvVarPrivate(
     const url = `${apiBase}/v10/projects/${projPath}/env?upsert=true${teamAmpQs}`
     const buildPostBody = () =>
       JSON.stringify(preservedComment ? { ...body, comment: preservedComment } : body)
-    let res = await fetchImpl(url, {
+    const isAcceptedUpsertResponse = async (
+      resp: Response | null
+    ): Promise<{ accepted: boolean; status: number }> => {
+      if (!resp) return { accepted: false, status: 502 }
+      if (!resp.ok) return { accepted: false, status: resp.status }
+      const bodyJson = (await resp.json().catch(() => null)) as {
+        failed?: unknown
+      } | null
+      if (Array.isArray(bodyJson?.failed) && bodyJson.failed.length > 0) {
+        return { accepted: false, status: 422 }
+      }
+      return { accepted: true, status: resp.status }
+    }
+    const res = await fetchImpl(url, {
       method: 'POST',
       headers,
       body: buildPostBody(),
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     }).catch(() => null)
-    if (res && !res.ok && (res.status === 400 || res.status === 409) && !reconcileAttempted) {
+    let verdict = await isAcceptedUpsertResponse(res)
+    if (
+      !verdict.accepted &&
+      (verdict.status === 400 || verdict.status === 409) &&
+      !reconcileAttempted
+    ) {
       const snap = await reconcileConflictingEntries()
       if (!snap.ok) {
         return {
           ok: false,
-          status: res.status,
+          status: verdict.status,
           envType,
           targetGroups,
           reconciledDeletedIds,
         }
       }
-      res = await fetchImpl(url, {
+      const retryRes = await fetchImpl(url, {
         method: 'POST',
         headers,
         body: buildPostBody(),
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       }).catch(() => null)
+      verdict = await isAcceptedUpsertResponse(retryRes)
     }
-    lastStatus = res?.status ?? 502
-    if (!res?.ok) {
+    lastStatus = verdict.status
+    if (!verdict.accepted) {
       if (reconcileAttempted) {
         await rollbackReconciledChanges(succeededTargets)
       }
