@@ -8019,9 +8019,12 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     "  const body = init?.body ? JSON.parse(String(init.body)) : {}",
                     '  muts.push({ m, u, body })',
                     "  writeFileSync(mutFile, JSON.stringify(muts), 'utf8')",
-                    "  if (m === 'PATCH') {",
-                    "    const id = decodeURIComponent(u.split('/env/')[1]?.split('?')[0] || '')",
-                    '    const found = state.envs.find((e) => e.id === id)',
+                  '  if (m === \'PATCH\') {',
+                  '    const id = decodeURIComponent(u.split(\'/env/\')[1]?.split(\'?\')[0] || \'\')',
+                  '    const found = state.envs.find((e) => e.id === id)',
+                  '    if (process.env.TEST_INDET_RESCOPE_TOK === "1" && found && found.key === "UPSTASH_REDIS_REST_TOKEN" && Array.isArray(body.target)) {',
+                  '      return new Response("gateway timeout", { status: 502 })',
+                  '    }',
                     "    if (found && found.key === 'UPSTASH_REDIS_REST_TOKEN') {",
                     '      if (process.env.TEST_INDET_TOK_ONCE === "1" && tokFailCount === 0) {',
                     '        tokFailCount += 1',
@@ -8159,7 +8162,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 )
                 assert.equal(existsSync(pairedMutationsFile), false)
 
-                // 3) Indeterminate token write (502 after commit) reconciles forward to (URL B, Token B) rather than restoring URL A over Token B
+                // 3) Switching an existing Production Upstash endpoint to an empty destination store is refused without --fresh-upstash-store, and indeterminate token write (502 after commit) reconciles forward to (URL B, Token B)
                 writeFileSync(
                   pairedStateFile,
                   JSON.stringify({
@@ -8170,9 +8173,21 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   }),
                   'utf8'
                 )
+                await assert.rejects(
+                  runPairedProvAsync(
+                    process.execPath,
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    {
+                      cwd: pairedSyncDir,
+                      encoding: 'utf8',
+                      env: cleanPairedEnv,
+                    }
+                  ),
+                  /Refusing to switch existing Production Upstash Redis endpoint.*--fresh-upstash-store/
+                )
                 await runPairedProvAsync(
                   process.execPath,
-                  ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                  ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                   {
                     cwd: pairedSyncDir,
                     encoding: 'utf8',
@@ -8205,7 +8220,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 await assert.rejects(
                   runPairedProvAsync(
                     process.execPath,
-                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                     {
                       cwd: pairedSyncDir,
                       encoding: 'utf8',
@@ -8226,7 +8241,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   'rollback must NOT overwrite a newer URL published concurrently by another operator'
                 )
 
-                // Control case without concurrent operator update: verifyHeld returns stored leaseNonce and rollback restores old URL
+                // Existing-binding rejected token write withholds deployment without sending an unpreconditioned PATCH over a potentially newer binding
                 writeFileSync(
                   pairedStateFile,
                   JSON.stringify({
@@ -8240,7 +8255,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                 await assert.rejects(
                   runPairedProvAsync(
                     process.execPath,
-                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                     {
                       cwd: pairedSyncDir,
                       encoding: 'utf8',
@@ -8250,15 +8265,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                       },
                     }
                   ),
-                  /Restored previous UPSTASH_REDIS_REST_URL/
-                )
-                const afterControlRollback = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
-                  envs: Array<{ key: string; value?: string }>
-                }
-                assert.equal(
-                  afterControlRollback.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.value,
-                  'https://old-prod-control.upstash.io',
-                  'control case with held lease and matching revision must restore previous UPSTASH_REDIS_REST_URL'
+                  /Withhold deployment until UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are verified together/
                 )
 
                 // 5) Legacy sensitive UPSTASH_REDIS_REST_URL binding + all-target ['production', 'preview', 'development'] binding migrate & rescope cleanly when distinct non-prod pair is provided
@@ -8295,11 +8302,11 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     'unrecoverable sensitive URL rotation refusal must leave existing URL untouched'
                   )
 
-                  // With a validated recoverable prior pair tied to current binding revision, rejected token PATCH restores the prior URL and notes retained token
+                  // With a validated recoverable prior pair tied to current binding revision, rejected token PATCH withholds deployment without sending an unpreconditioned PATCH over existing binding
                   await assert.rejects(
                     runPairedProvAsync(
                       process.execPath,
-                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                       {
                         cwd: pairedSyncDir,
                         encoding: 'utf8',
@@ -8312,16 +8319,11 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                         },
                       }
                     ),
-                    /Restored previous UPSTASH_REDIS_REST_URL \(existing UPSTASH_REDIS_REST_TOKEN was retained unchanged, not restored\)/
+                    /Withhold deployment until UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN are verified together/
                   )
                   const afterSensRollback = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
                     envs: Array<{ key: string; value?: string; updatedAt?: number }>
                   }
-                  assert.equal(
-                    afterSensRollback.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.value,
-                    distinctNonProdUrl,
-                    'recoverable sensitive URL rotation must restore prior URL when token PATCH is rejected'
-                  )
                   const postRollbackUrlRev =
                     afterSensRollback.envs.find((e) => e.key === 'UPSTASH_REDIS_REST_URL')?.updatedAt ?? 0
 
@@ -8329,7 +8331,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   await assert.rejects(
                     runPairedProvAsync(
                       process.execPath,
-                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                       {
                         cwd: pairedSyncDir,
                         encoding: 'utf8',
@@ -8346,7 +8348,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
 
                   await runPairedProvAsync(
                     process.execPath,
-                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                     {
                       cwd: pairedSyncDir,
                       encoding: 'utf8',
@@ -8413,7 +8415,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   await assert.rejects(
                     runPairedProvAsync(
                       process.execPath,
-                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                       {
                         cwd: pairedSyncDir,
                         encoding: 'utf8',
@@ -8433,7 +8435,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   )
                   await runPairedProvAsync(
                     process.execPath,
-                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                     {
                       cwd: pairedSyncDir,
                       encoding: 'utf8',
@@ -8477,7 +8479,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   await assert.rejects(
                     runPairedProvAsync(
                       process.execPath,
-                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                       {
                         cwd: pairedSyncDir,
                         encoding: 'utf8',
@@ -8497,6 +8499,54 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                     ['production', 'preview', 'development'],
                     'rescoped shared URL binding must be restored to include production when replacement pair fails'
                   )
+
+                  // Indeterminate 2nd rescope (token rescope 502 without committing) inspects bindings under leases, restores completed URL rescope, and warns to withhold deployment
+                  writeFileSync(
+                    pairedStateFile,
+                    JSON.stringify({
+                      envs: [
+                        { id: 'env_all_u', key: 'UPSTASH_REDIS_REST_URL', type: 'plain', value: 'https://legacy-all.upstash.io', target: ['production', 'preview', 'development'], updatedAt: 501 },
+                        { id: 'env_all_t', key: 'UPSTASH_REDIS_REST_TOKEN', type: 'sensitive', target: ['production', 'preview', 'development'], updatedAt: 502 },
+                      ],
+                    }),
+                    'utf8'
+                  )
+                  await assert.rejects(
+                    runPairedProvAsync(
+                      process.execPath,
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
+                      {
+                        cwd: pairedSyncDir,
+                        encoding: 'utf8',
+                        env: {
+                          ...cleanPairedEnv,
+                          TEST_INDET_RESCOPE_TOK: '1',
+                        },
+                      }
+                    ),
+                    /Restored rescoped target bindings\..*Withhold deployment/
+                  )
+                  const afterIndetRescope = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
+                    envs: Array<{ id: string; target: string[] }>
+                  }
+                  assert.deepEqual(
+                    afterIndetRescope.envs.find((e) => e.id === 'env_all_u')?.target,
+                    ['production', 'preview', 'development'],
+                    'indeterminate token rescope must restore completed URL rescope so Production keeps its existing URL'
+                  )
+
+                  // Split-source token + URL (token in .env.local without URL while .env provides URL) fails closed before sending bearer token
+                  writeFileSync(join(pairedSyncDir, '.env.local'), 'UPSTASH_REDIS_REST_TOKEN=split_tok_only\n', 'utf8')
+                  await assert.rejects(
+                    runPairedProvAsync(
+                      process.execPath,
+                      ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
+                      { cwd: pairedSyncDir, encoding: 'utf8', env: cleanPairedEnv }
+                    ),
+                    /Incomplete Upstash Redis credential pair/
+                  )
+                  rmSync(join(pairedSyncDir, '.env.local'), { force: true })
+
                   writeFileSync(
                     pairedStateFile,
                     JSON.stringify({
@@ -8509,7 +8559,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
                   )
                   await runPairedProvAsync(
                     process.execPath,
-                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--no-bootstrap-owner', '--json'],
+                    ['--import', pathToFileURL(pairedPreloadPath).href, pairedProvPath, '--vercel', '--fresh-upstash-store', '--no-bootstrap-owner', '--json'],
                     { cwd: pairedSyncDir, encoding: 'utf8', env: cleanPairedEnv }
                   )
                   const afterRescope = JSON.parse(readFileSync(pairedStateFile, 'utf8')) as {
