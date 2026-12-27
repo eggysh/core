@@ -5505,4 +5505,8 @@ test('run-compiled-tests resolveSafeCompiledTestTargets maps .ts filters safely 
     () => runnerMod.resolveSafeCompiledTestTargets(['--', '../cli/test/cli.test.ts'], defaults),
     /resolves outside repository root/
   )
+  assert.throws(
+    () => runnerMod.resolveSafeCompiledTestTargets(['--out-dir', 'linked/output'], defaults),
+    /Custom --out-dir is forbidden/
+  )
 })
