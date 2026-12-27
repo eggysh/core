@@ -5474,3 +5474,35 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
     rmSync(repoDir, { recursive: true, force: true })
   }
 })
+
+test('run-compiled-tests resolveSafeCompiledTestTargets maps .ts filters safely and blocks empty or out-of-root arguments', async () => {
+  const { pathToFileURL } = await import('node:url')
+  const runnerUrl = pathToFileURL(join(process.cwd(), 'scripts', 'run-compiled-tests.mjs')).href
+  const runnerMod = (await import(runnerUrl)) as {
+    resolveSafeCompiledTestTargets: (
+      rawArgs: string[],
+      defaultPatterns: string[],
+      outDir?: string
+    ) => { targets: string[]; forwardedNodeTestFlags: string[] }
+  }
+
+  const defaults = ['.test-build/test/*.test.js']
+  const mapped = runnerMod.resolveSafeCompiledTestTargets(
+    ['--default', '.test-build/test/*.test.js', '--', './test/core.test.ts', '--test-name-pattern=SemVer'],
+    defaults
+  )
+  assert.deepEqual(mapped.targets, ['.test-build/test/core.test.js'])
+  assert.deepEqual(mapped.forwardedNodeTestFlags, ['--test-name-pattern=SemVer'])
+
+  const fallback = runnerMod.resolveSafeCompiledTestTargets(['--default', '.test-build/test/*.test.js'], defaults)
+  assert.deepEqual(fallback.targets, defaults)
+
+  assert.throws(
+    () => runnerMod.resolveSafeCompiledTestTargets(['--', '   '], defaults),
+    /Refusing empty test target argument/
+  )
+  assert.throws(
+    () => runnerMod.resolveSafeCompiledTestTargets(['--', '../cli/test/cli.test.ts'], defaults),
+    /resolves outside repository root/
+  )
+})
