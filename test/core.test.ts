@@ -4602,12 +4602,23 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   // 7. CGNAT explicit process env '0'/'1' pass-through + local file '0' withdrawal + legacy alias compatibility + strictExactIp '1' forwarding (never template default '0')
   assert.ok(provisionBackoffice.includes("explicitProcessCgnat === '0' || explicitProcessCgnat === '1'"))
   assert.ok(provisionBackoffice.includes("allowCgnatAsn === '0'"))
+  assert.ok(provisionBackoffice.includes("prodAllowCgnat === '0' || prodAllowCgnat === '1'"))
   assert.ok(provisionBackoffice.includes("strictExactIp === '0' || strictExactIp === '1'"))
   assert.ok(
     provisionBackoffice.includes(
       "pick('BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN', 'EGGY_BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN')"
     )
   )
+  assert.ok(provisionBackoffice.includes("decodeEscapedDollar"))
+  assert.ok(provisionBackoffice.includes("if (isProdMode) bootArgs.push('--production')"))
+  assert.ok(provisionBackoffice.includes("upsertVercelPairedSensitiveEnvs"))
+
+  const siteCfgSrc =
+    scaffoldFiles.find(([p]) => p === 'apps/backoffice/lib/site-config.ts')?.[1] || ''
+  assert.ok(siteCfgSrc.includes('export function resolveBackofficeOrigin(request?: Request): string'))
+  assert.ok(siteCfgSrc.includes('isLoopbackBackofficeHost'))
+  assert.ok(authRoute.includes('resolveBackofficeOrigin(request)'))
+  assert.ok(sessionServer.includes('resolveBackofficeOrigin(request)'))
 
   // 8. Review 6505802564 atomic owner reset, passkey session CAS, permanent-password fallback, cross-process file lock, & persisted local receipts
   assert.ok(ownerBootSrc.includes('const replacedOwnerId ='))
