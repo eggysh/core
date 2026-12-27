@@ -4609,6 +4609,27 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
     )
   )
   assert.ok(ownerBootSrc.includes("seedPayload?.result !== 'OK'"))
+  assert.ok(provisionBackoffice.includes("key: 'UPSTASH_REDIS_REST_URL'"))
+  assert.ok(provisionBackoffice.includes("key: 'UPSTASH_REDIS_REST_TOKEN'"))
+  assert.ok(provisionBackoffice.includes("targetGroups: [['production']]"))
+  const baseCoolifyCfg = createDefaultUserConfiguration('fullstack')
+  const coolifyHashArtifacts = generateAllConfigurationArtifacts({
+    ...baseCoolifyCfg,
+    owner: 'acme',
+    repoName: 'coolify-hash-store',
+    backofficeStaffStorePath: 'secrets/staff#1.json',
+    backend: {
+      ...(
+        baseCoolifyCfg.backend ??
+        (await import('../src/backend-preset.ts')).createDefaultBackendConfiguration()
+      ),
+      deployment: 'coolify',
+    },
+  })
+  const coolifyHashDockerignore =
+    coolifyHashArtifacts.find((a) => a.path === '.dockerignore')?.content || ''
+  assert.match(coolifyHashDockerignore, /^secrets\/staff#1\.json$/m)
+  assert.match(coolifyHashDockerignore, /^secrets\/staff#1\.json\.\*$/m)
 
   const siteCfgSrc =
     scaffoldFiles.find(([p]) => p === 'apps/backoffice/lib/site-config.ts')?.[1] || ''
