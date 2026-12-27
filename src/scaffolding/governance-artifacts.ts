@@ -1326,10 +1326,22 @@ changelog:
             path: '.dockerignore',
             category: 'config',
             description: 'Excludes secrets, git metadata, and local build caches from Docker build context.',
-            content: buildBackendDockerignoreContent({
-              backofficeStaffStorePath: cfg.backofficeStaffStorePath,
-              contextRoot: cfg.backofficeStaffStoreContextRoot
-            })
+            content: (() => {
+              const rawStore = String(cfg.backofficeStaffStorePath ?? '').trim()
+              const isQuotedOrEscapedEnvVal =
+                rawStore.startsWith('"') ||
+                rawStore.startsWith("'") ||
+                rawStore.startsWith('`') ||
+                rawStore.includes('$')
+              return buildBackendDockerignoreContent({
+                ...(rawStore
+                  ? isQuotedOrEscapedEnvVal
+                    ? { backofficeStaffStorePath: rawStore }
+                    : { backofficeStaffStorePaths: [rawStore] }
+                  : {}),
+                contextRoot: cfg.backofficeStaffStoreContextRoot
+              })
+            })()
           },
           {
             path: 'coolify.compose.yaml',

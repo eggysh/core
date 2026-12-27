@@ -4651,6 +4651,23 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
     coolifyQuotedArtifacts.find((a) => a.path === '.dockerignore')?.content || ''
   assert.match(coolifyQuotedDockerignore, /^secrets\/quoted-staff\.json$/m)
   assert.match(coolifyQuotedDockerignore, /^secrets\/quoted-staff\.json\.\*$/m)
+  const coolifySpaceHashArtifacts = generateAllConfigurationArtifacts({
+    ...baseCoolifyCfg,
+    owner: 'acme',
+    repoName: 'coolify-space-hash-store',
+    backofficeStaffStorePath: 'secrets/staff #1.json',
+    backend: {
+      ...(
+        baseCoolifyCfg.backend ??
+        (await import('../src/backend-preset.ts')).createDefaultBackendConfiguration()
+      ),
+      deployment: 'coolify',
+    },
+  })
+  const coolifySpaceHashDockerignore =
+    coolifySpaceHashArtifacts.find((a) => a.path === '.dockerignore')?.content || ''
+  assert.match(coolifySpaceHashDockerignore, /^secrets\/staff #1\.json$/m)
+  assert.match(coolifySpaceHashDockerignore, /^secrets\/staff #1\.json\.\*$/m)
 
   const siteCfgSrc =
     scaffoldFiles.find(([p]) => p === 'apps/backoffice/lib/site-config.ts')?.[1] || ''
