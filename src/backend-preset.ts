@@ -727,13 +727,159 @@ CMD ${startCmd}
 `
 }
 
-export function buildBackendDockerignoreContent(): string {
+function parseDockerignoreEnvStylePathValue(raw: string): string {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  const quote = trimmed[0]
+  if (quote === '"' || quote === "'") {
+    let end = -1
+    for (let i = 1; i < trimmed.length; i += 1) {
+      if (quote === '"' && trimmed[i] === '\\') {
+        i += 1
+        continue
+      }
+      if (trimmed[i] === quote) {
+        end = i
+        break
+      }
+    }
+    if (end > 0) {
+      const rest = trimmed.slice(end + 1).trim()
+      if (!rest || rest.startsWith('#')) {
+        return trimmed.slice(1, end).trim()
+      }
+    }
+    return trimmed.replace(/^['"]|['"]$/g, '').trim()
+  }
+  for (let i = 1; i < trimmed.length; i += 1) {
+    if (trimmed[i] === '#' && /\s/.test(trimmed[i - 1]!)) {
+      return trimmed.slice(0, i - 1).trim()
+    }
+  }
+  return trimmed
+}
+
+function collapseLexicalSegments(raw: string): { escapedAboveRoot: boolean; segments: string[] } {
+  const parts = raw.split('/')
+  const segments: string[] = []
+  for (const seg of parts) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') {
+      if (segments.length === 0) {
+        return { escapedAboveRoot: true, segments: [] }
+      }
+      segments.pop()
+      continue
+    }
+    segments.push(seg)
+  }
+  return { escapedAboveRoot: false, segments }
+}
+
+function resolveDockerignoreConfiguredStaffStoreRelPath(
+  rawStorePath?: string,
+  contextRoot?: string
+): string | null {
+  const cleaned = parseDockerignoreEnvStylePathValue(rawStorePath || '')
+  if (!cleaned) return null
+  const isPosixAbs = (p: string) => p.startsWith('/')
+  const isWinAbs = (p: string) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
+  const cleanedPosixAbs = isPosixAbs(cleaned)
+  const cleanedWinAbs = isWinAbs(cleaned)
+  let relCandidate: string
+  if (cleanedPosixAbs || cleanedWinAbs) {
+    const cleanRoot = String(contextRoot || '').trim()
+    const rootMatchesFlavor =
+      (cleanedPosixAbs && isPosixAbs(cleanRoot)) || (cleanedWinAbs && isWinAbs(cleanRoot))
+    if (!cleanRoot || !rootMatchesFlavor) {
+      throw new Error(
+        'An absolute contextRoot matching the path format is required when backofficeStaffStorePath is an absolute path.'
+      )
+    }
+    const normForSplit = (p: string) => (cleanedWinAbs ? p.replace(/\\/g, '/') : p)
+    const rootCollapsed = collapseLexicalSegments(normForSplit(cleanRoot)).segments
+    const targetCollapsed = collapseLexicalSegments(normForSplit(cleaned)).segments
+    if (
+      targetCollapsed.length < rootCollapsed.length ||
+      rootCollapsed.some((seg, idx) => {
+        const targetSeg = targetCollapsed[idx]!
+        if (idx === 0 && cleanedWinAbs && /^[A-Za-z]:$/.test(seg)) {
+          return targetSeg.toLowerCase() !== seg.toLowerCase()
+        }
+        return targetSeg !== seg
+      })
+    ) {
+      return null
+    }
+    relCandidate = targetCollapsed.slice(rootCollapsed.length).join('/')
+    if (!relCandidate) {
+      throw new Error(
+        'BACKOFFICE_STAFF_STORE_PATH must not resolve to the Docker build context root.'
+      )
+    }
+  } else {
+    const collapsed = collapseLexicalSegments(cleaned)
+    if (collapsed.escapedAboveRoot) return null
+    relCandidate = collapsed.segments.join('/')
+    if (!relCandidate) {
+      throw new Error(
+        'BACKOFFICE_STAFF_STORE_PATH must not resolve to the Docker build context root.'
+      )
+    }
+  }
+  if (
+    /[\r\n*?[\]\\]/.test(relCandidate) ||
+    relCandidate.startsWith('!') ||
+    relCandidate.startsWith('#') ||
+    relCandidate.trim() !== relCandidate
+  ) {
+    throw new Error(
+      'BACKOFFICE_STAFF_STORE_PATH contains characters that cannot be safely represented in .dockerignore.'
+    )
+  }
+  if (relCandidate === '.eggy-backoffice-staff.json') return null
+  return relCandidate
+}
+
+export function buildBackendDockerignoreContent(
+  options?:
+    | string
+    | {
+        backofficeStaffStorePath?: string
+        backofficeStaffStorePaths?: readonly string[]
+        contextRoot?: string
+      }
+): string {
+  const rawStorePaths: string[] = []
+  if (typeof options === 'string') {
+    rawStorePaths.push(options)
+  } else if (options && typeof options === 'object') {
+    if (options.backofficeStaffStorePath) rawStorePaths.push(options.backofficeStaffStorePath)
+    if (Array.isArray(options.backofficeStaffStorePaths)) {
+      rawStorePaths.push(...options.backofficeStaffStorePaths)
+    }
+  }
+  const contextRoot = typeof options === 'object' && options !== null ? options.contextRoot : undefined
+  const configuredRels = new Set<string>()
+  for (const raw of rawStorePaths) {
+    const rel = resolveDockerignoreConfiguredStaffStoreRelPath(raw, contextRoot)
+    if (rel) configuredRels.add(rel)
+  }
+  const configuredBlock = [...configuredRels].map((rel) => `${rel}\n${rel}.*\n`).join('')
   return `.git
 .github
 .githooks
 .env
 .env.*
 !.env.example
+.deepsec
+.eggy-local-session.enc
+.eggy-backoffice-staff.json
+.eggy-backoffice-staff.json.*
+**/.eggy-backoffice-staff.json
+**/.eggy-backoffice-staff.json.*
+**/*.pending-owner.json
+${configuredBlock}.eggy-platform-telemetry.json
 *.pem
 *.key
 *.p8
@@ -1097,6 +1243,7 @@ Provision and harden your own Linux VPS in one command with \`eggy coolify\`:
 - **Ed25519 SSH Key-Only Authentication + Fail2ban + 2 GB Swap + Docker Log Rotation**
 - **Tailscale Zero-Trust Mesh VPN (\`tailscale0\`)** blocking public internet access to Coolify port \`:8000\` (plus optional **Cloudflare Tunnel** zero-inbound-port ingress)
 - **Release-Gated Auto-Deploy:** \`.github/workflows/coolify-deploy.yml\` triggers Coolify deployment **only when a verified Release merges into \`${mainBranch}\`** and verifies live \`/api/health\` readiness
+- **Private Secret & Env Security (\`eggy/SECRET_ENV_POLICY.md\`):** Store every secret in Coolify with \`is_shown_once: true\`, \`is_build_time: false\` (never baked into Docker layers), \`is_literal: true\`, and \`is_preview: false\` (isolated from PR previews), and NEVER pass secrets in Docker \`ARG\`, \`--build-arg\`, or \`ENV\`.
 - **Recommended 3rd-Party Integrations for \`${repoName}\` on Coolify:**
   1. **Resend (\`smtp.resend.com:465\` TLS + HTTP API)** — solves VPS port-25 SMTP blocking for both Coolify alerts and app emails
   2. **Cloudflare R2 (zero-egress S3)** — automated daily encrypted off-server backups for Coolify & PostgreSQL
@@ -1591,7 +1738,7 @@ export function buildVercelDeploymentGuideMarkdown(
 
 Provision and link your non-self-hosted Vercel cloud stack in one command with \`eggy vercel\` (or interactively from **Eggy Studio -> Integrations**):
 
-- **Zero-Ops Vercel Production & Preview Pipeline:** Links \`${repoName}\` to Vercel REST API v10, encrypts all environment variables for \`production\` & \`preview\`, configures your custom domain (or free \`https://<project>.vercel.app\` HTTPS URL), and auto-deploys whenever a Release merges into \`${mainBranch}\`.
+- **Zero-Ops Vercel Production & Preview Pipeline:** Links \`${repoName}\` to Vercel REST API v10, stores all secrets and unknown server variables as Always-Private \`type: "sensitive"\` with isolated \`["production"]\` target groups (\`[["production"], ["preview"]]\` / \`[["production"], ["preview", "development"]]\` per \`eggy/SECRET_ENV_POLICY.md\`), forbids secrets in \`NEXT_PUBLIC_*\`, configures your custom domain (or free \`https://<project>.vercel.app\` HTTPS URL), and auto-deploys whenever a Release merges into \`${mainBranch}\`. Use \`eggy vercel env set <KEY>\`, \`eggy vercel harden-secrets --all\`, and \`vercel security check env-vars-non-sensitive\` to keep zero \`readable-secret\` warnings.
 - **First-Class Serverless PostgreSQL (Supabase or Neon):**
   - **Supabase (\`--db-provider supabase\`):** Pooled Supavisor \`DATABASE_URL\` (\`:6543?pgbouncer=true&connection_limit=1\`) + direct \`DIRECT_URL\` (\`:5432\`) + Supabase Auth/Storage keys.
   - **Neon (\`--db-provider neon\`):** Pooled \`-pooler\` \`DATABASE_URL\` + unpooled \`DIRECT_URL\` (\`sslmode=require\`) with instant database branching for Vercel Preview PRs.
@@ -1600,6 +1747,7 @@ Provision and link your non-self-hosted Vercel cloud stack in one command with \
   - **NestJS Observe (\`--nestjs-observe\`):** Live route latency profiling, DI bootstrap diagnostics, and W3C \`traceparent\` correlation with Sentry & OpenTelemetry.
   - **NestJS Mau (\`--nestjs-mau\`):** Optional hybrid deployment hosting \`apps/api\` on Official NestJS Managed AWS Cloud (\`https://mau.nestjs.com\`) while \`apps/web\` runs on Vercel Edge/Serverless.
 - **Connected 3rd-Party Stack:** Upstash Redis & QStash, Inngest / Trigger.dev, Resend + Svix, Sentry + OpenTelemetry/Axiom, Better Stack Uptime / Checkly, Cloudflare Turnstile + R2 + DNS, PostHog / Plausible / Vercel Analytics, and Polar.sh / Stripe / Lemon Squeezy.
+- **Pre-Release AI Security Auditing (Vercel Labs Deepsec):** Initialize or resume budgeted audits from the repository root with \`eggy vercel deepsec --max-cost-usd 10 --max-duration 30m\` or \`pnpm security:deepsec\` (\`pnpm dlx deepsec init --max-cost-usd 10 --max-duration 30m\`). For follow-up workspace commands, enter \`.deepsec\` first (\`cd .deepsec && pnpm deepsec scan\`, \`pnpm deepsec revalidate\`, \`pnpm deepsec sandbox process\` on Vercel Sandboxes for large repos, and \`pnpm deepsec export --format md-dir --out ./findings\` writing to \`.deepsec/findings\`). \`.deepsec/\` is strictly gitignored and blocked by \`scripts/verify-security.mjs\` and \`eggy commit\`.
 `
 }
 
@@ -1740,6 +1888,8 @@ export function buildNestJsMauGuideMarkdown(
    - Enable \`snapshot: true\` in \`NestFactory.create(AppModule, { snapshot: true, rawBody: true })\` to inspect your live DI module/provider graph, run interactive Playground queries, and audit CI/CD graph diffs.
 3. **NestJS Observe (Runtime Performance & DI Diagnostics):**
    - Set \`NESTJS_OBSERVE_ENABLED=true\` and \`NESTJS_DEVTOOLS_API_KEY\` to correlate DI bootstrap timings and slow route spans with Eggy's W3C \`traceparent\`, Sentry Envelope v7, and OpenTelemetry pipeline.
+4. **Secret Management (\`eggy/SECRET_ENV_POLICY.md\`):**
+   - Store \`MAU_API_KEY\`, \`NESTJS_DEVTOOLS_API_KEY\`, \`DATABASE_URL\`, \`AUTH_SECRET\`, and all provider keys exclusively in encrypted GitHub Actions Secrets (\`gh secret set\`) and Mau / AWS Secrets Manager — never plaintext CI variables or committed files.
 `
 }
 

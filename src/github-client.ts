@@ -116,15 +116,53 @@ export function extractLeadingBotMarkers(body: unknown): string[] {
   return markers
 }
 
+export interface FindCommentWithMarkerOptions {
+  authorLogin?: string
+  authorLoginMustInclude?: string
+  excludeAuthorLogins?: readonly string[]
+  bodyMustInclude?: string
+}
+
+function normalizeBotLogin(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase().replace(/\[bot\]$/, '') : ''
+}
+
 function isTrustedBotComment(
-  comment: { user?: { type?: unknown } | null; body?: unknown } | null,
-  marker: string
+  comment: { user?: { type?: unknown; login?: unknown } | null; body?: unknown } | null,
+  marker: string,
+  options?: FindCommentWithMarkerOptions
 ): boolean {
   if (comment?.user?.type !== 'Bot' || typeof comment?.body !== 'string') {
     return false
   }
   const markers = extractLeadingBotMarkers(comment.body)
-  return markers.some((m) => (marker.endsWith('-->') ? m === marker : m.startsWith(marker)))
+  const hasMarker = markers.some((m) =>
+    marker.endsWith('-->') ? m === marker : m.startsWith(marker)
+  )
+  if (!hasMarker) return false
+
+  const actualLogin = normalizeBotLogin(comment.user?.login)
+  if (options?.authorLogin?.trim()) {
+    const expectedLogin = normalizeBotLogin(options.authorLogin)
+    if (!actualLogin || actualLogin !== expectedLogin) return false
+  }
+  if (options?.authorLoginMustInclude?.trim()) {
+    const requiredToken = normalizeBotLogin(options.authorLoginMustInclude)
+    if (!actualLogin || !requiredToken || !actualLogin.includes(requiredToken)) return false
+  }
+  if (options?.excludeAuthorLogins?.length) {
+    if (!actualLogin) return false
+    const excluded = options.excludeAuthorLogins.some(
+      (entry) => normalizeBotLogin(entry) === actualLogin
+    )
+    if (excluded) return false
+  }
+  if (options?.bodyMustInclude?.trim()) {
+    if (!comment.body.toLowerCase().includes(options.bodyMustInclude.trim().toLowerCase())) {
+      return false
+    }
+  }
+  return true
 }
 
 export interface GitopsRestResponse<T = unknown> {
@@ -150,7 +188,8 @@ export interface GitopsGitHubClient {
   listAllTags: () => Promise<Array<{ name: string; sha: string }>>
   findCommentWithMarker: (
     issueNumber: number,
-    marker: string
+    marker: string,
+    options?: FindCommentWithMarkerOptions
   ) => Promise<{ id: number; body: string } | null>
   upsertBotComment: (
     issueNumber: number,
@@ -323,19 +362,20 @@ export function createGitopsGitHubClient(options: {
 
   async function findCommentWithMarker(
     issueNumber: number,
-    marker: string
+    marker: string,
+    findOptions?: FindCommentWithMarkerOptions
   ): Promise<{ id: number; body: string } | null> {
     for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
       const pageSuffix = page === 1 ? '' : `&page=${page}`
       const res = await rest<
-        Array<{ id?: unknown; body?: unknown; user?: { type?: unknown } | null }>
+        Array<{ id?: unknown; body?: unknown; user?: { type?: unknown; login?: unknown } | null }>
       >(`/repos/${options.repository}/issues/${issueNumber}/comments?per_page=100${pageSuffix}`)
       if (!res.ok || !Array.isArray(res.data)) return null
       const found = res.data.find(
         (c) =>
           typeof c?.id === 'number' &&
           typeof c?.body === 'string' &&
-          isTrustedBotComment(c, marker)
+          isTrustedBotComment(c, marker, findOptions)
       )
       if (found && typeof found.id === 'number' && typeof found.body === 'string') {
         return { id: found.id, body: found.body }

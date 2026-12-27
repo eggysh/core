@@ -86,3 +86,47 @@ test('E2E: Scaffolded repository executes generated scripts/verify-security.mjs 
     rmSync(sandbox, { recursive: true, force: true })
   }
 })
+
+test('E2E: Compiled dist/blueprints/index.js emits runnable scripts/provision-backoffice.mjs passing --dry-run --json', async () => {
+  const thisDir = dirname(fileURLToPath(import.meta.url))
+  const maybeRoot = resolve(thisDir, '../../..')
+  const repoRoot = existsSync(join(maybeRoot, 'package.json'))
+    ? maybeRoot
+    : resolve(thisDir, '../../../..')
+
+  const blueprintsMod = (await import(
+    pathToFileURL(resolve(repoRoot, 'dist/blueprints/index.js')).href
+  )) as {
+    buildBackofficeProvisionScriptMjs: (params: {
+      brandName: string
+      repoName: string
+      backofficeOrigin?: string
+    }) => string
+  }
+
+  const sandbox = mkdtempSync(join(tmpdir(), 'eggy-core-bo-provision-e2e-'))
+  try {
+    const scriptPath = join(sandbox, 'scripts', 'provision-backoffice.mjs')
+    mkdirSync(dirname(scriptPath), { recursive: true })
+    writeFileSync(
+      scriptPath,
+      blueprintsMod.buildBackofficeProvisionScriptMjs({
+        brandName: 'Acme Cloud',
+        repoName: 'acme-cloud',
+        backofficeOrigin: 'https://backoffice.acme.example',
+      }),
+      'utf8'
+    )
+    const stdout = execFileSync(
+      process.execPath,
+      [scriptPath, '--email', 'owner@acme.example', '--dry-run', '--json'],
+      { cwd: sandbox, encoding: 'utf8' }
+    )
+    const parsed = JSON.parse(stdout) as { ok: boolean; dryRun: boolean; ownerEmail: string }
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.dryRun, true)
+    assert.equal(parsed.ownerEmail, 'owner@acme.example')
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true })
+  }
+})

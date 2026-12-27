@@ -76,8 +76,8 @@ export const EGGY_MANDATORY_TASK_RULES: readonly EggyMandatoryTaskRule[] = [
 export function buildVerifySecurityScriptMjs(repoName = 'repository'): string {
   const safeName = String(repoName || 'repository').replace(/[`$\\]/g, '')
   return `import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -98,6 +98,7 @@ const SKIP_DIRS = new Set([
   "out",
   "build",
   "target",
+  ".deepsec",
 ]);
 
 const TEXT_EXTS = new Set([
@@ -122,13 +123,233 @@ const CODE_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs",
 
 const FORBIDDEN_SECRET_PATH_RE =
   /(?:^|\\/)(\\.env(?:\\.[^/]+)?|[^/]+\\.env|\\.dev\\.vars|master\\.key|\\.netrc|\\.pypirc|\\.git-credentials|\\.htpasswd|kubeconfig|(?:credentials|auth)\\.json|[^/]*(?:service-account|firebase-adminsdk)[^/]*\\.json|[^/]*\\.(?:pem|key|p8|p12|pfx|keystore|jks|kdbx|ovpn|ppk|tfstate)|id_(?:rsa|dsa|ed25519|ed25519_sk|ecdsa|ecdsa_sk))$/i;
+const FORBIDDEN_DEEPSEC_PATH_RE = /(?:^|\\/)\\.deepsec(?:\\/|$)/i;
+const FORBIDDEN_TRACKED_RUNTIME_STORE_RE =
+  /(?:^|\\/)(\\.eggy-local-session\\.enc|\\.eggy-backoffice-staff\\.json(?:\\.[^/]+)?|\\.eggy-platform-telemetry\\.json)$/i;
 const ALLOWED_ENV_TEMPLATE_RE = /(?:^|\\/)(\\.env|[^/]+\\.env)\\.(?:example|sample|template|test)$/i;
+
+function resolveRealWithTail(targetPath) {
+  let cur = resolve(targetPath);
+  const tail = [];
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(basename(cur));
+    cur = parent;
+  }
+  const realBase = existsSync(cur) ? realpathSync(cur) : cur;
+  return tail.length > 0 ? join(realBase, ...tail) : realBase;
+}
+
+function parseEnvScalarValue(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  const quote = trimmed[0];
+  if (quote === '"' || quote === "'") {
+    let end = -1;
+    for (let i = 1; i < trimmed.length; i += 1) {
+      if (quote === '"' && trimmed[i] === "\\\\") {
+        i += 1;
+        continue;
+      }
+      if (trimmed[i] === quote) {
+        end = i;
+        break;
+      }
+    }
+    if (end > 0) {
+      const rest = trimmed.slice(end + 1).trim();
+      if (!rest || rest.startsWith("#")) {
+        return trimmed.slice(1, end).trim();
+      }
+    }
+    return trimmed.replace(/^['"]|['"]$/g, "").trim();
+  }
+  for (let i = 1; i < trimmed.length; i += 1) {
+    if (trimmed[i] === "#" && /\\s/.test(trimmed[i - 1])) {
+      return trimmed.slice(0, i - 1).trim();
+    }
+  }
+  return trimmed;
+}
+
+function normSep(p) {
+  return process.platform === "win32" ? p.replace(/\\\\/g, "/") : p;
+}
+
+function hasInRepoSymlinkComponent(rootDir, targetPath) {
+  const absRoot = resolve(rootDir);
+  const absTarget = resolve(targetPath);
+  const lexRel = normSep(relative(absRoot, absTarget));
+  if (!lexRel || lexRel === "." || lexRel === ".." || lexRel.startsWith("../") || isAbsolute(lexRel)) {
+    return false;
+  }
+  let cur = absRoot;
+  for (const seg of lexRel.split("/")) {
+    if (!seg || seg === ".") continue;
+    cur = join(cur, seg);
+    try {
+      if (lstatSync(cur).isSymbolicLink()) return true;
+    } catch {
+      break;
+    }
+  }
+  return false;
+}
+
+function collectConfiguredStaffStorePaths() {
+  const relPaths = new Set();
+  const dockerCheckPaths = new Set();
+  const symlinkedStorePaths = new Set();
+  const realRoot = resolveRealWithTail(ROOT_DIR);
+  const addLiteralCandidate = (rawLiteral) => {
+    const trimmed = String(rawLiteral || "").trim();
+    if (!trimmed) return;
+    const absLex = resolve(ROOT_DIR, trimmed);
+    let absParentWrite;
+    let absReal;
+    try {
+      absParentWrite = join(resolveRealWithTail(dirname(absLex)), basename(absLex));
+      absReal = resolveRealWithTail(absLex);
+    } catch {
+      fail(\`BACKOFFICE_STAFF_STORE_PATH ('\${trimmed}') could not be safely resolved.\`);
+      return;
+    }
+    const relWrite = normSep(relative(realRoot, absParentWrite));
+    const relReal = normSep(relative(realRoot, absReal));
+    if (relWrite === "" || relWrite === "." || relReal === "" || relReal === ".") {
+      fail("BACKOFFICE_STAFF_STORE_PATH must not resolve to the repository root.");
+      return;
+    }
+    const writeInRepo = relWrite !== ".." && !relWrite.startsWith("../") && !isAbsolute(relWrite);
+    const realInRepo = relReal !== ".." && !relReal.startsWith("../") && !isAbsolute(relReal);
+    let leafIsSymlink = false;
+    try {
+      leafIsSymlink = lstatSync(absLex).isSymbolicLink();
+    } catch {
+      leafIsSymlink = false;
+    }
+    if ((writeInRepo && leafIsSymlink) || hasInRepoSymlinkComponent(ROOT_DIR, absLex)) {
+      symlinkedStorePaths.add(trimmed);
+    }
+    if (writeInRepo) {
+      relPaths.add(relWrite);
+      dockerCheckPaths.add(relWrite);
+    }
+    if (realInRepo) {
+      relPaths.add(relReal);
+      dockerCheckPaths.add(relReal);
+    }
+  };
+  addLiteralCandidate(process.env.BACKOFFICE_STAFF_STORE_PATH);
+  for (const envFile of [
+    join(ROOT_DIR, ".env"),
+    join(ROOT_DIR, ".env.local"),
+    join(ROOT_DIR, ".env.development"),
+    join(ROOT_DIR, ".env.development.local"),
+    join(ROOT_DIR, ".env.production"),
+    join(ROOT_DIR, ".env.production.local"),
+    join(ROOT_DIR, "apps", "backoffice", ".env"),
+    join(ROOT_DIR, "apps", "backoffice", ".env.local"),
+    join(ROOT_DIR, "apps", "backoffice", ".env.development"),
+    join(ROOT_DIR, "apps", "backoffice", ".env.development.local"),
+    join(ROOT_DIR, "apps", "backoffice", ".env.production"),
+    join(ROOT_DIR, "apps", "backoffice", ".env.production.local"),
+  ]) {
+    if (!existsSync(envFile)) continue;
+    try {
+      for (const line of readFileSync(envFile, "utf8").split(/\\r?\\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const m = /^(?:export\\s+)?BACKOFFICE_STAFF_STORE_PATH\\s*=\\s*(.*)$/.exec(trimmed);
+        if (m && m[1] !== undefined) {
+          addLiteralCandidate(parseEnvScalarValue(m[1]));
+        }
+      }
+    } catch {
+      fail(\`\${normSep(relative(ROOT_DIR, envFile))}: unable to read environment file while verifying BACKOFFICE_STAFF_STORE_PATH.\`);
+    }
+  }
+  return {
+    relPaths: [...relPaths],
+    dockerCheckPaths: [...dockerCheckPaths],
+    symlinkedStorePaths: [...symlinkedStorePaths],
+  };
+}
+
+function verifyDockerignoreCoversConfiguredStores(configured) {
+  if (configured.dockerCheckPaths.length === 0 && configured.symlinkedStorePaths.length === 0) return;
+  const dockerfilePath = join(ROOT_DIR, "Dockerfile");
+  const dockerignorePath = join(ROOT_DIR, ".dockerignore");
+  if (!existsSync(dockerfilePath) && !existsSync(dockerignorePath)) return;
+  for (const sym of configured.symlinkedStorePaths) {
+    fail(\`BACKOFFICE_STAFF_STORE_PATH ('\${sym}') must not traverse or target a symbolic link inside the Docker build context; configure the real target path directly.\`);
+  }
+  if (!existsSync(dockerignorePath)) {
+    fail("Dockerfile exists without .dockerignore excluding configured BACKOFFICE_STAFF_STORE_PATH files.");
+    return;
+  }
+  let rules;
+  try {
+    rules = readFileSync(dockerignorePath, "utf8")
+      .split(/\\r?\\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("#"));
+  } catch {
+    fail(".dockerignore: unable to read file while verifying BACKOFFICE_STAFF_STORE_PATH exclusions.");
+    return;
+  }
+  const isExcludedPair = (exactPat, sidecarPat) => {
+    const exactIdx = rules.lastIndexOf(exactPat);
+    const sidecarIdx = rules.lastIndexOf(sidecarPat);
+    if (exactIdx < 0 || sidecarIdx < 0) return false;
+    const earliest = Math.min(exactIdx, sidecarIdx);
+    for (let i = earliest + 1; i < rules.length; i += 1) {
+      if (rules[i].startsWith("!")) return false;
+    }
+    return true;
+  };
+  for (const rel of configured.dockerCheckPaths) {
+    if (/[\\r\\n*?[\\]\\\\]/.test(rel) || rel.startsWith("!") || rel.startsWith("#") || rel.trim() !== rel) {
+      fail(\`BACKOFFICE_STAFF_STORE_PATH ('\${rel}') cannot be safely excluded in .dockerignore.\`);
+      continue;
+    }
+    const covered =
+      isExcludedPair(rel, \`\${rel}.*\`) ||
+      (basename(rel) === ".eggy-backoffice-staff.json" &&
+        (isExcludedPair("**/.eggy-backoffice-staff.json", "**/.eggy-backoffice-staff.json.*") ||
+          (rel === ".eggy-backoffice-staff.json" &&
+            isExcludedPair(".eggy-backoffice-staff.json", ".eggy-backoffice-staff.json.*"))));
+    if (!covered) {
+      fail(\`.dockerignore: must exclude configured BACKOFFICE_STAFF_STORE_PATH ('\${rel}' and '\${rel}.*') from Docker build context.\`);
+    }
+  }
+}
+
+function isConfiguredStaffStoreOrSidecar(normRelPath, configuredRelPaths) {
+  for (const cfgRel of configuredRelPaths) {
+    if (normRelPath === cfgRel) return true;
+    if (
+      normRelPath.startsWith(\`\${cfgRel}.\`) &&
+      !normRelPath.slice(cfgRel.length + 1).includes("/")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const HARDCODED_SECRET_RE =
   /(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:\\r?\\n|\\s)+[A-Za-z0-9+/=]{24,}|"private_key"\\s*:\\s*"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\\\\n|\\r?\\n)[A-Za-z0-9+/=]{24,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|eggy_cli_[A-Za-z0-9_-]{20,}|tskey-(?:auth|client)-[A-Za-z0-9_-]{10,}|AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|https:\\/\\/hooks\\.slack\\.com\\/services\\/T[A-Z0-9]{8,}\\/B[A-Z0-9]{8,}\\/[A-Za-z0-9]{16,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|\\bre_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|sk-(?:proj|svcacct)-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}\\b|\\bsbp_[a-f0-9]{40}\\b)/;
 const TROJAN_BIDI_RE = /[\\u202A-\\u202E\\u2066-\\u2069]/;
 const UNSAFE_EVAL_RE = /\\b(?:eval\\s*\\(|new\\s+Function\\s*\\()/;
 const UNSAFE_SHELL_TRUE_RE = /\\bshell\\s*:\\s*true\\b/;
+const CLIENT_EXPOSED_SECRET_RE =
+  /(?:^|[\\s"'\\\`])(?:NEXT_PUBLIC|VITE|EXPO_PUBLIC|NUXT_PUBLIC|PUBLIC)_[A-Z0-9_]*(?:_SECRET|_SECRETS|_PRIVATE_KEY|_PASSWORD|_PASSWD|_PASSPHRASE|_SERVICE_ROLE|_API_KEY|_AUTH_TOKEN|_BOT_TOKEN|_ACCESS_TOKEN)\\b/;
+const VERCEL_ENV_ENDPOINT_RE = /\\/v\\d+\\/projects\\/[^\\n]*\\/env\\b/;
+const VERCEL_ENCRYPTED_TYPE_RE = /\\btype\\s*:\\s*['"]encrypted['"]/;
+const GH_PLAIN_VARIABLE_SECRET_RE =
+  /\\bgh\\s+variable\\s+set\\s+[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PRIVATE_KEY|API_KEY)\\b/;
 
 function isTestOrVerifierPath(rel) {
   return (
@@ -142,6 +363,9 @@ function isTestOrVerifierPath(rel) {
 }
 
 // 1. Check tracked files via git ls-files for committed sensitive files
+const configuredStaffStores = collectConfiguredStaffStorePaths();
+const configuredStaffStoreRelPaths = configuredStaffStores.relPaths;
+verifyDockerignoreCoversConfiguredStores(configuredStaffStores);
 try {
   const trackedRaw = execFileSync("git", ["ls-files", "-z"], {
     cwd: ROOT_DIR,
@@ -150,12 +374,26 @@ try {
   });
   for (const rel of trackedRaw.split("\\0")) {
     if (!rel) continue;
-    const norm = rel.replace(/\\\\/g, "/");
+    const norm = normSep(rel);
+    if (FORBIDDEN_DEEPSEC_PATH_RE.test(norm)) {
+      fail(\`\${norm}: local .deepsec/ audit workspace (vulnerability findings & AI Gateway credentials) must never be tracked in Git; add '.deepsec/' to .gitignore.\`);
+      continue;
+    }
+    if (
+      FORBIDDEN_TRACKED_RUNTIME_STORE_RE.test(norm) ||
+      isConfiguredStaffStoreOrSidecar(norm, configuredStaffStoreRelPaths)
+    ) {
+      fail(\`\${norm}: local runtime staff/session/telemetry store must never be tracked in Git.\`);
+      continue;
+    }
     if (FORBIDDEN_SECRET_PATH_RE.test(norm) && !ALLOWED_ENV_TEMPLATE_RE.test(norm)) {
       fail(\`\${norm}: sensitive credential/private-key file must never be tracked in Git.\`);
     }
   }
 } catch {
+  if (existsSync(join(ROOT_DIR, ".git"))) {
+    fail("git ls-files failed; tracked-file checks could not run.");
+  }
   // Non-git sandbox fallback: filesystem scan below still inspects every file.
 }
 
@@ -196,11 +434,24 @@ function walk(dir, prefix = "") {
       fail(\`\${rel}: potential hardcoded secret, private key, or API token detected.\`);
     }
     if (
+      !isTestOrVerifierPath(rel) &&
+      !rel.startsWith("eggy/") &&
+      CLIENT_EXPOSED_SECRET_RE.test(text)
+    ) {
+      fail(\`\${rel}: secret/credential variable uses a client-exposed public prefix (NEXT_PUBLIC_*/VITE_*/EXPO_PUBLIC_*); move secrets to server-only private env vars per eggy/SECRET_ENV_POLICY.md.\`);
+    }
+    if (
       CODE_EXTS.has(ext) &&
       !isTestOrVerifierPath(rel) &&
       !rel.startsWith("eggy/scaffolding/") &&
       !rel.includes("/blueprints/")
     ) {
+      if (VERCEL_ENV_ENDPOINT_RE.test(text) && VERCEL_ENCRYPTED_TYPE_RE.test(text)) {
+        fail(\`\${rel}: Vercel env API call uses 'type: "encrypted"' instead of 'type: "sensitive"'; follow eggy/scaffolding/secret-env-policy.ts (eggy/SECRET_ENV_POLICY.md).\`);
+      }
+      if (GH_PLAIN_VARIABLE_SECRET_RE.test(text)) {
+        fail(\`\${rel}: 'gh variable set' used for a secret/token; use 'gh secret set' via stdin instead (eggy/SECRET_ENV_POLICY.md).\`);
+      }
       if (UNSAFE_EVAL_RE.test(text)) {
         fail(\`\${rel}: forbidden dynamic code execution ('eval' or 'new Function') detected.\`);
       }
@@ -219,6 +470,14 @@ function walk(dir, prefix = "") {
 }
 
 walk(ROOT_DIR);
+
+if (existsSync(join(ROOT_DIR, ".deepsec"))) {
+  const gitignorePath = join(ROOT_DIR, ".gitignore");
+  const gitignoreText = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf8") : "";
+  if (!/(?:^|\\r?\\n)\\s*\\.deepsec\\/?\\s*(?:\\r?\\n|$)/.test(gitignoreText)) {
+    fail(".deepsec/ directory exists on disk without '.deepsec/' in .gitignore; add '.deepsec/' to .gitignore immediately.");
+  }
+}
 
 if (existsSync(join(ROOT_DIR, "package-lock.json")) || existsSync(join(ROOT_DIR, "yarn.lock"))) {
   fail("Forbidden lockfile detected; use pnpm exclusively.");
@@ -379,6 +638,7 @@ export function buildEggyDirectoryReadme(params: EggyDirectoryBlueprintParams): 
     '| `eggy/GITFLOW_STRICT.md` | **Strict Eggy GitFlow & Deployment Discipline** — zero-exception ban on out-of-band CLI deployments before governed PR merge & SemVer release |',
     '| `eggy/AI_AUTOPILOT.md` | **Prompt-Only Feature Autopilot** — how AI agents turn 1-sentence feature prompts into governed PRs without user Git/setup friction |',
     '| `eggy/PRODUCTION_READINESS.md` | Non-negotiable supply-chain security, 40-char SHA workflows, CodeQL, security headers, rate-limiting, & zero-PII telemetry rules |',
+    '| `eggy/SECRET_ENV_POLICY.md` | **Universal Private Secret Env Policy** — mandatory private/Sensitive storage (`type: "sensitive"`, encrypted Secrets, `is_shown_once`) across Vercel & all 3rd parties |',
     '| `eggy/THIRD_PARTY_STACK.md` | Complete World-Class 3rd-Party Stack specification & integration invariants |',
     '| `eggy/FEATURES_SETUP.md` | Step-by-step zero-cost account activation & `.env` wiring guide for every configured 3rd-party service |',
     ...(params.hasShadcn
@@ -403,6 +663,7 @@ export function buildEggyDirectoryReadme(params: EggyDirectoryBlueprintParams): 
         ]
       : []),
     '| `eggy/scaffolding/integrations-blueprint.ts` | Ready-to-use, zero-dependency Node 24 TypeScript implementations for 14-Provider Hardened OAuth 2.0/OIDC PKCE + Apple Zero-Rotation `ES256` JWT + `nOAuth` Email-Verification Guard (`autoProvisionSocialOAuthProviderLive`), Zero-Touch 2FA (`RFC 6238 TOTP` + `AES-256-GCM` Envelope Rotation + `10 Keyed HMAC-SHA256 Recovery Codes`) & WebAuthn/FIDO2 Passkeys (`autoProvisionAuthMfaAndPasskeys`), 3-Channel Phone Security + Automated Live Provisioner (`autoProvisionPhoneChannelsLive`), Sentry+OTel, Turnstile, Resend+Svix, PostHog, Polar/Stripe, Cloudflare R2 SigV4, Upstash, & `/api/health` |',
+    '| `eggy/scaffolding/secret-env-policy.ts` | Zero-dependency TypeScript classifier & payload builders enforcing private/Secret env storage across Vercel (`sensitive` + isolated `production`), GitHub Actions, Coolify v4, Cloudflare, Expo EAS, & Netlify |',
     '| `scripts/provision-auth-mfa.mjs` | **1-Command Zero-Touch 2FA & Passkey Auto-Provisioner** — auto-generates 256-bit `AUTH_SECRET` & `ENCRYPTION_MASTER_KEY`, auto-derives `TOTP_ISSUER`, `WEBAUTHN_RP_NAME`, `WEBAUTHN_RP_ID`, and `GET /.well-known/webauthn` with zero manual setup; prints 1-click official console URLs only for optional Turnstile/OAuth tokens |',
     '| `scripts/provision-oauth.mjs` | **1-Command Zero-Touch 14-Provider Social Auth Auto-Provisioner** — paste only Client ID/Secret (or drop Apple `AuthKey_<KID>.p8`) in `.env` and run `node scripts/provision-oauth.mjs` to auto-encode Apple `.p8` & verify non-expiring runtime `ES256` JWT synthesis, default `MICROSOFT_TENANT_ID=common`, clear stale localhost redirect overrides in HTTPS production, live-verify credentials against provider token endpoints, and print exact Callback URLs + 1-click official Developer Console links |',
     '| `scripts/provision-messaging.mjs` | **1-Command Zero-Manual-ID Auto-Provisioner** — paste only your raw WhatsApp / Telegram / SMS tokens in `.env` and run `node scripts/provision-messaging.mjs` to auto-discover Meta Phone Number IDs, auto-create Twilio Verify Services (`VA...`), detect `@BotFather` usernames, generate webhook secrets, and register HTTPS webhooks |',
@@ -428,6 +689,8 @@ This \`eggy/\` directory centralizes **100% of the AI instructions, architecture
      - \`eggy hotfix <slug>\` — cuts a GitHub-signed production hotfix via \`fix/<slug> -> ${params.hotfixBranch ?? 'hotfix'} -> ${params.mainBranch}\`.
      - \`eggy release\` — computes monotonic SemVer, cuts ephemeral \`release/v*\` from \`${params.devBranch}\` to deploy Staging (\`stg\`), and gates CI/Codecov & CodeRabbit.
      - \`eggy production\` — promotes staged \`release/v*\` (or \`${params.hotfixBranch ?? 'hotfix'}\`) into \`${params.mainBranch}\` via GitHub-Verified Merge Commit, publishes cloud SSH-signed annotated tags (\`api.eggy.sh\` Ed25519 \`SSHSIG\`, zero local user GPG required) & GitHub Release notes, deletes the ephemeral branch, prunes merged local branches, and syncs \`${params.mainBranch} -> ${params.devBranch}\`.${params.projectType === 'cli' || params.projectType === 'npm-library' ? '\n     - `eggy npm trust` — 1-time CLI setup linking tokenless `npmjs.com` OIDC Trusted Publishing (`--allow-publish --allow-stage-publish`) so every `eggy production` release publishes 100% automatically forever with the green Sigstore Provenance badge (zero manual browser `/access` clicks, zero `NPM_TOKEN`).' : ''}
+     - \`eggy vercel\` / \`eggy coolify\` — turnkey cloud serverless or Zero-Trust self-hosted Coolify v4 VPS provisioning enforcing Always-Private \`eggy/SECRET_ENV_POLICY.md\` secret storage.
+     - \`eggy slack\` — 1-command Zero-PII, Zero-OTP 24-channel Slack Operations Hub provisioner (\`SLACK_BOT_TOKEN=xoxb-... eggy slack --test-ping\`) with clean unprefixed channels, 3-Tier Smart Collision Guard, 9 auto-mounted inbound webhook bridges, and Always-Private \`type: "sensitive"\` secret sync.
 2. **Prompt-Only AI Feature Mode (Zero Git/Setup Overhead — \`1 Prompt Completed = 1 Local Commit\`):**
    - Root pointer files (\`AGENTS.md\`, \`CLAUDE.md\`, \`GEMINI.md\`, \`.github/copilot-instructions.md\`) automatically load the specifications in \`eggy/\`.
    - You simply type your feature idea or follow-up prompt — the AI agent reads \`eggy/*\` and handles branch creation (\`eggy task\`), architecture compliance, 3rd-party wiring from \`eggy/scaffolding/*\`, and enforces **Eggy's 5 Strict Mandatory Task Rules**: (1) adding unit tests (+ integration, component, & E2E tests as needed), (2) updating \`README.md\` whenever documented or user-facing behavior is affected, (3) executing unit, integration, component, & E2E test suites at the end of every task, (4) running code lint checks (\`eslint\` by default), and (5) running security checks — followed by remote-first base-branch sync, conflict resolution, and **automatic local task-branch commits at the end of every completed prompt that modifies any file (\`1 completed prompt = 1 new local commit\` via \`eggy commit --check\`, or \`npx --yes @eggysh/cli@latest commit --check\` when \`eggy\` is not globally installed)** — only running \`eggy push\` / \`eggy release\` / \`eggy production\` when you explicitly ask to push or release.
@@ -645,6 +908,7 @@ export function buildEggyAiAutopilotMarkdown(params: EggyDirectoryBlueprintParam
 3. **Obey Every Specification in \`eggy/*.md\` Without Exception:**
    - Strict Eggy GitFlow, 1:1 Issue<->branch naming, clean standing-only local branches (\`${params.mainBranch}\` & \`${params.devBranch}\`), cloud-signed tags (never ask users for local GPG keys), & zero out-of-band deployments: \`eggy/GITFLOW_STRICT.md\`
    - Security, supply chain, headers, & zero-PII scrubbing: \`eggy/PRODUCTION_READINESS.md\`
+   - Universal private/Sensitive secret & env storage across Vercel and all 3rd-party providers: \`eggy/SECRET_ENV_POLICY.md\`
    - 3rd-party Free-Tier & tokenless OIDC package/Marketplace setup (\`eggy npm trust\` for npm packages — never ask users to open \`npmjs.com/.../access\` manually): \`eggy/THIRD_PARTY_STACK.md\` & \`eggy/FEATURES_SETUP.md\`${params.hasShadcn ? '\n   - UI Design System (`shadcn/ui` locked preset): `eggy/DESIGN_SYSTEM.md`' : ''}${params.hasNextJs ? '\n   - Next.js App Router, Server Components, URL state, & SEO: `eggy/NEXTJS_BEST_PRACTICES.md`' : ''}${params.hasBackend ? '\n   - NestJS 11, `pnpm`, Prisma/Supabase transactions, & Serverless safety: `eggy/BACKEND_ARCHITECTURE.md`' : ''}
 4. **Enforce Eggy's 5 Strict Mandatory Task Rules (Zero-Exception Task Definition of Done — Must Run Before Completing Every Task):**
    Whenever Eggy starts a new task (\`eggy task\`, \`eggy hotfix\`, or Eggy Studio), you **MUST** complete all 5 rules before ending the task:
@@ -772,7 +1036,7 @@ This repository is pre-configured with best-in-class, production-proven 3rd-part
 | **Serverless Databases** | **Supabase** (\`:6543\`), **Neon** (\`-pooler\`), & **MongoDB Atlas** (\`M0 Free\` + \`@nestjs/mongoose\` / \`Prisma\`) | Free Tier (500 MB + Branching / M0 Cluster) | \`DATABASE_URL\` + \`DIRECT_URL\` |
 | **Official NestJS Suite** | **NestJS Devtools, NestJS Observe, & NestJS Mau** | Official DI Graph, Route Profiling & Cloud | \`@nestjs/devtools-integration\` + \`@nestjs/mau\` |
 | **AI Foundation Models** | **Google Gemini (\`gemini-4-hydrogen\`), Anthropic Claude, & OpenAI ChatGPT** | Free Tier (Gemini AI Studio) / Pay-As-You-Go | \`eggy/scaffolding/integrations-blueprint.ts\` |
-| **Team ChatOps & Alerts** | **Slack** (\`xoxb-*\` + Signing HMAC) & **Discord** (Bot v10 + Webhooks) | Free Tier | \`eggy/scaffolding/integrations-blueprint.ts\` |
+| **Team ChatOps & Alerts** | **Slack Operations Hub** (\`eggy slack\`, 24 clean unprefixed channels + Smart Collision Guard + 9 inbound bridges) & **Discord** (Bot v10 + Webhooks) | Free Tier | \`eggy/SLACK_OPS_SETUP.md\` + \`eggy/scaffolding/slack-ops-runtime.ts\` + \`eggy/scaffolding/integrations-blueprint.ts\` |
 | **Project Management Sync** | **Linear**, **Notion**, **ClickUp**, & **Jira Cloud** | Free Plans | \`eggy/scaffolding/integrations-blueprint.ts\` |
 | **AI Code Review** | **CodeRabbit** (\`coderabbitai\`) | Free Plan | \`.coderabbit.yaml\` (auto-reviews Ready PRs) |
 | **Test Coverage Gate** | **Codecov** (\`codecov\`) | Free Plan (OIDC tokenless) | \`codecov.yml\` + \`.github/workflows/ci.yml\` |
@@ -802,6 +1066,8 @@ This repository is pre-configured with best-in-class, production-proven 3rd-part
    - Every 3rd-party integration MUST support zero-crash local development before API keys are populated while staying fail-closed in \`NODE_ENV=production\` (e.g. Resend \`onboarding@resend.dev\` dry-run log locally, Turnstile standby locally & **fail-closed in \`production\`** until \`TURNSTILE_SECRET_KEY\` is set, bounded in-memory sliding-window rate-limit fallback when \`UPSTASH_REDIS_REST_URL\` is unset, and Sentry standby when \`SENTRY_DSN\` is empty).
 4. **Hardened Outbound \`fetch\` Calls:**
    - Always pass \`redirect: 'error'\` and \`signal: AbortSignal.timeout(...)\` on every outbound HTTP call to external APIs.
+5. **Universal Private Secret & Env Policy (\`eggy/SECRET_ENV_POLICY.md\`):**
+   - Always store every API key, token, webhook secret, private key, password, and database connection string as **private / Sensitive / Secret** per each provider's security best practices (Vercel \`type: "sensitive"\` with isolated \`["production"]\`, GitHub Actions \`gh secret set\` over \`stdin\`, Coolify \`is_shown_once: true\` + \`is_build_time: false\` + \`is_literal: true\` + \`is_preview: false\`, Cloudflare \`secret_text\`, Supabase \`secrets set\`, Expo EAS \`--visibility secret\`, Netlify \`is_secret: true\`, Docker BuildKit \`--secret\`) using \`eggy/scaffolding/secret-env-policy.ts\`, and NEVER expose secrets in \`NEXT_PUBLIC_*\` or CLI flags.
 `
 }
 

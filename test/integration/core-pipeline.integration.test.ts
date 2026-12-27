@@ -113,3 +113,46 @@ test('Integration: createGitopsGitHubClient talks to loopback HTTP mock & Ed2551
     await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
   }
 })
+
+test('Integration: Backoffice Tailscale OAuth verifier & turnkey provisioner script integrate end-to-end', async () => {
+  const {
+    buildBackofficeProvisionScriptMjs,
+    isBackofficeSensitiveEnvKey,
+    resolveTailscaleOAuthCredentialsFromEnv,
+    verifyTailscaleControlPlaneAccess,
+  } = await import('../../src/blueprints/index.ts')
+
+  const secret = ['tskey', 'client', 'kIntTest99', 'integrationSecret456'].join('-')
+  const creds = resolveTailscaleOAuthCredentialsFromEnv({
+    TAILSCALE_OAUTH_CLIENT_SECRET: secret,
+  })
+  assert.equal(creds.authMode, 'oauth')
+  assert.equal(creds.oauthClientId, 'kIntTest99')
+  assert.equal(isBackofficeSensitiveEnvKey('BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET'), true)
+
+  const check = await verifyTailscaleControlPlaneAccess({
+    oauthClientId: creds.oauthClientId,
+    oauthClientSecret: creds.oauthClientSecret,
+    fetchFn: async (url) => {
+      if (String(url).includes('/oauth/token')) {
+        return new Response(JSON.stringify({ access_token: 'tok_int' }), { status: 200 })
+      }
+      return new Response(
+        JSON.stringify({
+          devices: [{ authorized: true, connectedToControl: true, os: 'macOS' }],
+        }),
+        { status: 200 }
+      )
+    },
+  })
+  assert.equal(check.ok, true)
+  assert.equal(check.connectedDevices, 1)
+
+  const script = buildBackofficeProvisionScriptMjs({
+    brandName: 'Acme Ops',
+    repoName: 'acme-ops',
+    backofficeOrigin: 'https://backoffice.acme.example',
+  })
+  assert.match(script, /verifyTailscale/)
+  assert.match(script, /upsertVercelSensitiveEnv/)
+})
