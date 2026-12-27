@@ -1327,9 +1327,7 @@ changelog:
             category: 'config',
             description: 'Excludes secrets, git metadata, and local build caches from Docker build context.',
             content: buildBackendDockerignoreContent({
-              ...(cfg.backofficeStaffStorePath
-                ? { backofficeStaffStorePaths: [cfg.backofficeStaffStorePath] }
-                : {}),
+              backofficeStaffStorePath: cfg.backofficeStaffStorePath,
               contextRoot: cfg.backofficeStaffStoreContextRoot
             })
           },

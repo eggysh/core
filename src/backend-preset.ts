@@ -796,8 +796,12 @@ function parseDockerignoreEnvStylePathValue(raw: string): string {
   } else if (quote === '"') {
     val = trimmed.replace(/^['"]|['"]$/g, '').trim()
   } else {
-    const hashIdx = trimmed.indexOf('#')
-    if (hashIdx >= 0) val = trimmed.slice(0, hashIdx).trim()
+    for (let i = 1; i < trimmed.length; i += 1) {
+      if (trimmed[i] === '#' && /\s/.test(trimmed[i - 1]!)) {
+        val = trimmed.slice(0, i - 1).trim()
+        break
+      }
+    }
   }
   let out = ''
   for (let i = 0; i < val.length; i += 1) {
