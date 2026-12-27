@@ -4615,10 +4615,11 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
 
   const siteCfgSrc =
     scaffoldFiles.find(([p]) => p === 'apps/backoffice/lib/site-config.ts')?.[1] || ''
-  assert.ok(siteCfgSrc.includes('export function resolveBackofficeOrigin(request?: Request): string'))
+  assert.ok(siteCfgSrc.includes('export function resolveBackofficeOrigin('))
+  assert.ok(siteCfgSrc.includes('collectAllowedBackofficeHosts'))
   assert.ok(siteCfgSrc.includes('isLoopbackBackofficeHost'))
-  assert.ok(authRoute.includes('resolveBackofficeOrigin(request)'))
-  assert.ok(sessionServer.includes('resolveBackofficeOrigin(request)'))
+  assert.ok(authRoute.includes('resolveBackofficeOrigin(request, { trustedOnly: true'))
+  assert.ok(sessionServer.includes('resolveBackofficeOrigin(request, {'))
 
   // 8. Review 6505802564 atomic owner reset, passkey session CAS, permanent-password fallback, cross-process file lock, & persisted local receipts
   assert.ok(ownerBootSrc.includes('const replacedOwnerId ='))
