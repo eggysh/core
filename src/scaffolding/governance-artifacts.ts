@@ -1337,7 +1337,7 @@ changelog:
                 ...(rawStore
                   ? isQuotedOrEscapedEnvVal
                     ? { backofficeStaffStorePath: rawStore }
-                    : { backofficeStaffStorePaths: [rawStore] }
+                    : { backofficeStaffStorePath: rawStore, backofficeStaffStorePaths: [rawStore] }
                   : {}),
                 contextRoot: cfg.backofficeStaffStoreContextRoot
               })

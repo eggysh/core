@@ -4668,6 +4668,8 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
     coolifySpaceHashArtifacts.find((a) => a.path === '.dockerignore')?.content || ''
   assert.match(coolifySpaceHashDockerignore, /^secrets\/staff #1\.json$/m)
   assert.match(coolifySpaceHashDockerignore, /^secrets\/staff #1\.json\.\*$/m)
+  assert.match(coolifySpaceHashDockerignore, /^secrets\/staff$/m)
+  assert.match(coolifySpaceHashDockerignore, /^secrets\/staff\.\*$/m)
 
   const siteCfgSrc =
     scaffoldFiles.find(([p]) => p === 'apps/backoffice/lib/site-config.ts')?.[1] || ''
