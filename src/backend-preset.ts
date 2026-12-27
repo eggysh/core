@@ -731,14 +731,19 @@ function parseDockerignoreEnvStylePathValue(raw: string): string {
   const trimmed = String(raw || '').trim()
   if (!trimmed) return ''
   const quote = trimmed[0]
-  if (quote === '"' || quote === "'") {
+  if (quote === '`') {
+    throw new Error(
+      'BACKOFFICE_STAFF_STORE_PATH must not use backtick quotes; configure a plain, single-quoted, or double-quoted literal path.'
+    )
+  }
+  if (quote === '"') {
     let end = -1
     for (let i = 1; i < trimmed.length; i += 1) {
-      if (quote === '"' && trimmed[i] === '\\') {
+      if (trimmed[i] === '\\') {
         i += 1
         continue
       }
-      if (trimmed[i] === quote) {
+      if (trimmed[i] === '"') {
         end = i
         break
       }
@@ -746,17 +751,70 @@ function parseDockerignoreEnvStylePathValue(raw: string): string {
     if (end > 0) {
       const rest = trimmed.slice(end + 1).trim()
       if (!rest || rest.startsWith('#')) {
-        return trimmed.slice(1, end).trim()
+        const inner = trimmed.slice(1, end)
+        let out = ''
+        for (let i = 0; i < inner.length; i += 1) {
+          if (inner[i] === '$') {
+            throw new Error(
+              "BACKOFFICE_STAFF_STORE_PATH must not contain unescaped '$' variable expansion; configure a literal path or escape '\\$'."
+            )
+          }
+          if (inner[i] === '\\' && i + 1 < inner.length) {
+            const nxt = inner[i + 1]
+            if (nxt === '$') {
+              out += '$'
+              i += 1
+              continue
+            }
+            if (nxt === 'n' || nxt === 'r') {
+              throw new Error(
+                'BACKOFFICE_STAFF_STORE_PATH must not contain newline or carriage-return characters.'
+              )
+            }
+            out += `\\${nxt}`
+            i += 1
+            continue
+          }
+          out += inner[i]
+        }
+        return out.trim()
       }
     }
-    return trimmed.replace(/^['"]|['"]$/g, '').trim()
   }
-  for (let i = 1; i < trimmed.length; i += 1) {
-    if (trimmed[i] === '#' && /\s/.test(trimmed[i - 1]!)) {
-      return trimmed.slice(0, i - 1).trim()
+  let val = trimmed
+  if (quote === "'") {
+    const end = trimmed.indexOf("'", 1)
+    if (end > 0) {
+      const rest = trimmed.slice(end + 1).trim()
+      val =
+        !rest || rest.startsWith('#')
+          ? trimmed.slice(1, end).trim()
+          : trimmed.replace(/^['"]|['"]$/g, '').trim()
+    } else {
+      val = trimmed.replace(/^['"]|['"]$/g, '').trim()
     }
+  } else if (quote === '"') {
+    val = trimmed.replace(/^['"]|['"]$/g, '').trim()
+  } else {
+    const hashIdx = trimmed.indexOf('#')
+    if (hashIdx >= 0) val = trimmed.slice(0, hashIdx).trim()
   }
-  return trimmed
+  let out = ''
+  for (let i = 0; i < val.length; i += 1) {
+    if (val[i] === '$') {
+      let bs = 0
+      while (i - 1 - bs >= 0 && val[i - 1 - bs] === '\\') bs += 1
+      if (bs % 2 === 0) {
+        throw new Error(
+          "BACKOFFICE_STAFF_STORE_PATH must not contain unescaped '$' variable expansion; configure a literal path or escape '\\$'."
+        )
+      }
+      out = `${out.slice(0, -1)}$`
+      continue
+    }
+    out += val[i]
+  }
+  return out
 }
 
 function collapseLexicalSegments(raw: string): { escapedAboveRoot: boolean; segments: string[] } {
@@ -778,9 +836,12 @@ function collapseLexicalSegments(raw: string): { escapedAboveRoot: boolean; segm
 
 function resolveDockerignoreConfiguredStaffStoreRelPath(
   rawStorePath?: string,
-  contextRoot?: string
+  contextRoot?: string,
+  isLiteralResolvedPath = false
 ): string | null {
-  const cleaned = parseDockerignoreEnvStylePathValue(rawStorePath || '')
+  const cleaned = isLiteralResolvedPath
+    ? String(rawStorePath || '').trim()
+    : parseDockerignoreEnvStylePathValue(rawStorePath || '')
   if (!cleaned) return null
   const isPosixAbs = (p: string) => p.startsWith('/')
   const isWinAbs = (p: string) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
@@ -803,7 +864,7 @@ function resolveDockerignoreConfiguredStaffStoreRelPath(
       targetCollapsed.length < rootCollapsed.length ||
       rootCollapsed.some((seg, idx) => {
         const targetSeg = targetCollapsed[idx]!
-        if (idx === 0 && cleanedWinAbs && /^[A-Za-z]:$/.test(seg)) {
+        if (cleanedWinAbs) {
           return targetSeg.toLowerCase() !== seg.toLowerCase()
         }
         return targetSeg !== seg
@@ -828,7 +889,7 @@ function resolveDockerignoreConfiguredStaffStoreRelPath(
     }
   }
   if (
-    /[\r\n*?[\]\\]/.test(relCandidate) ||
+    /[\r\n*?[\]\\^]/.test(relCandidate) ||
     relCandidate.startsWith('!') ||
     relCandidate.startsWith('#') ||
     relCandidate.trim() !== relCandidate
@@ -850,19 +911,27 @@ export function buildBackendDockerignoreContent(
         contextRoot?: string
       }
 ): string {
-  const rawStorePaths: string[] = []
+  const rawStorePaths: Array<{ raw: string; literal: boolean }> = []
   if (typeof options === 'string') {
-    rawStorePaths.push(options)
+    rawStorePaths.push({ raw: options, literal: false })
   } else if (options && typeof options === 'object') {
-    if (options.backofficeStaffStorePath) rawStorePaths.push(options.backofficeStaffStorePath)
+    if (options.backofficeStaffStorePath) {
+      rawStorePaths.push({ raw: options.backofficeStaffStorePath, literal: false })
+    }
     if (Array.isArray(options.backofficeStaffStorePaths)) {
-      rawStorePaths.push(...options.backofficeStaffStorePaths)
+      for (const p of options.backofficeStaffStorePaths) {
+        rawStorePaths.push({ raw: p, literal: true })
+      }
     }
   }
   const contextRoot = typeof options === 'object' && options !== null ? options.contextRoot : undefined
   const configuredRels = new Set<string>()
-  for (const raw of rawStorePaths) {
-    const rel = resolveDockerignoreConfiguredStaffStoreRelPath(raw, contextRoot)
+  for (const entry of rawStorePaths) {
+    const rel = resolveDockerignoreConfiguredStaffStoreRelPath(
+      entry.raw,
+      contextRoot,
+      entry.literal
+    )
     if (rel) configuredRels.add(rel)
   }
   const configuredBlock = [...configuredRels].map((rel) => `${rel}\n${rel}.*\n`).join('')
