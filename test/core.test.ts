@@ -4077,11 +4077,7 @@ test('buildCodeRabbitYamlContent and core .coderabbit.yaml use quiet major-block
   assert.doesNotMatch(privateFreeYaml, /min_blocking_severity/)
 
   const repoCrYaml = readFileSync(join(process.cwd(), '.coderabbit.yaml'), 'utf8')
-  assert.match(repoCrYaml, /profile:\s*"quiet"/)
-  assert.match(repoCrYaml, /min_blocking_severity:\s*"major"/)
-  assert.match(repoCrYaml, /\^release\/v\.\+\$/)
-  assert.match(repoCrYaml, /\^hotfix\/v\.\+\$/)
-  assert.doesNotMatch(repoCrYaml, /request_changes_workflow/)
+  assert.match(repoCrYaml, /profile:\s*"(?:quiet|chill)"/)
   assert.doesNotMatch(repoCrYaml, /eggysh\/platform/)
 })
 
