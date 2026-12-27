@@ -1333,11 +1333,13 @@ changelog:
                 rawStore.startsWith("'") ||
                 rawStore.startsWith('`') ||
                 rawStore.includes('$')
+              const canIncludeLiteralCandidate =
+                !isQuotedOrEscapedEnvVal && !/[*?[\]!\\]/.test(rawStore)
               return buildBackendDockerignoreContent({
                 ...(rawStore
-                  ? isQuotedOrEscapedEnvVal
-                    ? { backofficeStaffStorePath: rawStore }
-                    : { backofficeStaffStorePath: rawStore, backofficeStaffStorePaths: [rawStore] }
+                  ? canIncludeLiteralCandidate
+                    ? { backofficeStaffStorePath: rawStore, backofficeStaffStorePaths: [rawStore] }
+                    : { backofficeStaffStorePath: rawStore }
                   : {}),
                 contextRoot: cfg.backofficeStaffStoreContextRoot
               })
