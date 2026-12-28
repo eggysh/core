@@ -811,6 +811,7 @@ export function verifyWebAuthnAuthenticationResponse(params: {
     signCount: number
   }
   expectedUserHandle?: string | null
+  allowMissingUserHandle?: boolean
   requireUserVerification?: boolean
 }): {
   newSignCount: number
@@ -848,25 +849,45 @@ export function verifyWebAuthnAuthenticationResponse(params: {
   }
   const resp = responseObj as Record<string, unknown>
 
-  if (
-    typeof resp.userHandle === 'string' &&
-    resp.userHandle.trim() &&
-    params.expectedUserHandle
-  ) {
-    const actualHandle = decodeBase64UrlStrict(resp.userHandle, 'userHandle', 256)
+  if (params.expectedUserHandle !== undefined && params.expectedUserHandle !== null) {
     const expectedHandle = decodeBase64UrlStrict(
       params.expectedUserHandle,
       'expectedUserHandle',
       256
     )
-    if (
-      actualHandle.length !== expectedHandle.length ||
-      !timingSafeEqual(actualHandle, expectedHandle)
-    ) {
-      throw new AppHttpError(
-        401,
-        'WebAuthn userHandle does not match the registered Passkey owner.'
-      )
+    const userHandleAbsent =
+      resp.userHandle === undefined || resp.userHandle === null
+    if (userHandleAbsent) {
+      if (!params.allowMissingUserHandle) {
+        throw new AppHttpError(
+          401,
+          'WebAuthn userHandle is required and must match the registered Passkey owner.'
+        )
+      }
+    } else {
+      if (typeof resp.userHandle !== 'string' || !resp.userHandle.trim()) {
+        throw new AppHttpError(
+          401,
+          'WebAuthn userHandle is empty or invalid for the registered Passkey owner.'
+        )
+      }
+      const actualHandle = decodeBase64UrlStrict(resp.userHandle, 'userHandle', 256)
+      if (
+        actualHandle.length !== expectedHandle.length ||
+        !timingSafeEqual(actualHandle, expectedHandle)
+      ) {
+        throw new AppHttpError(
+          401,
+          'WebAuthn userHandle does not match the registered Passkey owner.'
+        )
+      }
+    }
+  } else if (resp.userHandle !== undefined && resp.userHandle !== null) {
+    if (typeof resp.userHandle !== 'string') {
+      throw new AppHttpError(400, "Malformed base64url field 'userHandle'.")
+    }
+    if (resp.userHandle.trim()) {
+      decodeBase64UrlStrict(resp.userHandle, 'userHandle', 256)
     }
   }
 
