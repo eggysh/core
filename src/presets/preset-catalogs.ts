@@ -48,11 +48,8 @@ import {
   CREATE_STORAGE_PROVIDERS,
   CREATE_UPTIME_PROVIDERS,
   EGGY_CREATE_ARCHITECTURE_PRESET_IDS,
-  EGGY_PRIMARY_PROJECT_TYPES,
   MARKETPLACE_ICON_MIME_TYPES,
-  SOCIAL_IDENTITY_PROVIDERS,
   STANDARD_ADDITIONAL_SUBDOMAINS,
-  type BackendDatabase,
   type BackendDatabaseProvider,
   type BackendOrm,
   type CoolifyCloudProvider,
@@ -176,6 +173,7 @@ export {
   type MarketplaceIconMimeType,
 }
 
+export const DESKTOP_ONLY_CLI_WARNING_TEXT = 'available on Eggy desktop app'
 export const MAX_SOCIAL_AUTH_PROVIDERS = 3
 export const MAX_PAYMENT_GATEWAYS = 1
 
@@ -1831,8 +1829,8 @@ export const CREATE_PAYMENT_GATEWAY_CATALOG: readonly PaymentGatewayCatalogMeta[
     regionBadge: 'Indonesia & SEA',
     feeBadge: 'Pay-per-tx',
     summary:
-      'QRIS, Virtual Account (BCA, Mandiri, BNI, BRI, Permata), OVO, DANA, ShopeePay, LinkAja, Alfamart/Indomaret, & Cards.',
-    pricingUrl: 'https://www.xendit.co/id/biaya/',
+      'QRIS, Virtual Accounts (BCA, Mandiri, BNI, BRI, Permata), OVO, DANA, ShopeePay, LinkAja, Alfamart/Indomaret, & Cards.',
+    pricingUrl: 'https://www.xendit.co/en/pricing/',
     consoleUrl: 'https://dashboard.xendit.co/settings/developers#api-keys',
   },
   {
@@ -1842,8 +1840,8 @@ export const CREATE_PAYMENT_GATEWAY_CATALOG: readonly PaymentGatewayCatalogMeta[
     regionBadge: 'Indonesia · GoTo',
     feeBadge: 'Pay-per-tx',
     summary:
-      'Snap Checkout, GoPay, QRIS, Virtual Account semua bank Indonesia, ShopeePay, Indomaret/Alfamart, & Kartu Kredit/Debit.',
-    pricingUrl: 'https://midtrans.com/id/biaya',
+      'Snap Checkout, GoPay, QRIS, Indonesian Bank Virtual Accounts, ShopeePay, Indomaret/Alfamart retail outlets, & Credit/Debit Cards.',
+    pricingUrl: 'https://midtrans.com/en/pricing',
     consoleUrl: 'https://dashboard.midtrans.com/settings/config_info',
   },
   {
@@ -1853,8 +1851,8 @@ export const CREATE_PAYMENT_GATEWAY_CATALOG: readonly PaymentGatewayCatalogMeta[
     regionBadge: 'Indonesia',
     feeBadge: 'Pay-per-tx',
     summary:
-      'Jokul Checkout, QRIS, Virtual Account Bank Indonesia, E-Wallet, Gerai Retail, & Direct Debit dengan verifikasi HMAC-SHA256.',
-    pricingUrl: 'https://www.doku.com/id-ID/harga',
+      'Jokul Checkout, QRIS, Indonesian Bank Virtual Accounts, E-Wallets, Retail Outlets, & Direct Debit with HMAC-SHA256 verification.',
+    pricingUrl: 'https://www.doku.com/en-US/pricing',
     consoleUrl: 'https://dashboard.doku.com/',
   },
 ]

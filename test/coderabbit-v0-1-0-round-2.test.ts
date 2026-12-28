@@ -146,7 +146,7 @@ test('Vercel preview comment creation re-runs the marker lookup instead of blind
 
   // The first POST reaches GitHub but its response is lost: the retry must find and PATCH it.
   let created = false
-  const lost = await runScript(update, env, async (url, init) => {
+  const lost = await runScript(update, env, async (_url, init) => {
     if (init.method === 'POST') {
       created = true
       throw Object.assign(new Error('timed out'), { name: 'TimeoutError' })

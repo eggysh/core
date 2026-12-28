@@ -6,6 +6,8 @@
     "moduleResolution": "NodeNext",
     "rewriteRelativeImportExtensions": true,
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "noEmit": true,

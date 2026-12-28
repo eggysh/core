@@ -5,7 +5,6 @@
  */
 import { validateBackendConfiguration } from '../backend-preset.ts'
 import {
-  validateStackFeatureConfiguration,
   validateTesterFeatureConfiguration,
 } from '../features-preset.ts'
 import {
@@ -20,15 +19,12 @@ import { normalizeBrokerUrl } from '../oidc-client.ts'
 import {
   projectHasBackend,
   projectHasWebFrontend,
-  projectPublishesGitHubAction,
-  projectPublishesGitHubApp,
   projectPublishesGitHubMarketplace,
   projectPublishesNpmPackage,
   validateProjectType,
   validateShadcnConfiguration,
 } from '../shadcn-preset.ts'
 import {
-  isLegacyStandaloneTokenBroker,
   PUBLISHED_ACTION_REFS,
   resolveEffectiveScaffoldingDependabotConfig,
   validateGitHubOwnerHandle,
@@ -1404,6 +1400,51 @@ function normalizeLockedLocalMergeBranches(
     .map((b) => extractVersionedBranchStem(b, 'locked branch'))
     .filter((b): b is string => Boolean(b))
   return [...new Set([safeDev, ...extras])]
+}
+
+export function buildPrePushHookContent(protectedBranches: string[]): string {
+  const validatedBranches = protectedBranches
+    .map((b) => String(b ?? '').trim())
+    .filter((b) => Boolean(b) && b.toLowerCase() !== 'none')
+    .map((b) => extractVersionedBranchStem(b, 'protected branch'))
+    .filter((b): b is string => Boolean(b))
+  const uniqueProtected = [...new Set(validatedBranches)].join(' ')
+  return `#!/bin/sh
+# Eggy pre-push guard (protects '${uniqueProtected}', 'release/*', 'hotfix/*', and SemVer release tags 'v*.*.*' from direct pushes, including on GitHub Free private repositories).
+set -eu
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "$remote_ref" ] && continue
+  case "$remote_ref" in
+    refs/tags/v[0-9]*.[0-9]*.[0-9]*)
+      echo "eggy: direct push or overwrite of SemVer release tag '$remote_ref' is blocked. Release tags are published exclusively via 'eggy production' / GitHub Release CI." >&2
+      exit 1
+      ;;
+  esac
+  case "$local_sha" in
+    *[!0]*) ;;
+    *) continue ;;
+  esac
+  for protected in ${uniqueProtected}; do
+    if [ "$remote_ref" = "refs/heads/$protected" ]; then
+      echo "eggy: direct push to protected branch '$protected' is blocked. Push a work branch (<type>/<slug>) via 'eggy push' or cut releases via 'eggy release'." >&2
+      exit 1
+    fi
+  done
+  case "$remote_ref" in
+    refs/heads/release/*)
+      echo "eggy: direct push to ephemeral release branch '\${remote_ref#refs/heads/}' is blocked. Run 'eggy task fix \\"<title>\\" --release' or 'eggy release' instead." >&2
+      exit 1
+      ;;
+    refs/heads/hotfix/*)
+      echo "eggy: direct push to ephemeral hotfix branch '\${remote_ref#refs/heads/}' is blocked. Run 'eggy hotfix \\"<title>\\"' or 'eggy task fix \\"<title>\\" --hotfix' instead." >&2
+      exit 1
+      ;;
+  esac
+done
+
+exit 0
+`
 }
 
 export function buildPreMergeCommitHookContent(

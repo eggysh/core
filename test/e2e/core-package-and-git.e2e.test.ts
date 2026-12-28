@@ -82,6 +82,26 @@ test('E2E: Scaffolded repository executes generated scripts/verify-security.mjs 
         stdio: 'pipe',
       })
     })
+
+    // Pre-push hook must exist and block direct pushes to `main` and SemVer tags `v*.*.*`
+    const prePushHookPath = join(sandbox, '.githooks', 'pre-push')
+    assert.equal(existsSync(prePushHookPath), true)
+    assert.throws(() => {
+      execFileSync('/bin/sh', [prePushHookPath], {
+        cwd: sandbox,
+        env: gitEnv,
+        input: `refs/heads/main ${'a'.repeat(40)} refs/heads/main ${'0'.repeat(40)}\n`,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    })
+    assert.throws(() => {
+      execFileSync('/bin/sh', [prePushHookPath], {
+        cwd: sandbox,
+        env: gitEnv,
+        input: `refs/tags/v1.0.0 ${'a'.repeat(40)} refs/tags/v1.0.0 ${'0'.repeat(40)}\n`,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    })
   } finally {
     rmSync(sandbox, { recursive: true, force: true })
   }

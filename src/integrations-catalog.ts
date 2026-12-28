@@ -1146,7 +1146,7 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
         key: 'SENTRY_DSN',
         label: 'Sentry Server DSN',
         placeholder: 'https://<publicKey>@o0.ingest.sentry.io/<projectId>',
-        secret: true,
+        secret: false,
         required: true,
       },
       {
@@ -1465,10 +1465,17 @@ export const STUDIO_INTEGRATION_CATALOG: readonly IntegrationProviderSpec[] = [
     fields: [
       {
         key: 'POSTHOG_PROJECT_API_KEY',
-        label: 'PostHog Project API Key',
+        label: 'PostHog Server Project API Key',
         placeholder: 'phc_...',
-        secret: false,
+        secret: true,
         required: true,
+      },
+      {
+        key: 'POSTHOG_PERSONAL_API_KEY',
+        label: 'PostHog Personal API Key (Server Management / Query)',
+        placeholder: 'phx_...',
+        secret: true,
+        required: false,
       },
       {
         key: 'POSTHOG_HOST',

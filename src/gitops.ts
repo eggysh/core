@@ -29,6 +29,7 @@ import {
   type GitopsEngineMode,
   type TargetBranchKind,
 } from './enums/index.ts'
+import { CliError } from './errors.ts'
 
 export {
   DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
@@ -310,14 +311,13 @@ const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const SEMVER_PART = '(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(alpha|beta|rc)\\.(0|[1-9]\\d*))?'
 const SEMVER_RE = new RegExp(`^v?${SEMVER_PART}$`)
 const RELEASE_TITLE_RE = new RegExp(`^release: v(${SEMVER_PART})$`)
-const RELEASE_BRANCH_RE = new RegExp(`^release/v(${SEMVER_PART})$`)
 const RELEASE_COMMIT_SUBJECT_RE = new RegExp(`^release: v(${SEMVER_PART})(?:\\s*\\(#\\d+\\))?$`)
 
 const UTF8_ENCODER = new TextEncoder()
 
-export class GitOpsError extends Error {
-  constructor(message: string) {
-    super(message)
+export class GitOpsError extends CliError {
+  constructor(message: string, exitCode = 1) {
+    super(message, exitCode)
     this.name = 'GitOpsError'
   }
 }
@@ -728,11 +728,11 @@ const STRICT_SEMVER_VERSION_RE =
 const STABLE_SEMVER_VERSION_RE =
   /^v?([0-9]{1,8})\.([0-9]{1,8})(?:\.([0-9]{1,8}))?$/i
 const OFFICIAL_EGGY_SINGLE_BUMP_RE =
-  /\bbump[ \t]{1,8}`?(eggysh\/[a-z0-9._-]+|@eggysh\/[a-z0-9._-]+)`?[ \t]{1,8}from[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})/i
+  /\bbump[ \t]{1,8}`?(eggysh\/[a-z0-9._-]+|@eggysh\/[a-z0-9._-]+)`?[ \t]{1,8}from[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})(?:[ \t]{1,8}in[ \t]{1,8}\/?[A-Za-z0-9_./-]*)?[ \t]*$/i
 const OFFICIAL_EGGY_GROUP_TITLE_RE =
-  /\bbump[ \t]{1,8}the[ \t]{1,8}`?eggysh`?[ \t]{1,8}group\b/i
+  /\bbump[ \t]{1,8}the[ \t]{1,8}`?eggysh`?[ \t]{1,8}group(?:[ \t]{1,8}(?:across|in|with)\b[A-Za-z0-9_./ \t-]*)?$/i
 const OFFICIAL_EGGY_UPDATES_LINE_RE =
-  /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}`?(eggysh\/[a-z0-9._-]+|@eggysh\/[a-z0-9._-]+)`?[ \t]{1,8}from[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})/i
+  /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}`?(eggysh\/[a-z0-9._-]+|@eggysh\/[a-z0-9._-]+)`?[ \t]{1,8}from[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})(?:[ \t]{1,8}in[ \t]{1,8}\/?[A-Za-z0-9_./-]*)?[ \t]*$/i
 const CANDIDATE_BUMP_RANGE_RE =
   /\bfrom[ \t]{1,8}([^\s,;()]{1,64})[ \t]{1,8}to[ \t]{1,8}([^\s,;()]{1,64})/gi
 const DEPENDABOT_UPDATE_LINE_RE = /^(?:[-*][ \t]{1,4})?updates[ \t]{1,4}\S/i
@@ -1301,10 +1301,12 @@ export function isSafeDependabotAutoMergeFilePath(filename: string): boolean {
   return SAFE_DEPENDABOT_FILE_PATTERNS.some((re) => re.test(clean))
 }
 
+const PURE_LOCKFILE_PATH_RE =
+  /(?:^|\/)(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock|bun\.lockb|npm-shrinkwrap\.json|Cargo\.lock|go\.sum|poetry\.lock|uv\.lock|Gemfile\.lock|composer\.lock)$/
 const SECURITY_ALERT_RE =
   /\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|security\s+update|vulnerability)\b/i
 const LIFECYCLE_SCRIPT_RE =
-  /^\+\s*"(?:preinstall|install|postinstall|prepare|prepublishOnly)"\s*:/
+  /^\+\s*"(?:preinstall|install|postinstall|preuninstall|uninstall|postuninstall|preprepare|prepare|postprepare|prepublish|prepublishOnly|prepack|postpack)"\s*:/
 
 function isDependabotCommitMessageSafeMinorOrPatch(message: string): boolean {
   const newlineIdx = message.indexOf('\n')
@@ -1340,7 +1342,12 @@ function hasMajorVersionBumpMessage(message: string): boolean {
 }
 
 export function evaluateDependabotPromoteSafetyGuard(input: {
-  changedFiles: ReadonlyArray<{ filename: string; patch?: string }>
+  changedFiles: ReadonlyArray<{
+    filename: string
+    patch?: string
+    previous_filename?: string
+    status?: string
+  }>
   commitMessages: ReadonlyArray<string>
   latestPoolCommitAt?: string | null
   latestHumanDevCommitAt?: string | null
@@ -1370,31 +1377,54 @@ export function evaluateDependabotPromoteSafetyGuard(input: {
     reasons.push('no-changed-files')
   } else {
     for (const file of input.changedFiles) {
-      if (!isSafeDependabotAutoMergeFilePath(file.filename)) {
-        reasons.push(`non-dependency-file-changed:${file.filename}`)
+      const filename = String(file.filename ?? '').trim()
+      const prevFilename =
+        typeof file.previous_filename === 'string' ? file.previous_filename.trim() : ''
+      const fileStatus = typeof file.status === 'string' ? file.status.trim().toLowerCase() : ''
+      if (!isSafeDependabotAutoMergeFilePath(filename)) {
+        reasons.push(`non-dependency-file-changed:${filename}`)
         continue
       }
-      if (input.policy.blockOnWorkflowScriptChange && typeof file.patch === 'string' && file.patch) {
-        const addedLines = file.patch
+      if (prevFilename && !isSafeDependabotAutoMergeFilePath(prevFilename)) {
+        reasons.push(`non-dependency-file-changed:${prevFilename}`)
+        continue
+      }
+      if (fileStatus === 'renamed' || fileStatus === 'copied' || fileStatus === 'removed') {
+        reasons.push(`unexpected-file-status:${filename}`)
+        continue
+      }
+      if (input.policy.blockOnWorkflowScriptChange) {
+        const hasPatch = typeof file.patch === 'string' && file.patch.trim().length > 0
+        if (!hasPatch) {
+          if (!PURE_LOCKFILE_PATH_RE.test(filename)) {
+            reasons.push(`missing-or-truncated-patch:${filename}`)
+          }
+          continue
+        }
+        const addedLines = file.patch!
           .split(/\r?\n/)
           .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
-        if (/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(file.filename)) {
+        if (/^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(filename)) {
           for (const line of addedLines) {
+            if (/^\+\s*(?:-\s*)?run\s*:/.test(line)) {
+              reasons.push(`workflow-script-added:${filename}`)
+              break
+            }
             const usesMatch = line.match(/^\+\s*(?:-\s*)?uses:\s*([^\s#]+)/)
             const refSpec = usesMatch?.[1]?.replace(/^['"]|['"]$/g, '') || ''
             if (
               refSpec &&
               !refSpec.startsWith('./') &&
               !refSpec.startsWith('docker://') &&
-              !/@[0-9a-f]{40}\b/i.test(refSpec)
+              (!/@[0-9a-f]{40}$/i.test(refSpec) || /@0{40}$/.test(refSpec))
             ) {
-              reasons.push(`unpinned-workflow-action:${file.filename}`)
+              reasons.push(`unpinned-workflow-action:${filename}`)
               break
             }
           }
-        } else if (/(?:^|\/)package\.json$/.test(file.filename)) {
+        } else if (/(?:^|\/)package\.json$/.test(filename)) {
           if (addedLines.some((line) => LIFECYCLE_SCRIPT_RE.test(line))) {
-            reasons.push(`package-lifecycle-script-modified:${file.filename}`)
+            reasons.push(`package-lifecycle-script-modified:${filename}`)
           }
         }
       }

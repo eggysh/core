@@ -63,7 +63,6 @@ import {
   createDefaultEmailFeatureConfiguration,
   createDefaultMonitoringFeatureConfiguration,
   createDefaultStackFeatureConfiguration,
-  resolveReviewerGitHubAppSlug,
   validateAuthFeatureConfiguration,
   validateEmailFeatureConfiguration,
   validateMergerFeatureConfiguration,
@@ -73,17 +72,10 @@ import {
   validateTesterFeatureConfiguration,
 } from '../features-preset.ts'
 import {
-  DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
-  DEFAULT_COMMIT_TYPES,
   DEFAULT_HOTFIX_BRANCH_PATTERN,
   DEFAULT_RELEASE_BRANCH_PATTERN,
-  extractVersionedBranchStem,
-  formatOptionalHotfixBranchPattern,
   formatVersionedBranchPattern,
-  parseAllowedTypes,
-  parseAuthorAssociations,
   resolveDependabotPromoteConfig,
-  validateBranchName,
 } from '../gitops.ts'
 import { buildRulesetPayloads, GITHUB_ACTIONS_INTEGRATION_ID } from '../governance.ts'
 import { normalizeBrokerUrl } from '../oidc-client.ts'
@@ -99,7 +91,6 @@ import {
   projectPublishesGitHubAction,
   projectPublishesGitHubApp,
   projectPublishesGitHubMarketplace,
-  projectPublishesNpmPackage,
   validateProjectType,
   validateShadcnConfiguration,
 } from '../shadcn-preset.ts'
@@ -128,6 +119,7 @@ import {
 import {
   buildPreCommitHookContent,
   buildPreMergeCommitHookContent,
+  buildPrePushHookContent,
   buildReferenceTransactionHookContent,
   buildWorkflowFiles,
   normalizeSafeBranches,
@@ -869,6 +861,13 @@ changelog:
     category: 'governance',
     description: 'Local Git pre-commit guard blocking protected branches, leaked secrets, & Trojan Source.',
     content: buildPreCommitHookContent([mainBranch, devBranch, hotfixBranch ?? 'none', 'release'])
+  })
+
+  out.push({
+    path: '.githooks/pre-push',
+    category: 'governance',
+    description: `Local Git pre-push guard blocking direct pushes to '${mainBranch}', '${devBranch}', 'release/*',${hotfixBranch ? ` '${hotfixBranch}/*',` : ''} and 'v*.*.*' release tags.`,
+    content: buildPrePushHookContent([mainBranch, devBranch, hotfixBranch ?? 'none', 'release'])
   })
 
   out.push({

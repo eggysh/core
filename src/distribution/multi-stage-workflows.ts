@@ -4,17 +4,8 @@
  * @license MIT
  */
 import type {
-  EggyCreateAndroidPlayTrack,
-  EggyCreateDesktopLinuxStores,
-  EggyCreateDesktopTargetOs,
   EggyCreateDockerBaseRuntime,
-  EggyCreateDockerPlatform,
-  EggyCreateDockerRegistryTarget,
-  EggyCreateIosReleaseTrack,
-  EggyCreateMobileBuildEngine,
-  EggyCreateMobileFramework,
   EggyCreateMobilePlatform,
-  EggyCreateNpmRegistryTarget,
 } from '../enums/index.ts'
 import type {
   EggyCreateDesktopDistributionConfig,
@@ -240,6 +231,7 @@ jobs:
           IFS=,
           echo "should_push=true" >> "$GITHUB_OUTPUT"
           echo "primary_repo=\${REPOS[0]}" >> "$GITHUB_OUTPUT"
+          echo "push_repos=\${REPOS[*]}" >> "$GITHUB_OUTPUT"
           echo "tags=\${FULL_TAGS[*]}" >> "$GITHUB_OUTPUT"
 
       - id: build
@@ -258,13 +250,18 @@ jobs:
         if: ${params.dockerConfig.cosignOidcSign ? "steps.meta.outputs.should_push == 'true' && (github.event.repository.private == false || vars.ENABLE_COSIGN_PUBLIC_REKOR == 'true')" : 'false'}
         uses: ${PINNED_WORKFLOW_SHAS.cosignInstaller}
 
-      - name: Keyless OIDC Sign Immutable Container Digest (Zero Private Keys)
+      - name: Keyless OIDC Sign Immutable Container Digest Across All Pushed Registries (Zero Private Keys)
         if: ${params.dockerConfig.cosignOidcSign ? "steps.meta.outputs.should_push == 'true' && (github.event.repository.private == false || vars.ENABLE_COSIGN_PUBLIC_REKOR == 'true')" : 'false'}
         env:
-          PRIMARY_REPO: \${{ steps.meta.outputs.primary_repo }}
+          PUSH_REPOS: \${{ steps.meta.outputs.push_repos }}
           IMAGE_DIGEST: \${{ steps.build.outputs.digest }}
         run: |
-          cosign sign --yes "\${PRIMARY_REPO}@\${IMAGE_DIGEST}"
+          set -euo pipefail
+          IFS=',' read -r -a TARGET_REPOS <<< "$PUSH_REPOS"
+          for repo in "\${TARGET_REPOS[@]}"; do
+            [ -z "$repo" ] && continue
+            cosign sign --yes "\${repo}@\${IMAGE_DIGEST}"
+          done
 `
 }
 
@@ -472,19 +469,11 @@ export function buildFourStageDesktopReleaseWorkflowYaml(params: {
   devBranch: string
   desktopConfig: EggyCreateDesktopDistributionConfig
 }): string {
-  const targetOs = params.desktopConfig.targetOs
-  const matrixEntries: string[] = []
-  if (targetOs === 'all' || targetOs === 'macos-windows' || targetOs === 'macos') {
-    matrixEntries.push('          - os: macos-latest\n            platform: macos')
-  }
-  if (targetOs === 'all' || targetOs === 'macos-windows' || targetOs === 'windows') {
-    matrixEntries.push('          - os: windows-latest\n            platform: windows')
-  }
-  if (targetOs === 'all' || targetOs === 'linux') {
-    matrixEntries.push('          - os: ubuntu-24.04\n            platform: linux')
-  }
+  const targetOsLabel = params.desktopConfig.targetOs
+  const autoUpdaterLabel = String(params.desktopConfig.autoUpdater)
+  const homebrewTapLabel = String(params.desktopConfig.homebrewTap)
 
-  return `name: Desktop 4-Stage Release & Signed Auto-Updater (dev / stg / hot / prod)
+  return `name: Desktop Zero-Trust Security & Rust Compile Gate (${targetOsLabel})
 
 on:
   push:
@@ -506,7 +495,7 @@ concurrency:
 
 jobs:
   desktop-dev-security-gate:
-    name: Desktop Zero-Trust CSP, Capabilities, & Fast Linux Gate (dev)
+    name: Desktop Zero-Trust CSP, Capabilities, & Rust Cargo Gate (auto-updater=${autoUpdaterLabel}, tap=${homebrewTapLabel})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -516,81 +505,27 @@ jobs:
       - uses: ${PINNED_WORKFLOW_SHAS.setupNode}
         with:
           node-version: "24"
-      - name: Verify Tauri v2 Least-Privilege Capabilities & Strict CSP
+      - name: Verify Tauri v2 Least-Privilege Capabilities, Strict CSP, & Cargo Workspace
         run: |
+          set -euo pipefail
           node -e '
             const fs = require("node:fs");
-            const confPath = "apps/desktop/src-tauri/tauri.conf.json";
-            if (fs.existsSync(confPath)) {
+            for (const confPath of ["apps/desktop/src-tauri/tauri.conf.json", "desktop/src-tauri/tauri.conf.json"]) {
+              if (!fs.existsSync(confPath)) continue;
               const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
               const csp = conf?.app?.security?.csp || "";
               if (!csp.includes("frame-ancestors \\x27none\\x27")) {
-                console.error("Desktop CSP must enforce frame-ancestors none");
+                console.error(confPath + ": Desktop CSP must enforce frame-ancestors none");
                 process.exit(1);
               }
             }
             console.log("Desktop Zero-Trust security manifest verified cleanly.");
           '
-
-  desktop-multi-os-matrix:
-    name: Build & Sign Native Installers (\${{ matrix.platform }} • stg / hot / prod)
-    needs: [desktop-dev-security-gate]
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'release/') || startsWith(github.ref_name, 'hotfix/')
-    runs-on: \${{ matrix.os }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-${matrixEntries.join('\n')}
-    steps:
-      - uses: ${PINNED_WORKFLOW_SHAS.checkout}
-        with:
-          persist-credentials: false
-      - uses: ${PINNED_WORKFLOW_SHAS.pnpmSetup}
-        with:
-          version: \${{ hashFiles('package.json') == '' && '10' || '' }}
-      - uses: ${PINNED_WORKFLOW_SHAS.setupNode}
-        with:
-          node-version: "24"
-      - name: Resolve Desktop Stage Channel (nightly / beta / hotfix / stable)
-        id: channel
-        env:
-          EVENT_NAME: \${{ github.event_name }}
-          REF_NAME: \${{ github.ref_name }}
-          RELEASE_TAG: \${{ github.event.release.tag_name }}
-        run: |
-          CHANNEL="nightly"
-          IS_STABLE_V1="false"
-          if [ "$EVENT_NAME" = "release" ]; then
-            CHANNEL="stable"
-            CLEAN_V="\${RELEASE_TAG#v}"
-            MAJOR="\${CLEAN_V%%.*}"
-            if [ "\${MAJOR:-0}" -ge 1 ] 2>/dev/null && [[ "$CLEAN_V" != *-* ]]; then
-              IS_STABLE_V1="true"
+          for manifest in "apps/desktop/src-tauri/Cargo.toml" "desktop/src-tauri/Cargo.toml"; do
+            if [ -f "$manifest" ] && command -v cargo >/dev/null 2>&1; then
+              cargo metadata --manifest-path "$manifest" --format-version 1 >/dev/null
             fi
-          elif [[ "$REF_NAME" == release/* ]]; then
-            CHANNEL="beta"
-          elif [[ "$REF_NAME" == hotfix/* ]]; then
-            CHANNEL="hotfix"
-          fi
-          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
-          echo "is_stable_v1=$IS_STABLE_V1" >> "$GITHUB_OUTPUT"
-      - name: Package Desktop Channel Manifest, Checksums, & Store Readiness
-        env:
-          STAGE_CHANNEL: \${{ steps.channel.outputs.channel }}
-          IS_STABLE_V1: \${{ steps.channel.outputs.is_stable_v1 }}
-          HAS_APPLE_NOTARY: \${{ secrets.ASC_PRIVATE_KEY_P8 != '' && 'true' || 'false' }}
-          HAS_MS_STORE: \${{ secrets.MS_STORE_CLIENT_SECRET != '' && 'true' || 'false' }}
-          HAS_TAURI_SIGNING_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && 'true' || 'false' }}
-          AUTO_UPDATER_ENABLED: ${JSON.stringify(String(params.desktopConfig.autoUpdater))}
-          HOMEBREW_TAP_ENABLED: ${JSON.stringify(String(params.desktopConfig.homebrewTap))}
-        run: |
-          echo "Prepared Desktop stage '$STAGE_CHANNEL' (auto-updater=$AUTO_UPDATER_ENABLED, ed25519-key=$HAS_TAURI_SIGNING_KEY, apple-notary=$HAS_APPLE_NOTARY, ms-store=$HAS_MS_STORE, v1-store-ready=$IS_STABLE_V1)."
+          done
 `
 }
 
