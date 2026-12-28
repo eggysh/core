@@ -12,8 +12,6 @@ import {
   type EggyCreateGitHubActionBrandingColor,
   type EggyCreateGitHubActionBrandingIcon,
   type EggyCreateGitHubAppPermissionPreset,
-  type EggyCreateGitHubMarketplaceCategory,
-  type EggyCreateGitHubMarketplaceSecondaryCategory,
 } from '../enums/index.ts'
 import {
   GITHUB_ACTION_BRANDING_COLOR_META,
@@ -2208,6 +2206,8 @@ jobs:
           RUN_NUM: \${{ github.run_number }}
           MAIN_BRANCH: ${JSON.stringify(safeMainBranch)}
           SYNC_FLOATING: ${JSON.stringify(String(cfg.syncFloatingMajorMinorTags))}
+          BROKER_URL: \${{ vars.EGGY_BROKER_URL || 'https://api.eggy.sh' }}
+          REQUIRE_CLOUD_SIGN: \${{ vars.EGGY_REQUIRE_CLOUD_SIGNED_TAGS || 'false' }}
           PRIMARY_CATEGORY: ${JSON.stringify(primaryLabel)}
           SECONDARY_CATEGORY: ${JSON.stringify(secondaryLabel)}
         run: |
@@ -2234,7 +2234,61 @@ jobs:
               return { status: res.status, ok: res.ok, json };
             }
 
-            async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha) {
+            async function tryCloudSignReleaseTagsViaOidc(tagName, commitSha, message, floatingTags) {
+              const reqUrl = (process.env.ACTIONS_ID_TOKEN_REQUEST_URL || "").trim();
+              const reqTok = (process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN || "").trim();
+              const requireCloud = process.env.REQUIRE_CLOUD_SIGN === "true";
+              if (!reqUrl || !reqTok) {
+                if (requireCloud) throw new Error("Cloud tag signing requires GitHub Actions OIDC id-token: write.");
+                return false;
+              }
+              const brokerOrigin = new URL(process.env.BROKER_URL || "https://api.eggy.sh").origin;
+              const oidcUrl = new URL(reqUrl);
+              oidcUrl.searchParams.set("audience", brokerOrigin);
+              const oidcRes = await fetch(oidcUrl, {
+                headers: { Authorization: "Bearer " + reqTok, Accept: "application/json" },
+                redirect: "error",
+                signal: AbortSignal.timeout(15000),
+              });
+              if (!oidcRes.ok) {
+                if (requireCloud) throw new Error("Failed to request OIDC token for cloud tag signing (HTTP " + oidcRes.status + ")");
+                return false;
+              }
+              const oidcJson = await oidcRes.json();
+              const jwt = typeof oidcJson?.value === "string" ? oidcJson.value.trim() : "";
+              if (!jwt) return false;
+              console.log("::add-mask::" + jwt);
+              const signRes = await fetch(new URL("/api/tag-sign", brokerOrigin), {
+                method: "POST",
+                headers: {
+                  Authorization: "Bearer " + jwt,
+                  "Content-Type": "application/json",
+                  Accept: "application/json",
+                  "User-Agent": "eggy-verified-marketplace-releaser/1.0",
+                },
+                body: JSON.stringify({
+                  tag: tagName,
+                  commit_sha: commitSha,
+                  ...(message ? { message } : {}),
+                  ...(Array.isArray(floatingTags) && floatingTags.length > 0 ? { floating_tags: floatingTags } : {}),
+                }),
+                redirect: "error",
+                signal: AbortSignal.timeout(25000),
+              });
+              if ((signRes.status === 401 || signRes.status === 403 || signRes.status === 404) && !requireCloud) {
+                return false;
+              }
+              const signBody = await signRes.text();
+              const signData = signBody ? JSON.parse(signBody) : {};
+              if (!signRes.ok || !signData?.verified || !/^[0-9a-f]{40}$/i.test(String(signData?.tag_sha || ""))) {
+                throw new Error("Cloud tag signing via /api/tag-sign failed (HTTP " + signRes.status + "): " + (signData?.error || "unverified tag response"));
+              }
+              return true;
+            }
+
+            async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha, message, floatingTags) {
+              const cloudSigned = await tryCloudSignReleaseTagsViaOidc(tagName, commitSha, message, floatingTags);
+              if (cloudSigned) return { commitSha, cloudSigned: true };
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
               if (existingRef.ok) {
                 let resolvedCommitSha = existingRef.json?.object?.sha || "";
@@ -2250,14 +2304,14 @@ jobs:
                 if (!resolvedCommitSha || resolvedCommitSha !== commitSha) {
                   throw new Error("Immutable release tag " + tagName + " already points to " + (resolvedCommitSha || "unknown") + " instead of " + commitSha);
                 }
-                return resolvedCommitSha;
+                return { commitSha: resolvedCommitSha, cloudSigned: false };
               }
               const createdRef = await ghApi("repos/" + repoFull + "/git/refs", "POST", {
                 ref: "refs/tags/" + tagName,
                 sha: commitSha,
               });
               if (!createdRef.ok) throw new Error("Failed to create GitHub-verified tag ref " + tagName + " (HTTP " + createdRef.status + ")");
-              return commitSha;
+              return { commitSha, cloudSigned: false };
             }
 
             async function syncFloatingAnnotatedTagIfNeeded(repoFull, tagName, commitSha) {
@@ -2321,17 +2375,23 @@ jobs:
               let releaseId = (process.env.RELEASE_EVENT_ID || "").trim();
 
               if (stage === "prod") {
-                await verifyOrCreateImmutableSemVerTag(
-                  repoFull,
-                  targetTag,
-                  commitSha,
-                  "Verified Signed Release " + targetTag + " (prod)"
-                );
+                const floatingTags = [];
                 if (process.env.SYNC_FLOATING === "true" && !cleanVersion.includes("-")) {
                   const parts = cleanVersion.split(".");
                   if (parts.length >= 2) {
-                    await syncFloatingAnnotatedTagIfNeeded(repoFull, "v" + parts[0], commitSha, "Verified Floating Major Tag v" + parts[0] + " -> " + targetTag);
-                    await syncFloatingAnnotatedTagIfNeeded(repoFull, "v" + parts[0] + "." + parts[1], commitSha, "Verified Floating Minor Tag v" + parts[0] + "." + parts[1] + " -> " + targetTag);
+                    floatingTags.push("v" + parts[0], "v" + parts[0] + "." + parts[1]);
+                  }
+                }
+                const tagResult = await verifyOrCreateImmutableSemVerTag(
+                  repoFull,
+                  targetTag,
+                  commitSha,
+                  "Verified Signed Release " + targetTag + " (prod)",
+                  floatingTags
+                );
+                if (!tagResult.cloudSigned && floatingTags.length > 0) {
+                  for (const floatingTag of floatingTags) {
+                    await syncFloatingAnnotatedTagIfNeeded(repoFull, floatingTag, commitSha);
                   }
                 }
                 if (!releaseId) {

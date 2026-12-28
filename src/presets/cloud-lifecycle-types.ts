@@ -26,7 +26,6 @@ import type {
 } from '../org-team-types.ts'
 import type { EggyUserConfiguration } from '../scaffolding.ts'
 import type {
-  EggyCreateAdditionalAuthSelection,
   EggyCreateAdditionalDatabase,
   EggyCreateAiPromptConfig,
   EggyCreateCustomLayers,
