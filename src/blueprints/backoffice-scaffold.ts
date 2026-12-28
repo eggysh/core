@@ -783,6 +783,8 @@ local accountsKey = KEYS[1]
 local removedKey = KEYS[2]
 local revokedBeforeKey = KEYS[3]
 local webauthnKey = KEYS[4]
+local revokedSidsKey = KEYS[5]
+local legacyKey = KEYS[6]
 local ownerEmail = string.lower(ARGV[1] or '')
 local passwordHash = ARGV[2] or ''
 local fallbackTotpHex = ARGV[3] or ''
@@ -790,6 +792,17 @@ local totpIssuer = ARGV[4] or 'Backoffice'
 local shouldReset = ARGV[5] == '1'
 local nowCutoff = ARGV[6] or '0'
 local nowIso = ARGV[7] or ''
+
+local function checkType(k, expected)
+  if not k or k == '' then return true end
+  local t = redis.call('TYPE', k)
+  local name = type(t) == 'table' and t['ok'] or t
+  return name == 'none' or name == expected
+end
+
+if not checkType(accountsKey, 'hash') or not checkType(removedKey, 'set') or not checkType(revokedBeforeKey, 'hash') or not checkType(webauthnKey, 'hash') or not checkType(revokedSidsKey, 'set') or not checkType(legacyKey, 'string') then
+  return redis.error_reply('ERR_STAFF_STORE_KEY_TYPE_MISMATCH')
+end
 
 local function encodeCleanOwnerRecord(rec)
   local emptySentinel = '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__'
@@ -803,6 +816,94 @@ local function encodeCleanOwnerRecord(rec)
   local escapedPattern = string.gsub(sentinelJson, '([%^%$%(%)%%%.%[%]%*%+%-%?])', '%%%1')
   local cleaned = string.gsub(encoded, escapedPattern, '[]')
   return cleaned
+end
+
+if legacyKey and legacyKey ~= '' then
+  local legacyRaw = redis.call('GET', legacyKey)
+  if legacyRaw and legacyRaw ~= '' then
+    local okLeg, legacyData = pcall(cjson.decode, legacyRaw)
+    if not okLeg or type(legacyData) ~= 'table' then
+      return redis.error_reply('ERR_CORRUPT_LEGACY_STAFF_STATE')
+    end
+    local rawStaffList = {}
+    local isWrapper = type(legacyData['staff']) == 'table' or type(legacyData['removedStaffIds']) == 'table' or type(legacyData['revokedStaffBefore']) == 'table' or type(legacyData['revokedSessionIds']) == 'table' or type(legacyData['webauthnPasskeys']) == 'table'
+    if type(legacyData['staff']) == 'table' then
+      rawStaffList = legacyData['staff']
+    elseif not isWrapper and legacyData[1] ~= nil then
+      rawStaffList = legacyData
+    elseif not isWrapper and type(legacyData['email']) == 'string' then
+      rawStaffList = { legacyData }
+    end
+    if isWrapper and type(legacyData['removedStaffIds']) == 'table' then
+      for _, remId in ipairs(legacyData['removedStaffIds']) do
+        if type(remId) == 'string' and remId ~= '' then
+          redis.call('SADD', removedKey, remId)
+        end
+      end
+    end
+    local legReserved = {}
+    for _, exId in ipairs(redis.call('HKEYS', accountsKey)) do legReserved[exId] = true end
+    for _, remId in ipairs(redis.call('SMEMBERS', removedKey)) do legReserved[remId] = true end
+    for _, item in ipairs(rawStaffList) do
+      if type(item) == 'table' and type(item['id']) == 'string' then
+        local trimmed = string.match(item['id'], '^%s*(.-)%s*$')
+        if trimmed ~= '' then legReserved[trimmed] = true end
+      end
+    end
+    local legNext = 1
+    local legSeen = {}
+    for _, item in ipairs(rawStaffList) do
+      if type(item) == 'table' and type(item['email']) == 'string' and item['email'] ~= '' and type(item['passwordHash']) == 'string' and item['passwordHash'] ~= '' then
+        local expId = type(item['id']) == 'string' and string.match(item['id'], '^%s*(.-)%s*$') or ''
+        local chosenId = ''
+        if expId ~= '' and not legSeen[expId] then
+          chosenId = expId
+          legSeen[expId] = true
+        else
+          while legReserved['bo_staff_' .. tostring(legNext)] do legNext = legNext + 1 end
+          chosenId = 'bo_staff_' .. tostring(legNext)
+          legNext = legNext + 1
+          legReserved[chosenId] = true
+        end
+        item['id'] = chosenId
+        if type(item['role']) ~= 'string' or item['role'] == '' then item['role'] = 'superadmin' end
+        if type(item['name']) ~= 'string' or item['name'] == '' then item['name'] = 'Project Owner' end
+        if type(item['username']) ~= 'string' or item['username'] == '' then item['username'] = 'owner' end
+        if type(item['totpIssuer']) ~= 'string' or item['totpIssuer'] == '' then item['totpIssuer'] = totpIssuer end
+        if type(item['sessionVersion']) ~= 'number' or item['sessionVersion'] < 1 then item['sessionVersion'] = 1 end
+        if type(item['createdAt']) ~= 'string' or item['createdAt'] == '' then item['createdAt'] = nowIso end
+        if redis.call('SISMEMBER', removedKey, chosenId) == 0 and redis.call('HEXISTS', accountsKey, chosenId) == 0 then
+          redis.call('HSET', accountsKey, chosenId, encodeCleanOwnerRecord(item))
+        end
+      end
+    end
+    if isWrapper and type(legacyData['revokedStaffBefore']) == 'table' then
+      for staffId, ts in pairs(legacyData['revokedStaffBefore']) do
+        local nextTs = tonumber(ts)
+        if type(staffId) == 'string' and staffId ~= '' and nextTs and nextTs > 0 then
+          local prevTs = tonumber(redis.call('HGET', revokedBeforeKey, staffId)) or 0
+          if nextTs > prevTs then
+            redis.call('HSET', revokedBeforeKey, staffId, tostring(nextTs))
+          end
+        end
+      end
+    end
+    if isWrapper and revokedSidsKey and revokedSidsKey ~= '' and type(legacyData['revokedSessionIds']) == 'table' then
+      for _, sid in ipairs(legacyData['revokedSessionIds']) do
+        if type(sid) == 'string' and sid ~= '' then
+          redis.call('SADD', revokedSidsKey, sid)
+        end
+      end
+    end
+    if isWrapper and type(legacyData['webauthnPasskeys']) == 'table' then
+      for staffId, list in pairs(legacyData['webauthnPasskeys']) do
+        if type(staffId) == 'string' and staffId ~= '' and type(list) == 'table' and next(list) ~= nil and redis.call('SISMEMBER', removedKey, staffId) == 0 and redis.call('HEXISTS', webauthnKey, staffId) == 0 then
+          redis.call('HSET', webauthnKey, staffId, cjson.encode(list))
+        end
+      end
+    end
+    redis.call('DEL', legacyKey)
+  end
 end
 
 local allPairs = redis.call('HGETALL', accountsKey)
@@ -1041,11 +1142,13 @@ async function main() {
           body: JSON.stringify([
             'EVAL',
             OWNER_BOOTSTRAP_UPSTASH_LUA,
-            '4',
+            '6',
             'bo:staff:accounts',
             'bo:staff:removed_ids',
             'bo:staff:revoked_before',
             'bo:staff:webauthn_passkeys',
+            'bo:staff:revoked_sids',
+            'bo:staff_state',
             ownerEmail,
             passwordHash,
             fallbackTotpSecretHex,
@@ -1064,7 +1167,7 @@ async function main() {
       }
       const evalJson = await evalRes.json().catch(() => null)
       if (!evalRes.ok || evalJson?.error || typeof evalJson?.result !== 'string') {
-        if (evalRes.status >= 400 && evalRes.status < 500) {
+        if ((evalRes.status >= 400 && evalRes.status < 500) || Boolean(evalJson?.error)) {
           restoreAtomic0600(OWNER_ENV_PATH, prevOwnerEnvRaw)
         }
         throw new Error(
@@ -4496,22 +4599,63 @@ function normalizeStaffRecord(
   }
 }
 
+function normalizeStaffRecordList(
+  rawList: Partial<StaffAccountRecord>[],
+  reservedIds?: Iterable<string>
+): StaffAccountRecord[] {
+  const usedIds = new Set<string>()
+  if (reservedIds) {
+    for (const id of reservedIds) {
+      if (typeof id === 'string' && id.trim()) usedIds.add(id.trim())
+    }
+  }
+  for (const item of rawList) {
+    if (item && typeof item === 'object' && typeof item.id === 'string' && item.id.trim()) {
+      usedIds.add(item.id.trim())
+    }
+  }
+  let nextNum = 1
+  const allocateFallbackId = (): string => {
+    while (usedIds.has(\`bo_staff_\${nextNum}\`)) {
+      nextNum += 1
+    }
+    const id = \`bo_staff_\${nextNum}\`
+    nextNum += 1
+    usedIds.add(id)
+    return id
+  }
+  const seenExplicitIds = new Set<string>()
+  const out: StaffAccountRecord[] = []
+  for (const item of rawList) {
+    if (!item?.email || !item?.passwordHash) continue
+    const explicitId = typeof item.id === 'string' ? item.id.trim() : ''
+    const chosenId = explicitId && !seenExplicitIds.has(explicitId) ? explicitId : allocateFallbackId()
+    if (explicitId) seenExplicitIds.add(explicitId)
+    out.push(normalizeStaffRecord({ ...item, id: chosenId }, chosenId))
+  }
+  return out
+}
+
 function loadOrInitStaffAccounts(): StaffAccountRecord[] {
   if (existsSync(STAFF_STORE_PATH)) {
     try {
       const parsed = JSON.parse(readFileSync(STAFF_STORE_PATH, 'utf8')) as
         | Partial<StaffAccountRecord>
-        | { staff?: Partial<StaffAccountRecord>[] }
+        | { staff?: Partial<StaffAccountRecord>[]; removedStaffIds?: unknown[] }
         | Partial<StaffAccountRecord>[]
       if (Array.isArray(parsed)) {
-        const list = parsed
-          .filter((item) => Boolean(item?.email && item?.passwordHash))
-          .map((item, idx) => normalizeStaffRecord(item, \`bo_staff_\${idx + 1}\`))
+        const list = normalizeStaffRecordList(parsed)
         if (list.length > 0) return list
       } else if (parsed && typeof parsed === 'object' && 'staff' in parsed && Array.isArray(parsed.staff)) {
-        const list = parsed.staff
-          .filter((item) => Boolean(item?.email && item?.passwordHash))
-          .map((item, idx) => normalizeStaffRecord(item, \`bo_staff_\${idx + 1}\`))
+        const removed = Array.isArray(parsed.removedStaffIds)
+          ? parsed.removedStaffIds.filter(
+              (id): id is string => typeof id === 'string' && Boolean(id.trim())
+            )
+          : []
+        const removedSet = new Set(removed.map((id) => id.trim()))
+        const list = normalizeStaffRecordList(parsed.staff, removedSet).filter(
+          (s) => !removedSet.has(s.id)
+        )
         if (list.length > 0) return list
       } else if (parsed && typeof parsed === 'object' && 'email' in parsed && parsed.email && parsed.passwordHash) {
         return [normalizeStaffRecord(parsed)]
@@ -4577,13 +4721,9 @@ function applySerializedStaffSnapshot(rawParsed: unknown, strict = false): void 
     }
   }
   if (Array.isArray(obj.staff)) {
-    const loadedStaff: StaffAccountRecord[] = []
-    for (const [idx, item] of obj.staff.entries()) {
-      if (!item?.email || !item?.passwordHash) continue
-      const normalized = normalizeStaffRecord(item, isLegacyArray ? \`bo_staff_\${idx + 1}\` : undefined)
-      if (removedStaffIds.has(normalized.id)) continue
-      loadedStaff.push(normalized)
-    }
+    const loadedStaff = normalizeStaffRecordList(obj.staff, removedStaffIds).filter(
+      (s) => !removedStaffIds.has(s.id)
+    )
     if (loadedStaff.length > 0) {
       staffAccounts.splice(0, staffAccounts.length, ...loadedStaff)
     }
@@ -6003,29 +6143,41 @@ export async function ensureStaffStateHydrated(): Promise<void> {
   // Atomic Redis-side migration of legacy whole-state 'bo:staff_state' snapshot into per-key structures
   if (legacyRaw) {
     try {
-      const legacy = JSON.parse(legacyRaw) as {
-        staff?: Partial<StaffAccountRecord>[]
-        revokedStaffBefore?: Record<string, number>
-        revokedSessionIds?: string[]
-      }
-      const legacyStaff: StaffAccountRecord[] = []
-      if (Array.isArray(legacy.staff)) {
-        for (let idx = 0; idx < legacy.staff.length; idx += 1) {
-          const item = legacy.staff[idx]
-          if (!item?.email || !item?.passwordHash) continue
-          legacyStaff.push(normalizeStaffRecord(item, \`bo_staff_\${idx + 1}\`))
-        }
-      }
+      const legacy = JSON.parse(legacyRaw) as
+        | Partial<StaffAccountRecord>[]
+        | {
+            staff?: Partial<StaffAccountRecord>[]
+            removedStaffIds?: unknown[]
+            revokedStaffBefore?: Record<string, number>
+            revokedSessionIds?: string[]
+          }
+      const rawLegacyList = Array.isArray(legacy)
+        ? legacy
+        : Array.isArray(legacy?.staff)
+          ? legacy.staff
+          : []
+      const legacyRemoved =
+        !Array.isArray(legacy) && Array.isArray(legacy?.removedStaffIds)
+          ? legacy.removedStaffIds.filter(
+              (id): id is string => typeof id === 'string' && Boolean(id.trim())
+            )
+          : []
+      const legacyStaff = normalizeStaffRecordList(rawLegacyList, [
+        ...Object.keys(accountsMap),
+        ...removedList,
+        ...legacyRemoved,
+      ])
+      const legacyObj = Array.isArray(legacy) ? {} : legacy
       const legacyRevokedBefore: Record<string, number> = {}
-      if (legacy.revokedStaffBefore && typeof legacy.revokedStaffBefore === 'object') {
-        for (const [staffId, ts] of Object.entries(legacy.revokedStaffBefore)) {
+      if (legacyObj.revokedStaffBefore && typeof legacyObj.revokedStaffBefore === 'object') {
+        for (const [staffId, ts] of Object.entries(legacyObj.revokedStaffBefore)) {
           if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
             legacyRevokedBefore[staffId] = ts
           }
         }
       }
-      const legacyRevokedSids = Array.isArray(legacy.revokedSessionIds)
-        ? legacy.revokedSessionIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
+      const legacyRevokedSids = Array.isArray(legacyObj.revokedSessionIds)
+        ? legacyObj.revokedSessionIds.filter((s): s is string => typeof s === 'string' && s.length > 0)
         : []
       const migRes = await runUpstashEval(
         [

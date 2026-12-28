@@ -2208,6 +2208,7 @@ jobs:
           SYNC_FLOATING: ${JSON.stringify(String(cfg.syncFloatingMajorMinorTags))}
           BROKER_URL: \${{ vars.EGGY_BROKER_URL || 'https://api.eggy.sh' }}
           REQUIRE_CLOUD_SIGN: \${{ vars.EGGY_REQUIRE_CLOUD_SIGNED_TAGS || 'false' }}
+          CLOUD_SIGNER_EMAIL: \${{ vars.EGGY_CLOUD_TAG_SIGNER_EMAIL || '' }}
           PRIMARY_CATEGORY: ${JSON.stringify(primaryLabel)}
           SECONDARY_CATEGORY: ${JSON.stringify(secondaryLabel)}
         run: |
@@ -2295,15 +2296,54 @@ jobs:
               return true;
             }
 
-            async function inspectTagRefState(repoFull, tagName, expectedCommitSha) {
+            function isBrokerSignedTagObject(tagJson, strictConfig) {
+              if (tagJson?.verification?.verified !== true) return false;
+              const reason = String(tagJson?.verification?.reason || "").trim().toLowerCase();
+              if (reason && reason !== "valid") return false;
+              const sig = String(tagJson?.verification?.signature || "").trim();
+              if (!sig.startsWith("-----BEGIN SSH SIGNATURE-----")) return false;
+              const actualEmail = String(tagJson?.tagger?.email || "").trim().toLowerCase();
+              if (!actualEmail) return false;
+              const payloadHeader = String(tagJson?.verification?.payload || "").split(/\\r?\\n\\r?\\n/)[0] || "";
+              if (payloadHeader && !payloadHeader.toLowerCase().includes("<" + actualEmail + ">")) return false;
+              const configuredEmail = String(process.env.CLOUD_SIGNER_EMAIL || "").trim().toLowerCase();
+              let brokerOrigin = "";
+              try {
+                const u = new URL(process.env.BROKER_URL || "https://api.eggy.sh");
+                if (u.protocol === "https:") brokerOrigin = u.origin;
+              } catch {}
+              if (!brokerOrigin) {
+                if (strictConfig) throw new Error("Cloud tag signing broker URL must use HTTPS.");
+                return false;
+              }
+              if (!configuredEmail && brokerOrigin !== "https://api.eggy.sh") {
+                if (strictConfig) {
+                  throw new Error("EGGY_CLOUD_TAG_SIGNER_EMAIL must be configured when EGGY_REQUIRE_CLOUD_SIGNED_TAGS=true with a custom EGGY_BROKER_URL.");
+                }
+                return false;
+              }
+              const allowedEmails = configuredEmail
+                ? [configuredEmail]
+                : ["372145287+eggyshbot@users.noreply.github.com", "eggyshbot@users.noreply.github.com"];
+              return allowedEmails.includes(actualEmail);
+            }
+
+            async function inspectTagRefState(repoFull, tagName, expectedCommitSha, requireCloud = false) {
               const refRes = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
               if (!refRes.ok) {
-                return { exists: false, matchesCommit: false, verifiedAnnotated: false, resolvedCommitSha: "" };
+                return {
+                  exists: false,
+                  matchesCommit: false,
+                  verifiedAnnotated: false,
+                  brokerSignedAnnotated: false,
+                  resolvedCommitSha: "",
+                };
               }
               let resolvedCommitSha = refRes.json?.object?.sha || "";
               let resolvedType = refRes.json?.object?.type || "";
               let wasAnnotated = false;
               let allAnnotatedVerified = true;
+              let allBrokerSigned = true;
               while (resolvedType === "tag" && resolvedCommitSha) {
                 wasAnnotated = true;
                 const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedCommitSha));
@@ -2313,6 +2353,9 @@ jobs:
                 if (tagObj.json?.verification?.verified !== true) {
                   allAnnotatedVerified = false;
                 }
+                if (!isBrokerSignedTagObject(tagObj.json, requireCloud)) {
+                  allBrokerSigned = false;
+                }
                 resolvedCommitSha = tagObj.json?.object?.sha || "";
                 resolvedType = tagObj.json?.object?.type || "";
               }
@@ -2320,34 +2363,41 @@ jobs:
                 exists: true,
                 matchesCommit: Boolean(resolvedCommitSha && resolvedCommitSha === expectedCommitSha),
                 verifiedAnnotated: Boolean(wasAnnotated && allAnnotatedVerified && resolvedCommitSha === expectedCommitSha),
+                brokerSignedAnnotated: Boolean(wasAnnotated && allBrokerSigned && resolvedCommitSha === expectedCommitSha),
                 resolvedCommitSha,
               };
             }
 
             async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha, message, floatingTags) {
               const requireCloud = process.env.REQUIRE_CLOUD_SIGN === "true";
-              const targetState = await inspectTagRefState(repoFull, tagName, commitSha);
+              const satisfiesRequiredTag = (st) => (requireCloud ? st.brokerSignedAnnotated : st.verifiedAnnotated);
+              const targetState = await inspectTagRefState(repoFull, tagName, commitSha, requireCloud);
               if (targetState.exists && !targetState.matchesCommit) {
                 throw new Error("Immutable release tag " + tagName + " already points to " + (targetState.resolvedCommitSha || "unknown") + " instead of " + commitSha);
               }
               const floatingStates = await Promise.all(
-                floatingTags.map((ft) => inspectTagRefState(repoFull, ft, commitSha))
+                floatingTags.map((ft) => inspectTagRefState(repoFull, ft, commitSha, requireCloud))
               );
               const allVerifiedAndCurrent =
-                targetState.verifiedAnnotated && floatingStates.every((st) => st.verifiedAnnotated);
+                satisfiesRequiredTag(targetState) && floatingStates.every(satisfiesRequiredTag);
               if (allVerifiedAndCurrent) {
-                return { commitSha, skipFloatingFallback: true, verified: true, signingMode: "verified-annotated-tag" };
+                return {
+                  commitSha,
+                  skipFloatingFallback: true,
+                  verified: true,
+                  signingMode: requireCloud ? "cloud-signed-annotated" : "verified-annotated-tag",
+                };
               }
               const eligibleDispatchOnMain =
                 process.env.EVENT_NAME === "workflow_dispatch" && process.env.REF_NAME === process.env.MAIN_BRANCH;
               if (eligibleDispatchOnMain || requireCloud) {
                 const cloudSigned = await tryCloudSignReleaseTagsViaOidc(tagName, commitSha, message, floatingTags);
                 if (cloudSigned) {
-                  const postTarget = await inspectTagRefState(repoFull, tagName, commitSha);
+                  const postTarget = await inspectTagRefState(repoFull, tagName, commitSha, requireCloud);
                   const postFloating = await Promise.all(
-                    floatingTags.map((ft) => inspectTagRefState(repoFull, ft, commitSha))
+                    floatingTags.map((ft) => inspectTagRefState(repoFull, ft, commitSha, requireCloud))
                   );
-                  if (!postTarget.verifiedAnnotated || !postFloating.every((st) => st.verifiedAnnotated)) {
+                  if (!satisfiesRequiredTag(postTarget) || !postFloating.every(satisfiesRequiredTag)) {
                     throw new Error("Cloud tag signing did not leave " + [tagName, ...floatingTags].join(", ") + " verified at " + commitSha + ".");
                   }
                   return { commitSha, skipFloatingFallback: true, verified: true, signingMode: "cloud-signed-annotated" };

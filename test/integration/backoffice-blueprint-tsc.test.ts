@@ -514,6 +514,68 @@ ${dynamicModDecls}
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
     }
 
+    // Collision-free fallback staff ID allocation across bare legacy array & wrapped { staff } snapshots
+    const collisionBareFile = join(tmpDir, '.eggy-collision-bare-staff.json')
+    writeFileSync(
+      collisionBareFile,
+      JSON.stringify([
+        { id: 'bo_staff_3', email: 'owner@acme.example', role: 'superadmin', passwordHash: 'scrypt$16384$8$1$00$11' },
+        {},
+        { email: 'support@acme.example', role: 'support', passwordHash: 'scrypt$16384$8$1$00$22' },
+      ]),
+      'utf8'
+    )
+    process.env.BACKOFFICE_STAFF_STORE_PATH = collisionBareFile
+    try {
+      const bareMod = (await import(`${pathToFileURL(harnessPath).href}?collisionBare=1`)) as {
+        ensureStaffStateHydrated: () => Promise<void>
+        getStaffAccountRecord: (idOrEmail?: string) => { id: string; email: string; role: string } | null
+      }
+      assert.equal(bareMod.getStaffAccountRecord('owner@acme.example')?.id, 'bo_staff_3')
+      assert.equal(bareMod.getStaffAccountRecord('support@acme.example')?.id, 'bo_staff_1')
+      await bareMod.ensureStaffStateHydrated()
+      const ownerRec = bareMod.getStaffAccountRecord('owner@acme.example')
+      const supportRec = bareMod.getStaffAccountRecord('support@acme.example')
+      assert.equal(ownerRec?.id, 'bo_staff_3')
+      assert.equal(supportRec?.id, 'bo_staff_1')
+      assert.equal(bareMod.getStaffAccountRecord(supportRec?.id)?.role, 'support')
+    } finally {
+      if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+      else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+    }
+
+    const collisionWrappedFile = join(tmpDir, '.eggy-collision-wrapped-staff.json')
+    writeFileSync(
+      collisionWrappedFile,
+      JSON.stringify({
+        removedStaffIds: ['bo_staff_1'],
+        staff: [
+          { email: 'ops1@acme.example', role: 'admin', passwordHash: 'scrypt$16384$8$1$00$11' },
+          { email: 'ops2@acme.example', role: 'readonly', passwordHash: 'scrypt$16384$8$1$00$22' },
+          { id: 'bo_staff_2', email: 'ops3@acme.example', role: 'support', passwordHash: 'scrypt$16384$8$1$00$33' },
+        ],
+      }),
+      'utf8'
+    )
+    process.env.BACKOFFICE_STAFF_STORE_PATH = collisionWrappedFile
+    try {
+      const wrappedMod = (await import(`${pathToFileURL(harnessPath).href}?collisionWrapped=1`)) as {
+        ensureStaffStateHydrated: () => Promise<void>
+        getStaffAccountRecord: (idOrEmail?: string) => { id: string; email: string; role: string } | null
+      }
+      assert.equal(wrappedMod.getStaffAccountRecord('ops1@acme.example')?.id, 'bo_staff_3')
+      assert.equal(wrappedMod.getStaffAccountRecord('ops2@acme.example')?.id, 'bo_staff_4')
+      assert.equal(wrappedMod.getStaffAccountRecord('ops3@acme.example')?.id, 'bo_staff_2')
+      await wrappedMod.ensureStaffStateHydrated()
+      const a1 = wrappedMod.getStaffAccountRecord('ops1@acme.example')
+      const a2 = wrappedMod.getStaffAccountRecord('ops2@acme.example')
+      const a3 = wrappedMod.getStaffAccountRecord('ops3@acme.example')
+      assert.deepEqual([a1?.id, a2?.id, a3?.id], ['bo_staff_3', 'bo_staff_4', 'bo_staff_2'])
+    } finally {
+      if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+      else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+    }
+
     // 4. Contract assertions for emails RBAC, 4-color Google SVG, cookie preferences fix + Sec-GPC, and customer-clean UI
     const sliceRoute = files.find(([p]) => p === 'apps/backoffice/app/api/backoffice/[slice]/route.ts')?.[1] || ''
     const footerSrc = files.find(([p]) => p === 'apps/backoffice/components/site-legal-footer.tsx')?.[1] || ''
