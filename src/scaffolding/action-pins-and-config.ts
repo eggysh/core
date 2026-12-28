@@ -56,7 +56,6 @@ import {
   GitOpsError,
   resolveDependabotPromoteConfig,
   type ResolvedDependabotPromoteConfig,
-  validateBranchName,
   validateDependabotPoolBranch,
 } from '../gitops.ts'
 import { normalizeBrokerUrl } from '../oidc-client.ts'
@@ -90,7 +89,6 @@ const GITHUB_OWNER_HANDLE_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9])?$
 const REPO_SLUG_NAME_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_])?$/
 const APP_SLUG_RE = /^[A-Za-z0-9_-]{1,64}$/
 const REQUIRED_CHECK_NAME_RE = /^[A-Za-z0-9_./ -]{1,100}$/
-const SAFE_AUDIENCE_RE = /^[\x21-\x7e]{1,512}$/
 
 export function validateGitHubOwnerHandle(raw: string, label = 'owner'): string {
   const clean = String(raw ?? '')
@@ -250,7 +248,7 @@ This document defines the **immutable, zero-exception GitHub Supply-Chain, Repos
    - Keep \`.github/workflows/codeql.yml\` (CodeQL static analysis), PR \`dependency-review\` in \`.github/workflows/ci.yml\`, and weekly \`.github/dependabot.yml\` updates with a ${cooldownDays}-day supply-chain cooldown targeting \`${dependabotTarget}\` active.
    - **Official Eggy First-Party Latest-Version Auto-Update (\`https://github.com/eggysh\`):** Exempt \`eggysh/*\` (GitHub Actions) and \`@eggysh/*\` (npm \`package.json\` dependencies) from third-party cooldown via \`cooldown.exclude\` and isolate them in dedicated \`groups.eggysh\` entries so official stable Eggy updates fast-track automatically; always invoke \`npx --yes @eggysh/cli@latest\` when \`eggy\` is not installed globally.
 5. **Repository Governance & Strict Eggy GitFlow Discipline (\`eggy/GITFLOW_STRICT.md\`) & Always-Private Secrets (\`eggy/SECRET_ENV_POLICY.md\`):**
-   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, always store secret/sensitive env vars as private (\`type: "sensitive"\` with isolated \`production\` on Vercel, encrypted Secrets on GitHub Actions, write-only runtime secrets on Coolify/Cloudflare/EAS/Netlify per \`eggy/SECRET_ENV_POLICY.md\`), run \`.githooks/pre-commit\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
+   - Protect critical paths via \`.github/CODEOWNERS\`, maintain private vulnerability reporting instructions in \`SECURITY.md\`, enforce signed commits + branch/tag rulesets across \`${options.devBranch}\` and \`${options.mainBranch}\`, always store secret/sensitive env vars as private (\`type: "sensitive"\` with isolated \`production\` on Vercel, encrypted Secrets on GitHub Actions, write-only runtime secrets on Coolify/Cloudflare/EAS/Netlify per \`eggy/SECRET_ENV_POLICY.md\`), run \`.githooks/pre-commit\` & \`.githooks/pre-push\` locally (\`git config core.hooksPath .githooks\`), and strictly prohibit out-of-band CLI deployments (\`vercel deploy\`, \`vercel --prod\`, \`npm publish\`, \`docker push\`) prior to governed PR merge & SemVer release as codified in \`eggy/GITFLOW_STRICT.md\`.
 
 ---
 
@@ -286,6 +284,7 @@ for (const reqFile of [
   ".github/dependabot.yml",
   ".github/copilot-instructions.md",
   ".githooks/pre-commit",
+  ".githooks/pre-push",
   ".githooks/pre-merge-commit",
   ".githooks/reference-transaction",
 ]) {
@@ -747,7 +746,7 @@ export function createDefaultUserConfiguration(
     coolify: createDefaultCoolifyHostingConfiguration('my-awesome-repo'),
     vercel: createDefaultVercelHostingConfiguration('my-awesome-repo'),
 
-    workflowMode: 'split-actions',
+    workflowMode: 'unified-action',
     inlinePoliciesInEggyJson: false,
     publishGithubPackages: true,
 

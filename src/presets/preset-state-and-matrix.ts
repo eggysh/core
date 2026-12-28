@@ -6,12 +6,8 @@
 import {
   ZERO_DOMAIN_FALLBACK_MODES,
   type BackendDatabase,
-  type BackendDatabaseProvider,
-  type BackendOrm,
   type EggyCreateArchitecturePresetId,
   type EggyCreateDatabaseEngine,
-  type EggyCreateDatabaseOrm,
-  type EggyCreateDatabaseProvider,
   type EggyCreatePaymentGatewayId,
   type EggyCreateProdSubdomainMode,
   type EggyProjectType,
@@ -21,10 +17,6 @@ import {
 import { buildSslipDomainFromIp } from '../scaffolding.ts'
 import { createDefaultShadcnConfiguration } from '../shadcn-preset.ts'
 import {
-  CREATE_ARCHITECTURE_PRESET_CATALOG,
-  createDefaultDistributionConfig,
-  MAX_PAYMENT_GATEWAYS,
-  MAX_SOCIAL_AUTH_PROVIDERS,
   PRIMARY_PROJECT_TYPE_CATALOG,
   type CompatibleBackendDatabaseOptions,
   type CompatibleCreateDatabaseOptions,
