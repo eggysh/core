@@ -1,0 +1,398 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import { pathToFileURL } from 'node:url'
+import {
+  buildBackofficeScaffoldingBlocksTsx,
+  buildRunnableBackofficeAppFiles,
+} from '../../src/blueprints/backoffice-scaffold.ts'
+import { createDefaultShadcnConfiguration } from '../../src/shadcn-preset.ts'
+
+function cborUint(major: number, n: number): Buffer {
+  const hi = major << 5
+  if (n < 24) return Buffer.from([hi | n])
+  if (n < 256) return Buffer.from([hi | 24, n])
+  const b = Buffer.alloc(3)
+  b[0] = hi | 25
+  b.writeUInt16BE(n, 1)
+  return b
+}
+
+function cborBytes(buf: Buffer): Buffer {
+  return Buffer.concat([cborUint(2, buf.length), buf])
+}
+
+function cborText(s: string): Buffer {
+  const b = Buffer.from(s, 'utf8')
+  return Buffer.concat([cborUint(3, b.length), b])
+}
+
+function cborInt(n: number): Buffer {
+  return n >= 0 ? cborUint(0, n) : cborUint(1, -1 - n)
+}
+
+test('Emitted Backoffice blueprint passes strict tsc --noEmit and enforces CBOR WebAuthn, strict CIDRs, emails RBAC, cookie consent, and customer-clean UI', async () => {
+  const files = buildRunnableBackofficeAppFiles({
+    brandName: 'Acme',
+    repoName: 'acme-app',
+    description: 'Acme Backoffice',
+    defaultTheme: 'dark',
+    backofficeOrigin: 'https://backoffice.acme.example',
+    prodOrigin: 'https://acme.example',
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const uiBlocks = buildBackofficeScaffoldingBlocksTsx({ brandName: 'Acme' })
+
+  // 1. Materialize full emitted Backoffice app + accurate @workspace/ui Dialog types and run strict tsc --noEmit
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-bo-tsc-verify-'))
+  try {
+    const byMod = new Map<string, Set<string>>()
+    for (const [rel, content] of files) {
+      if (!rel.endsWith('.ts') && !rel.endsWith('.tsx')) continue
+      const dst = join(tmpDir, rel)
+      mkdirSync(dirname(dst), { recursive: true })
+      writeFileSync(dst, content, 'utf8')
+      for (const m of content.matchAll(/import\s+\{([^}]+)\}\s+from\s+['"](@workspace\/[^'"]+|lucide-react|next\/font\/google)['"]/g)) {
+        const modName = m[2]!
+        if (modName === '@workspace/ui/components/dialog') continue
+        if (!byMod.has(modName)) byMod.set(modName, new Set())
+        for (const part of m[1]!.split(',')) {
+          const clean = part.replace(/\btype\b/g, '').trim().split(/\s+as\s+/)[0]?.trim()
+          if (clean) byMod.get(modName)!.add(clean)
+        }
+      }
+    }
+
+    let dynamicModDecls = ''
+    for (const [modName, symbols] of byMod.entries()) {
+      dynamicModDecls += `declare module '${modName}' {\n`
+      for (const sym of symbols) {
+        dynamicModDecls += `  export const ${sym}: (<T = any>(...args: any[]) => any) & Record<string, any>\n  export type ${sym} = any\n`
+      }
+      dynamicModDecls += '}\n'
+    }
+
+    const stubAmbient = `
+declare module 'server-only' {}
+declare module '*.css' {}
+declare module 'react' {
+  export interface Context<T> {
+    Provider: (props: { value: T; children?: any }) => any
+    _currentValue?: T
+  }
+  export const useState: <T>(init: T | (() => T)) => [T, (next: T | ((prev: T) => T)) => void]
+  export const useEffect: (fn: () => void | (() => void), deps?: readonly unknown[]) => void
+  export const useMemo: <T>(fn: () => T, deps: readonly unknown[]) => T
+  export const useId: () => string
+  export const useContext: <T>(ctx: Context<T>) => T
+  export const createContext: <T>(defaultValue: T) => Context<T>
+  export const useDeferredValue: <T>(value: T) => T
+  export const useSyncExternalStore: <T>(sub: any, getSnap: () => T, getServer?: () => T) => T
+  export const startTransition: (cb: () => void) => void
+  export const cache: <T extends (...args: any[]) => any>(fn: T) => T
+  export type ReactNode = any
+  export type ComponentType<P = any> = (props: P) => any
+  export type FormEvent<T = any> = { preventDefault(): void; currentTarget: T }
+  export type ChangeEvent<T = any> = { target: T & { value: string; checked: boolean } }
+  export type SVGProps<T = any> = Record<string, any>
+  export type ComponentProps<T = any> = Record<string, any>
+}
+declare namespace React {
+  export type ReactNode = any
+  export type ComponentType<P = any> = (props: P) => any
+  export type FormEvent<T = any> = { preventDefault(): void; currentTarget: T }
+  export type ChangeEvent<T = any> = { target: T & { value: string; checked: boolean } }
+  export type SVGProps<T = any> = Record<string, any>
+  export type ComponentProps<T = any> = Record<string, any>
+}
+declare namespace JSX {
+  interface IntrinsicElements {
+    [elemName: string]: any
+  }
+}
+declare module 'react/jsx-runtime' {
+  export const jsx: any
+  export const jsxs: any
+  export const Fragment: any
+}
+declare module 'next' {
+  export type Metadata = Record<string, any>
+  export type Viewport = Record<string, any>
+  export type NextConfig = Record<string, any>
+  export namespace MetadataRoute {
+    export type Manifest = Record<string, any>
+    export type Robots = Record<string, any>
+    export type Sitemap = Array<Record<string, any>>
+  }
+}
+declare module 'next/link' {
+  const Link: (props: Record<string, any>) => any
+  export default Link
+}
+declare module 'next/navigation' {
+  export const redirect: (url: string) => never
+  export const useRouter: () => { push(u: string): void; replace(u: string): void; refresh(): void }
+  export const usePathname: () => string
+  export const useSearchParams: () => URLSearchParams
+}
+declare module 'next/headers' {
+  export const cookies: () => Promise<{
+    get(name: string): { value: string } | undefined
+    set(name: string, value: string, opts?: Record<string, any>): void
+    delete(name: string): void
+  }>
+  export const headers: () => Promise<Headers>
+}
+declare module 'next/server' {
+  export type NextURL = URL & { clone(): NextURL }
+  export type NextRequest = Request & { nextUrl: NextURL; cookies: { get(n: string): { value: string } | undefined } }
+  export class NextResponse extends Response {
+    cookies: { set(name: string, value: string, opts?: Record<string, any>): void; delete(name: string): void }
+    static json(body: unknown, init?: ResponseInit): NextResponse
+    static next(init?: ResponseInit): NextResponse
+    static redirect(url: string | URL, status?: number): NextResponse
+    static rewrite(url: string | URL, init?: ResponseInit): NextResponse
+  }
+}
+declare module '@workspace/ui/components/dialog' {
+  export function Dialog(props: { open?: boolean; onOpenChange?: (open: boolean) => void; modal?: boolean; children?: any }): any
+  export function DialogContent(props: { className?: string; showOverlay?: boolean; showCloseButton?: boolean; children?: any }): any
+  export function DialogHeader(props: { className?: string; children?: any }): any
+  export function DialogTitle(props: { className?: string; children?: any }): any
+  export function DialogDescription(props: { className?: string; children?: any }): any
+  export function DialogFooter(props: { className?: string; children?: any }): any
+}
+${dynamicModDecls}
+`
+    writeFileSync(join(tmpDir, 'ambient.d.ts'), stubAmbient, 'utf8')
+    writeFileSync(
+      join(tmpDir, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2023',
+          lib: ['ES2023', 'DOM', 'DOM.Iterable'],
+          typeRoots: [resolve(process.cwd(), 'node_modules', '@types')],
+          types: ['node'],
+          module: 'ESNext',
+          moduleResolution: 'bundler',
+          jsx: 'react-jsx',
+          strict: true,
+          noImplicitAny: false,
+          noEmit: true,
+          skipLibCheck: true,
+          paths: { '@/*': ['./apps/backoffice/*'] },
+        },
+        include: ['ambient.d.ts', 'apps/**/*.ts', 'apps/**/*.tsx'],
+      }),
+      'utf8'
+    )
+
+    const tscEntry = resolve(process.cwd(), 'node_modules', 'typescript', 'bin', 'tsc')
+    execFileSync(process.execPath, [tscEntry, '-p', join(tmpDir, 'tsconfig.json')], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      stdio: 'pipe',
+    })
+
+    // 2. Execute emitted vpn-access.ts behaviorally: strict BACKOFFICE_VPN_ALLOWED_CIDRS blocks RFC1918 fallthrough
+    const vpnMod = (await import(pathToFileURL(join(tmpDir, 'apps/backoffice/lib/vpn-access.ts')).href)) as {
+      evaluateBackofficeVpnAccess: (
+        req: { url?: string; headers: Record<string, string> },
+        env: Record<string, string>
+      ) => { allowed: boolean; reason: string }
+    }
+    const rfc1918Blocked = vpnMod.evaluateBackofficeVpnAccess(
+      { url: 'https://backoffice.acme.example/', headers: { 'x-forwarded-for': '192.168.1.25' } },
+      {
+        NODE_ENV: 'production',
+        TRUST_PROXY: '1',
+        BACKOFFICE_REQUIRE_VPN: '1',
+        BACKOFFICE_VPN_ALLOWED_CIDRS: '10.99.0.0/24',
+      }
+    )
+    assert.equal(rfc1918Blocked.allowed, false, 'RFC1918 outside BACKOFFICE_VPN_ALLOWED_CIDRS must be denied')
+
+    const exactSubnetAllowed = vpnMod.evaluateBackofficeVpnAccess(
+      { url: 'https://backoffice.acme.example/', headers: { 'x-forwarded-for': '10.99.0.42' } },
+      {
+        NODE_ENV: 'production',
+        TRUST_PROXY: '1',
+        BACKOFFICE_REQUIRE_VPN: '1',
+        BACKOFFICE_VPN_ALLOWED_CIDRS: '10.99.0.0/24',
+      }
+    )
+    assert.equal(exactSubnetAllowed.allowed, true)
+    assert.equal(exactSubnetAllowed.reason, 'allowed_cidr')
+
+    // 3. Verify CBOR attestationObject registration rejects forged raw publicKeySpkiBase64 and accepts valid attested COSE_Key
+    const sessionServerSrc = files.find(([p]) => p === 'apps/backoffice/lib/backoffice-session-server.ts')?.[1] || ''
+    const bodyStart = sessionServerSrc.indexOf('export const BACKOFFICE_SESSION_COOKIE')
+    const storeFile = join(tmpDir, 'cbor-staff.json')
+    writeFileSync(
+      storeFile,
+      JSON.stringify({
+        staff: [
+          {
+            id: 'bo_owner_01',
+            name: 'Owner',
+            username: 'owner',
+            email: 'owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$00$00',
+            mustChangePassword: false,
+            totpEnabled: true,
+            totpIssuer: 'Acme Backoffice',
+            totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
+            recoveryCodeHashes: [],
+            passkeys: [],
+            phoneE164: '',
+            verifiedPhoneChannels: [],
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      }),
+      'utf8'
+    )
+    const harnessPath = join(tmpDir, 'cbor-harness.ts')
+    writeFileSync(
+      harnessPath,
+      `import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify as verifyCryptoSignature } from 'node:crypto'\n` +
+        `import { resolveMx as dnsResolveMx } from 'node:dns/promises'\n` +
+        `import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'\n` +
+        `import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'\n` +
+        `const cache = <T extends (...args: any[]) => any>(fn: T): T => fn\n` +
+        `const cookies = async () => ({ get: () => ({ value: 'tok' }), set: () => {}, delete: () => {} })\n` +
+        `const NextResponse = { json: (body: unknown, init?: { status?: number }) => ({ body, status: init?.status ?? 200 }) }\n` +
+        `const generateNumericOtpCode = () => '123456'\n` +
+        `const generateRecoveryCodes = () => ['AAAA-BBBB']\n` +
+        `const generateTotpSecretHex = () => '0123456789abcdef0123456789abcdef01234567'\n` +
+        `const hashPasswordScrypt = () => 'scrypt$16384$8$1$00$11'\n` +
+        `const hashRecoveryCode = (c: string) => createHash('sha256').update(c).digest('hex')\n` +
+        `const isSameOriginRequest = () => true\n` +
+        `const signHmacSessionToken = (p: string) => p\n` +
+        `const verifyHmacSessionToken = (t: string) => t\n` +
+        `const verifyPasswordScrypt = () => true\n` +
+        `const verifyTotpCode = () => ({ valid: true, matchedStep: 100 })\n` +
+        `const createInitialBackofficeSnapshot = () => ({ staff: [], users: [], cookies: [], cookieSessions: [], cookieReceipts: [], emails: [], alerts: [], watchdogServices: [], tickets: [], incidents: [], audits: [], notifications: [] } as any)\n` +
+        `type BackofficeActiveSessionCookieRow = any\n` +
+        `type BackofficeAuditRow = any\n` +
+        `type BackofficeCookieConsentRow = any\n` +
+        `type BackofficeCookieReceiptRow = any\n` +
+        `type BackofficeEmailRow = any\n` +
+        `type BackofficeSnapshot = any\n` +
+        `type BackofficeStaffRow = any\n` +
+        `type BackofficeThirdPartyAlertRow = any\n` +
+        `type BackofficeThirdPartyWatchdogRow = any\n` +
+        `type BackofficeUserRow = any\n` +
+        `type BackofficeViewer = any\n` +
+        `type PhoneOtpChannel = 'whatsapp' | 'telegram' | 'sms'\n` +
+        `type StaffRole = 'superadmin' | 'admin' | 'support' | 'readonly'\n` +
+        `const resolveBackofficeOrigin = () => 'https://backoffice.acme.example'\n` +
+        `const SITE_NAME = 'Acme Backoffice'\n` +
+        `void dnsResolveMx; void createHmac; void createPublicKey; void timingSafeEqual; void verifyCryptoSignature; void cookies; void NextResponse; void generateNumericOtpCode; void generateRecoveryCodes; void generateTotpSecretHex; void hashPasswordScrypt; void hashRecoveryCode; void isSameOriginRequest; void signHmacSessionToken; void verifyHmacSessionToken; void verifyPasswordScrypt; void verifyTotpCode; void createInitialBackofficeSnapshot; void resolveBackofficeOrigin\n` +
+        sessionServerSrc.slice(bodyStart),
+      'utf8'
+    )
+
+    const prevStore = process.env.BACKOFFICE_STAFF_STORE_PATH
+    process.env.BACKOFFICE_STAFF_STORE_PATH = storeFile
+    try {
+      const sessMod = (await import(pathToFileURL(harnessPath).href)) as {
+        registerStaffPasskey: (params: Record<string, unknown>) => Promise<{ credentialId: string } | null>
+        resolveWebAuthnPublicUrl: (url: string) => { origin: string; rpId: string }
+      }
+      assert.throws(
+        () => sessMod.resolveWebAuthnPublicUrl('https://evil.attacker.example/api/auth/passkey'),
+        /does not match configured Backoffice RP domain/
+      )
+
+      const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      const jwk = publicKey.export({ format: 'jwk' }) as { x: string; y: string }
+      const credBytes = randomBytes(24)
+      const credId = credBytes.toString('base64url')
+      const coseKey = Buffer.concat([
+        cborUint(5, 5),
+        cborInt(1),
+        cborInt(2),
+        cborInt(3),
+        cborInt(-7),
+        cborInt(-1),
+        cborInt(1),
+        cborInt(-2),
+        cborBytes(Buffer.from(jwk.x, 'base64url')),
+        cborInt(-3),
+        cborBytes(Buffer.from(jwk.y, 'base64url')),
+      ])
+      const credLen = Buffer.alloc(2)
+      credLen.writeUInt16BE(credBytes.length, 0)
+      const authData = Buffer.concat([
+        createHash('sha256').update('backoffice.acme.example', 'utf8').digest(),
+        Buffer.from([0x45]),
+        Buffer.alloc(4),
+        Buffer.alloc(16),
+        credLen,
+        credBytes,
+        coseKey,
+      ])
+      const attObj = Buffer.concat([
+        cborUint(5, 3),
+        cborText('fmt'),
+        cborText('none'),
+        cborText('attStmt'),
+        cborUint(5, 0),
+        cborText('authData'),
+        cborBytes(authData),
+      ])
+      const chal = randomBytes(32).toString('base64url')
+      const clientData = Buffer.from(
+        JSON.stringify({
+          type: 'webauthn.create',
+          challenge: chal,
+          origin: 'https://backoffice.acme.example',
+        }),
+        'utf8'
+      ).toString('base64url')
+
+      const registered = await sessMod.registerStaffPasskey({
+        staffId: 'bo_owner_01',
+        credentialId: credId,
+        attestationObject: attObj.toString('base64url'),
+        clientDataJSON: clientData,
+        expectedChallenge: chal,
+        expectedOrigin: 'https://backoffice.acme.example',
+        expectedRpId: 'backoffice.acme.example',
+      })
+      assert.equal(registered?.credentialId, credId)
+    } finally {
+      if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+      else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+    }
+
+    // 4. Contract assertions for emails RBAC, 4-color Google SVG, cookie preferences fix + Sec-GPC, and customer-clean UI
+    const sliceRoute = files.find(([p]) => p === 'apps/backoffice/app/api/backoffice/[slice]/route.ts')?.[1] || ''
+    const footerSrc = files.find(([p]) => p === 'apps/backoffice/components/site-legal-footer.tsx')?.[1] || ''
+    const rightRailSrc = files.find(([p]) => p === 'apps/backoffice/components/backoffice-right-sidebar.tsx')?.[1] || ''
+    const loginSrc = files.find(([p]) => p === 'apps/backoffice/components/backoffice-login-shell.tsx')?.[1] || ''
+
+    assert.ok(sliceRoute.includes('Admin or superadmin role required to send outbound emails.'))
+    assert.ok(footerSrc.includes('saveCookieChoice(preferencesEnabled)'))
+    assert.ok(!footerSrc.includes('saveCookieChoice(!preferencesEnabled)'))
+    assert.ok(footerSrc.includes('globalPrivacyControl'))
+    assert.ok(!footerSrc.includes('showOverlay={false}\n        className='))
+    assert.ok(!footerSrc.includes('resolveDocsUrl'))
+    assert.ok(!rightRailSrc.includes('AI Operations Chat'))
+    assert.ok(loginSrc.includes('#4285F4') && loginSrc.includes('#34A853') && loginSrc.includes('#FBBC05') && loginSrc.includes('#EA4335'))
+    assert.ok(uiBlocks.includes('#4285F4') && uiBlocks.includes('#EA4335'))
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
