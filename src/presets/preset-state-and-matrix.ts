@@ -1154,57 +1154,44 @@ export function buildVercelEnvSubdomainHost(
  * - Vercel (`vercel`): uses deterministic `<slug>.vercel.app`, `<slug>-dev.vercel.app`, `<slug>-stg.vercel.app`, `<slug>-hot.vercel.app`
  *   with native wildcard TLS, ephemeral `stg`/`hot` alias teardown, & default `noindex` SEO shield until a custom domain is attached.
  */
+export interface ZeroDomainFallbackOptions {
+  deploymentTarget: 'vercel' | 'coolify' | 'mau' | 'none'
+  projectSlug?: string
+  vpsPublicIpv4?: string
+  hasBackend?: boolean
+}
+export interface LegacyCliZeroDomainOptions {
+  target?: 'vercel' | 'coolify' | 'mau' | 'none'
+  hasBackend?: boolean
+  sslipBaseIp?: string
+}
+
 export function resolveZeroDomainFallbackPreview(
   input: Partial<EggyCreateDomainSubdomainConfig>,
-  options: {
-    deploymentTarget: 'vercel' | 'coolify' | 'mau' | 'none'
-    projectSlug?: string
-    vpsPublicIpv4?: string
-    hasBackend?: boolean
-  }
+  options: ZeroDomainFallbackOptions
 ): ResolvedZeroDomainFallback | null
 export function resolveZeroDomainFallbackPreview(
   repoSlug: string,
   input?: Partial<EggyCreateDomainSubdomainConfig>,
-  options?: {
-    target?: 'vercel' | 'coolify' | 'mau' | 'none'
-    hasBackend?: boolean
-    sslipBaseIp?: string
-  }
+  options?: LegacyCliZeroDomainOptions
 ): ResolvedZeroDomainFallback | null
 export function resolveZeroDomainFallbackPreview(
   inputOrSlug: Partial<EggyCreateDomainSubdomainConfig> | string,
-  optionsOrInput?:
-    | {
-        deploymentTarget: 'vercel' | 'coolify' | 'mau' | 'none'
-        projectSlug?: string
-        vpsPublicIpv4?: string
-        hasBackend?: boolean
-      }
-    | Partial<EggyCreateDomainSubdomainConfig>,
-  legacyCliOptions?: {
-    target?: 'vercel' | 'coolify' | 'mau' | 'none'
-    hasBackend?: boolean
-    sslipBaseIp?: string
-  }
+  optionsOrInput?: ZeroDomainFallbackOptions | Partial<EggyCreateDomainSubdomainConfig>,
+  legacyCliOptions?: LegacyCliZeroDomainOptions
 ): ResolvedZeroDomainFallback | null {
-  const isLegacyThreeArg = typeof inputOrSlug === 'string'
-  const input: Partial<EggyCreateDomainSubdomainConfig> = isLegacyThreeArg
+  const isLegacy = typeof inputOrSlug === 'string'
+  const input: Partial<EggyCreateDomainSubdomainConfig> = isLegacy
     ? ((optionsOrInput as Partial<EggyCreateDomainSubdomainConfig> | undefined) ?? {})
     : inputOrSlug
-  const options = isLegacyThreeArg
+  const options: ZeroDomainFallbackOptions = isLegacy
     ? {
         deploymentTarget: legacyCliOptions?.target ?? 'vercel',
         projectSlug: inputOrSlug,
         vpsPublicIpv4: (legacyCliOptions?.sslipBaseIp || '203.0.113.10').replace(/-/g, '.'),
         hasBackend: legacyCliOptions?.hasBackend,
       }
-    : (optionsOrInput as {
-        deploymentTarget: 'vercel' | 'coolify' | 'mau' | 'none'
-        projectSlug?: string
-        vpsPublicIpv4?: string
-        hasBackend?: boolean
-      })
+    : (optionsOrInput as ZeroDomainFallbackOptions)
 
   if (String(input.rootDomain ?? '').trim().length > 0) {
     return null
@@ -1448,24 +1435,22 @@ export function parsePaymentGatewaysCsv(raw: string): EggyCreatePaymentGatewayId
   return out
 }
 
+const PROGRAMMING_LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
+  ts: 'typescript',
+  js: 'javascript',
+  golang: 'go',
+  'c#': 'csharp',
+  dotnet: 'csharp',
+  'c++': 'cpp',
+  c: 'cpp',
+}
+
 export function parseProgrammingLanguagesCsv(raw: string): EggyCreateProgrammingLanguageId[] {
   const trimmed = String(raw ?? '').trim().toLowerCase()
   if (!trimmed) return ['typescript']
-  const items = trimmed.split(',').map((x) => x.trim()).filter(Boolean)
   const out: EggyCreateProgrammingLanguageId[] = []
-  for (const item of items) {
-    const alias =
-      item === 'ts'
-        ? 'typescript'
-        : item === 'js'
-          ? 'javascript'
-          : item === 'golang'
-            ? 'go'
-            : item === 'c#' || item === 'dotnet'
-              ? 'csharp'
-              : item === 'c++' || item === 'c'
-                ? 'cpp'
-                : item
+  for (const item of trimmed.split(',').map((x) => x.trim()).filter(Boolean)) {
+    const alias = PROGRAMMING_LANGUAGE_ALIASES[item] ?? item
     if (!(CREATE_PROGRAMMING_LANGUAGES as readonly string[]).includes(alias)) {
       throw new GitOpsError(
         `Invalid programming language '${item}'. Allowed built-in languages: ${CREATE_PROGRAMMING_LANGUAGES.join(', ')} (use --custom-languages for arbitrary language labels).`
@@ -1479,48 +1464,24 @@ export function parseProgrammingLanguagesCsv(raw: string): EggyCreateProgramming
 
 export function parseSurfacesCsv(raw: string): EggyCreateSurfaceSelection {
   const trimmed = String(raw ?? '').trim().toLowerCase()
-  if (!trimmed || trimmed === 'none') {
-    return {
-      landingPage: false,
-      authPages: false,
-      dashboard: false,
-      profile: false,
-      cookieDialog: false,
-      backoffice: false,
-    }
-  }
-  if (trimmed === 'all') {
-    return {
-      landingPage: true,
-      authPages: true,
-      dashboard: true,
-      profile: true,
-      cookieDialog: true,
-      backoffice: true,
-    }
-  }
+  const fill = trimmed === 'all'
   const out: EggyCreateSurfaceSelection = {
-    landingPage: false,
-    authPages: false,
-    dashboard: false,
-    profile: false,
-    cookieDialog: false,
-    backoffice: false,
+    landingPage: fill,
+    authPages: fill,
+    dashboard: fill,
+    profile: fill,
+    cookieDialog: fill,
+    backoffice: fill,
   }
+  if (!trimmed || trimmed === 'none' || fill) return out
   for (const part of trimmed.split(',').map((s) => s.trim()).filter(Boolean)) {
-    if (part === 'landing' || part === 'landing-page' || part === 'landingpage') {
-      out.landingPage = true
-    } else if (part === 'auth' || part === 'auth-pages' || part === 'authpages') {
-      out.authPages = true
-    } else if (part === 'dashboard') {
-      out.dashboard = true
-    } else if (part === 'profile') {
-      out.profile = true
-    } else if (part === 'cookie' || part === 'cookie-dialog' || part === 'cookiedialog') {
-      out.cookieDialog = true
-    } else if (part === 'backoffice' || part === 'admin') {
-      out.backoffice = true
-    } else {
+    if (part === 'landing' || part === 'landing-page' || part === 'landingpage') out.landingPage = true
+    else if (part === 'auth' || part === 'auth-pages' || part === 'authpages') out.authPages = true
+    else if (part === 'dashboard') out.dashboard = true
+    else if (part === 'profile') out.profile = true
+    else if (part === 'cookie' || part === 'cookie-dialog' || part === 'cookiedialog') out.cookieDialog = true
+    else if (part === 'backoffice' || part === 'admin') out.backoffice = true
+    else {
       throw new GitOpsError(
         `Invalid --surfaces entry '${part}'. Allowed surfaces: landing, auth, dashboard, profile, cookie-dialog, backoffice (or 'all' / 'none').`
       )
