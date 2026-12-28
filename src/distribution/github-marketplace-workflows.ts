@@ -2121,7 +2121,6 @@ export function buildFourStageGitHubMarketplaceReleaseWorkflowYaml(params: {
 on:
   push:
     branches:
-      - ${JSON.stringify(safeMainBranch)}
       - ${JSON.stringify(safeDevBranch)}
       - "release/**"
       - "!release/v0.0.1"
@@ -2174,7 +2173,7 @@ jobs:
   verified-signed-release-and-package:
     name: Mint Verified Signed Tags, Attest SLSA + Cosign Package, & Prepare Marketplace Listing
     needs: [marketplace-readiness-gate]
-    if: github.event_name == 'release' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_name == ${yamlSingleQuotedMain}) || (github.event_name == 'push' && (startsWith(github.ref_name, 'release/') || startsWith(github.ref_name, 'hotfix/')))
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref_name == ${yamlSingleQuotedMain}) || (github.event_name == 'push' && (startsWith(github.ref_name, 'release/') || startsWith(github.ref_name, 'hotfix/')))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -2296,51 +2295,75 @@ jobs:
               return true;
             }
 
+            async function inspectTagRefState(repoFull, tagName, expectedCommitSha) {
+              const refRes = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
+              if (!refRes.ok) {
+                return { exists: false, matchesCommit: false, verifiedAnnotated: false, resolvedCommitSha: "" };
+              }
+              let resolvedCommitSha = refRes.json?.object?.sha || "";
+              let resolvedType = refRes.json?.object?.type || "";
+              let wasAnnotated = false;
+              let allAnnotatedVerified = true;
+              while (resolvedType === "tag" && resolvedCommitSha) {
+                wasAnnotated = true;
+                const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedCommitSha));
+                if (!tagObj.ok) {
+                  throw new Error("Failed to resolve annotated tag " + tagName + " (HTTP " + tagObj.status + ")");
+                }
+                if (tagObj.json?.verification?.verified !== true) {
+                  allAnnotatedVerified = false;
+                }
+                resolvedCommitSha = tagObj.json?.object?.sha || "";
+                resolvedType = tagObj.json?.object?.type || "";
+              }
+              return {
+                exists: true,
+                matchesCommit: Boolean(resolvedCommitSha && resolvedCommitSha === expectedCommitSha),
+                verifiedAnnotated: Boolean(wasAnnotated && allAnnotatedVerified && resolvedCommitSha === expectedCommitSha),
+                resolvedCommitSha,
+              };
+            }
+
             async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha, message, floatingTags) {
               const requireCloud = process.env.REQUIRE_CLOUD_SIGN === "true";
-              const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
-              if (existingRef.ok) {
-                let resolvedCommitSha = existingRef.json?.object?.sha || "";
-                let resolvedType = existingRef.json?.object?.type || "";
-                let wasAnnotated = false;
-                let verifiedAnnotated = false;
-                while (resolvedType === "tag" && resolvedCommitSha) {
-                  wasAnnotated = true;
-                  const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedCommitSha));
-                  if (!tagObj.ok) {
-                    throw new Error("Failed to resolve annotated tag " + tagName + " (HTTP " + tagObj.status + ")");
-                  }
-                  if (tagObj.json?.verification?.verified === true) {
-                    verifiedAnnotated = true;
-                  }
-                  resolvedCommitSha = tagObj.json?.object?.sha || "";
-                  resolvedType = tagObj.json?.object?.type || "";
-                }
-                if (!resolvedCommitSha || resolvedCommitSha !== commitSha) {
-                  throw new Error("Immutable release tag " + tagName + " already points to " + (resolvedCommitSha || "unknown") + " instead of " + commitSha);
-                }
-                if (wasAnnotated && verifiedAnnotated) {
-                  return { commitSha: resolvedCommitSha, cloudSigned: false, verified: true, signingMode: "verified-annotated-tag" };
-                }
+              const targetState = await inspectTagRefState(repoFull, tagName, commitSha);
+              if (targetState.exists && !targetState.matchesCommit) {
+                throw new Error("Immutable release tag " + tagName + " already points to " + (targetState.resolvedCommitSha || "unknown") + " instead of " + commitSha);
               }
-              const eligibleMainBranchRun = process.env.EVENT_NAME !== "release" && process.env.REF_NAME === process.env.MAIN_BRANCH;
-              if (eligibleMainBranchRun || requireCloud) {
+              const floatingStates = await Promise.all(
+                floatingTags.map((ft) => inspectTagRefState(repoFull, ft, commitSha))
+              );
+              const allVerifiedAndCurrent =
+                targetState.verifiedAnnotated && floatingStates.every((st) => st.verifiedAnnotated);
+              if (allVerifiedAndCurrent) {
+                return { commitSha, skipFloatingFallback: true, verified: true, signingMode: "verified-annotated-tag" };
+              }
+              const eligibleDispatchOnMain =
+                process.env.EVENT_NAME === "workflow_dispatch" && process.env.REF_NAME === process.env.MAIN_BRANCH;
+              if (eligibleDispatchOnMain || requireCloud) {
                 const cloudSigned = await tryCloudSignReleaseTagsViaOidc(tagName, commitSha, message, floatingTags);
                 if (cloudSigned) {
-                  return { commitSha, cloudSigned: true, verified: true, signingMode: "cloud-signed-annotated" };
+                  const postTarget = await inspectTagRefState(repoFull, tagName, commitSha);
+                  const postFloating = await Promise.all(
+                    floatingTags.map((ft) => inspectTagRefState(repoFull, ft, commitSha))
+                  );
+                  if (!postTarget.verifiedAnnotated || !postFloating.every((st) => st.verifiedAnnotated)) {
+                    throw new Error("Cloud tag signing did not leave " + [tagName, ...floatingTags].join(", ") + " verified at " + commitSha + ".");
+                  }
+                  return { commitSha, skipFloatingFallback: true, verified: true, signingMode: "cloud-signed-annotated" };
                 }
               }
               if (requireCloud) {
-                throw new Error("Required cloud-signed annotated tag " + tagName + " was not verified. Run .github/workflows/release.yml on " + process.env.MAIN_BRANCH + " first.");
+                throw new Error("Required cloud-signed annotated tags (" + [tagName, ...floatingTags].join(", ") + ") were not verified at " + commitSha + ". Run .github/workflows/release.yml on " + process.env.MAIN_BRANCH + " first.");
               }
-              if (!existingRef.ok) {
+              if (!targetState.exists) {
                 const createdRef = await ghApi("repos/" + repoFull + "/git/refs", "POST", {
                   ref: "refs/tags/" + tagName,
                   sha: commitSha,
                 });
                 if (!createdRef.ok) throw new Error("Failed to create tag ref " + tagName + " (HTTP " + createdRef.status + ")");
               }
-              return { commitSha, cloudSigned: false, verified: false, signingMode: "github-ref-fallback" };
+              return { commitSha, skipFloatingFallback: false, verified: false, signingMode: "github-ref-fallback" };
             }
 
             async function syncFloatingAnnotatedTagIfNeeded(repoFull, tagName, commitSha) {
@@ -2422,9 +2445,12 @@ jobs:
                 );
                 signingMode = tagResult.signingMode || "github-ref-fallback";
                 tagVerified = tagResult.verified ? "true" : "false";
-                if (floatingTags.length > 0) {
+                if (!tagResult.skipFloatingFallback && floatingTags.length > 0) {
                   for (const floatingTag of floatingTags) {
-                    await syncFloatingAnnotatedTagIfNeeded(repoFull, floatingTag, commitSha);
+                    const ftState = await inspectTagRefState(repoFull, floatingTag, commitSha);
+                    if (!ftState.verifiedAnnotated) {
+                      await syncFloatingAnnotatedTagIfNeeded(repoFull, floatingTag, commitSha);
+                    }
                   }
                 }
                 if (!releaseId) {
@@ -2546,7 +2572,7 @@ jobs:
           '
 
       - name: Publish Attested Package to GitHub Packages (@${cleanOwner}/${cleanRepo})
-        if: ${cfg.publishSignedGitHubPackage ? "steps.signed_tag.outputs.tag_name != '' && (vars.EGGY_REQUIRE_CLOUD_SIGNED_TAGS != 'true' || steps.signed_tag.outputs.tag_verified == 'true')" : 'false'}
+        if: ${cfg.publishSignedGitHubPackage ? "steps.signed_tag.outputs.tag_name != '' && (steps.signed_tag.outputs.stage != 'prod' || vars.EGGY_REQUIRE_CLOUD_SIGNED_TAGS != 'true' || steps.signed_tag.outputs.tag_verified == 'true')" : 'false'}
         env:
           GH_PKG_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           CLEAN_VER: \${{ steps.signed_tag.outputs.clean_version }}
@@ -2597,9 +2623,9 @@ jobs:
           TAG_VERIFIED: \${{ steps.signed_tag.outputs.tag_verified }}
           REPO_FULL: \${{ github.repository }}
         run: |
-          TAG_STATUS_LABEL="GitHub Ref Fallback (\`\${SIGNING_MODE}\` — mint verified annotated tags via .github/workflows/release.yml)"
+          TAG_STATUS_LABEL="GitHub Ref Fallback (\${SIGNING_MODE} — mint verified annotated tags via .github/workflows/release.yml)"
           if [ "$TAG_VERIFIED" = "true" ]; then
-            TAG_STATUS_LABEL="Verified Annotated Tag (\`\${SIGNING_MODE}\`)"
+            TAG_STATUS_LABEL="Verified Annotated Tag (\${SIGNING_MODE})"
           fi
           {
             echo "## GitHub Marketplace Release (\`\${TAG_NAME}\` • \`\${STAGE_NAME}\`)"
