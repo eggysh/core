@@ -2121,6 +2121,7 @@ export function buildFourStageGitHubMarketplaceReleaseWorkflowYaml(params: {
 on:
   push:
     branches:
+      - ${JSON.stringify(safeMainBranch)}
       - ${JSON.stringify(safeDevBranch)}
       - "release/**"
       - "!release/v0.0.1"
@@ -2173,7 +2174,7 @@ jobs:
   verified-signed-release-and-package:
     name: Mint Verified Signed Tags, Attest SLSA + Cosign Package, & Prepare Marketplace Listing
     needs: [marketplace-readiness-gate]
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref_name == ${yamlSingleQuotedMain}) || (github.event_name == 'push' && (startsWith(github.ref_name, 'release/') || startsWith(github.ref_name, 'hotfix/')))
+    if: github.event_name == 'release' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_name == ${yamlSingleQuotedMain}) || (github.event_name == 'push' && (startsWith(github.ref_name, 'release/') || startsWith(github.ref_name, 'hotfix/')))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -2242,7 +2243,11 @@ jobs:
                 if (requireCloud) throw new Error("Cloud tag signing requires GitHub Actions OIDC id-token: write.");
                 return false;
               }
-              const brokerOrigin = new URL(process.env.BROKER_URL || "https://api.eggy.sh").origin;
+              const brokerUrl = new URL(process.env.BROKER_URL || "https://api.eggy.sh");
+              if (brokerUrl.protocol !== "https:") {
+                throw new Error("Cloud tag signing broker URL must use HTTPS.");
+              }
+              const brokerOrigin = brokerUrl.origin;
               const oidcUrl = new URL(reqUrl);
               oidcUrl.searchParams.set("audience", brokerOrigin);
               const oidcRes = await fetch(oidcUrl, {
@@ -2256,7 +2261,12 @@ jobs:
               }
               const oidcJson = await oidcRes.json();
               const jwt = typeof oidcJson?.value === "string" ? oidcJson.value.trim() : "";
-              if (!jwt) return false;
+              if (!jwt) {
+                if (requireCloud) {
+                  throw new Error("OIDC response did not include a usable token for required cloud tag signing.");
+                }
+                return false;
+              }
               console.log("::add-mask::" + jwt);
               const signRes = await fetch(new URL("/api/tag-sign", brokerOrigin), {
                 method: "POST",
@@ -2287,16 +2297,21 @@ jobs:
             }
 
             async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha, message, floatingTags) {
-              const cloudSigned = await tryCloudSignReleaseTagsViaOidc(tagName, commitSha, message, floatingTags);
-              if (cloudSigned) return { commitSha, cloudSigned: true };
+              const requireCloud = process.env.REQUIRE_CLOUD_SIGN === "true";
               const existingRef = await ghApi("repos/" + repoFull + "/git/ref/tags/" + encodeURIComponent(tagName));
               if (existingRef.ok) {
                 let resolvedCommitSha = existingRef.json?.object?.sha || "";
                 let resolvedType = existingRef.json?.object?.type || "";
+                let wasAnnotated = false;
+                let verifiedAnnotated = false;
                 while (resolvedType === "tag" && resolvedCommitSha) {
+                  wasAnnotated = true;
                   const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedCommitSha));
                   if (!tagObj.ok) {
                     throw new Error("Failed to resolve annotated tag " + tagName + " (HTTP " + tagObj.status + ")");
+                  }
+                  if (tagObj.json?.verification?.verified === true) {
+                    verifiedAnnotated = true;
                   }
                   resolvedCommitSha = tagObj.json?.object?.sha || "";
                   resolvedType = tagObj.json?.object?.type || "";
@@ -2304,14 +2319,28 @@ jobs:
                 if (!resolvedCommitSha || resolvedCommitSha !== commitSha) {
                   throw new Error("Immutable release tag " + tagName + " already points to " + (resolvedCommitSha || "unknown") + " instead of " + commitSha);
                 }
-                return { commitSha: resolvedCommitSha, cloudSigned: false };
+                if (wasAnnotated && verifiedAnnotated) {
+                  return { commitSha: resolvedCommitSha, cloudSigned: false, verified: true, signingMode: "verified-annotated-tag" };
+                }
               }
-              const createdRef = await ghApi("repos/" + repoFull + "/git/refs", "POST", {
-                ref: "refs/tags/" + tagName,
-                sha: commitSha,
-              });
-              if (!createdRef.ok) throw new Error("Failed to create GitHub-verified tag ref " + tagName + " (HTTP " + createdRef.status + ")");
-              return { commitSha, cloudSigned: false };
+              const eligibleMainBranchRun = process.env.EVENT_NAME !== "release" && process.env.REF_NAME === process.env.MAIN_BRANCH;
+              if (eligibleMainBranchRun || requireCloud) {
+                const cloudSigned = await tryCloudSignReleaseTagsViaOidc(tagName, commitSha, message, floatingTags);
+                if (cloudSigned) {
+                  return { commitSha, cloudSigned: true, verified: true, signingMode: "cloud-signed-annotated" };
+                }
+              }
+              if (requireCloud) {
+                throw new Error("Required cloud-signed annotated tag " + tagName + " was not verified. Run .github/workflows/release.yml on " + process.env.MAIN_BRANCH + " first.");
+              }
+              if (!existingRef.ok) {
+                const createdRef = await ghApi("repos/" + repoFull + "/git/refs", "POST", {
+                  ref: "refs/tags/" + tagName,
+                  sha: commitSha,
+                });
+                if (!createdRef.ok) throw new Error("Failed to create tag ref " + tagName + " (HTTP " + createdRef.status + ")");
+              }
+              return { commitSha, cloudSigned: false, verified: false, signingMode: "github-ref-fallback" };
             }
 
             async function syncFloatingAnnotatedTagIfNeeded(repoFull, tagName, commitSha) {
@@ -2373,6 +2402,8 @@ jobs:
 
               const cleanVersion = targetTag.replace(/^v/, "");
               let releaseId = (process.env.RELEASE_EVENT_ID || "").trim();
+              let signingMode = stage === "prod" ? "github-ref-fallback" : "non-prod-stage";
+              let tagVerified = "false";
 
               if (stage === "prod") {
                 const floatingTags = [];
@@ -2389,7 +2420,9 @@ jobs:
                   "Verified Signed Release " + targetTag + " (prod)",
                   floatingTags
                 );
-                if (!tagResult.cloudSigned && floatingTags.length > 0) {
+                signingMode = tagResult.signingMode || "github-ref-fallback";
+                tagVerified = tagResult.verified ? "true" : "false";
+                if (floatingTags.length > 0) {
                   for (const floatingTag of floatingTags) {
                     await syncFloatingAnnotatedTagIfNeeded(repoFull, floatingTag, commitSha);
                   }
@@ -2399,12 +2432,15 @@ jobs:
                   if (relCheck.ok && relCheck.json?.id) {
                     releaseId = String(relCheck.json.id);
                   } else {
+                    const integrityLine = tagVerified === "true"
+                      ? "Verified Annotated Tag (" + signingMode + ") + SLSA v1.0 Provenance + Keyless Sigstore Cosign OIDC"
+                      : "GitHub Tag Ref Fallback (" + signingMode + ") + SLSA v1.0 Provenance + Keyless Sigstore Cosign OIDC";
                     const createdRel = await ghApi("repos/" + repoFull + "/releases", "POST", {
                       tag_name: targetTag,
                       name: targetTag,
                       generate_release_notes: true,
                       prerelease: cleanVersion.includes("-"),
-                      body: "### GitHub Marketplace Verified Signed Release (" + targetTag + ")\\n- **Primary Category**: " + process.env.PRIMARY_CATEGORY + "\\n- **Secondary Category**: " + process.env.SECONDARY_CATEGORY + "\\n- **Supply-Chain Integrity**: GitHub Verified Annotated Tag + SLSA v1.0 Provenance + Keyless Sigstore Cosign OIDC\\n",
+                      body: "### GitHub Marketplace Release (" + targetTag + ")\\n- **Primary Category**: " + process.env.PRIMARY_CATEGORY + "\\n- **Secondary Category**: " + process.env.SECONDARY_CATEGORY + "\\n- **Supply-Chain Integrity**: " + integrityLine + "\\n",
                     });
                     if (createdRel.ok && createdRel.json?.id) {
                       releaseId = String(createdRel.json.id);
@@ -2419,6 +2455,8 @@ jobs:
                 "tag_name=" + targetTag,
                 "clean_version=" + cleanVersion,
                 "release_id=" + releaseId,
+                "signing_mode=" + signingMode,
+                "tag_verified=" + tagVerified,
               ].join("\\n") + "\\n";
               fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
             })().catch((err) => {
@@ -2469,7 +2507,7 @@ jobs:
           cosign sign-blob --yes --bundle "dist-release/SHA256SUMS.txt.sigstore.json" "dist-release/SHA256SUMS.txt"
 
       - name: Attach Verified Signed Release Package & Sigstore Bundles to GitHub Release
-        if: steps.signed_tag.outputs.release_id != ''
+        if: steps.signed_tag.outputs.release_id != '' && (vars.EGGY_REQUIRE_CLOUD_SIGNED_TAGS != 'true' || steps.signed_tag.outputs.tag_verified == 'true')
         env:
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           REPO_FULL: \${{ github.repository }}
@@ -2508,7 +2546,7 @@ jobs:
           '
 
       - name: Publish Attested Package to GitHub Packages (@${cleanOwner}/${cleanRepo})
-        if: ${cfg.publishSignedGitHubPackage ? 'true' : 'false'}
+        if: ${cfg.publishSignedGitHubPackage ? "steps.signed_tag.outputs.tag_name != '' && (vars.EGGY_REQUIRE_CLOUD_SIGNED_TAGS != 'true' || steps.signed_tag.outputs.tag_verified == 'true')" : 'false'}
         env:
           GH_PKG_TOKEN: \${{ secrets.GITHUB_TOKEN }}
           CLEAN_VER: \${{ steps.signed_tag.outputs.clean_version }}
@@ -2555,11 +2593,17 @@ jobs:
         env:
           TAG_NAME: \${{ steps.signed_tag.outputs.tag_name }}
           STAGE_NAME: \${{ steps.signed_tag.outputs.stage }}
+          SIGNING_MODE: \${{ steps.signed_tag.outputs.signing_mode }}
+          TAG_VERIFIED: \${{ steps.signed_tag.outputs.tag_verified }}
           REPO_FULL: \${{ github.repository }}
         run: |
+          TAG_STATUS_LABEL="GitHub Ref Fallback (\`\${SIGNING_MODE}\` — mint verified annotated tags via .github/workflows/release.yml)"
+          if [ "$TAG_VERIFIED" = "true" ]; then
+            TAG_STATUS_LABEL="Verified Annotated Tag (\`\${SIGNING_MODE}\`)"
+          fi
           {
-            echo "## GitHub Marketplace Verified Signed Release (\`\${TAG_NAME}\` • \`\${STAGE_NAME}\`)"
-            echo "- **Verified Signed Tag**: \`\${TAG_NAME}\` (Cloud Ed25519 SSHSIG annotated tag)"
+            echo "## GitHub Marketplace Release (\`\${TAG_NAME}\` • \`\${STAGE_NAME}\`)"
+            echo "- **Tag Verification Status**: \`\${TAG_NAME}\` — \${TAG_STATUS_LABEL}"
             echo "- **Primary Marketplace Category**: **${primaryLabel}** (\`${cfg.primaryCategory}\`)"
             echo "- **Secondary Marketplace Category**: **${secondaryLabel}** (\`${cfg.secondaryCategory}\`)"
             echo "- **Marketplace Icon Asset**: \`assets/marketplace-icon.*\` (verified)"

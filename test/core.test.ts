@@ -3941,8 +3941,8 @@ test('backoffice Tailscale helpers, sensitive env classifier, 2-tier VPN module,
     assert.doesNotMatch(bootstrapScriptSource, /\/pipeline/)
     assert.doesNotMatch(bootstrapScriptSource, /pending-owner\.json/)
     assert.doesNotMatch(bootstrapScriptSource, /\.commit\.json/)
-    assert.doesNotMatch(bootstrapScriptSource, /\.mfa\.json/)
-    assert.doesNotMatch(bootstrapScriptSource, /\.webauthn\.json/)
+    assert.doesNotMatch(bootstrapScriptSource, /writeAtomic0600\([^)]*\.(?:mfa|webauthn)\.json/)
+    assert.match(bootstrapScriptSource, /STAFF_STORE_PATH\}\.webauthn\.json/)
     assert.doesNotMatch(bootstrapScriptSource, /Atomics\.wait/)
     assert.match(bootstrapScriptSource, /OWNER_BOOTSTRAP_UPSTASH_LUA/)
     assert.match(bootstrapScriptSource, /validateUpstashRestUrl/)
@@ -4313,7 +4313,7 @@ test('backoffice-scaffold documents explicit BACKOFFICE_TAILSCALE_ALLOW_CGNAT_AS
   // 8. Atomic owner reset, passkey session CAS, permanent-password fallback, single-file atomic persistence, & persisted local receipts
   assert.ok(ownerBootSrc.includes('const replacedOwnerId ='))
   assert.ok(ownerBootSrc.includes('OWNER_BOOTSTRAP_UPSTASH_LUA'))
-  assert.ok(!ownerBootSrc.includes('.webauthn.json'))
+  assert.doesNotMatch(ownerBootSrc, /writeAtomic0600\([^)]*\.webauthn\.json/)
   assert.ok(!ownerBootSrc.includes('.commit.json'))
   assert.ok(sessionServer.includes("'bo:staff:webauthn_passkeys'"))
   assert.ok(!sessionServer.includes('WEBAUTHN_STORE_PATH'))
@@ -5487,7 +5487,7 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   assert.doesNotMatch(desktopYml, /Prepared Desktop stage/)
   assert.match(desktopYml, /cargo metadata --manifest-path/)
 
-  // 5. Marketplace workflow wires /api/tag-sign OIDC cloud signing
+  // 5. Marketplace workflow wires /api/tag-sign OIDC cloud signing, fails closed when OIDC token is empty under REQUIRE_CLOUD_SIGN=true, and distinguishes signing_mode
   const mpYml = buildFourStageGitHubMarketplaceReleaseWorkflowYaml({
     hasGitHubApp: false,
     hasGitHubAction: true,
@@ -5499,6 +5499,23 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   })
   assert.match(mpYml, /\/api\/tag-sign/)
   assert.match(mpYml, /tryCloudSignReleaseTagsViaOidc/)
+  assert.match(mpYml, /OIDC response did not include a usable token for required cloud tag signing\./)
+  assert.match(mpYml, /signing_mode=/)
+  assert.match(mpYml, /tag_verified=/)
+
+  const boFiles = BlueprintsModule.buildRunnableBackofficeAppFiles({
+    repoName: 'acme-app',
+    brandName: 'Acme App',
+    description: 'Acme App',
+    prodOrigin: 'https://acme.example',
+    shadcn: createDefaultShadcnConfiguration(),
+  })
+  const bootScript = new Map(boFiles).get('scripts/bootstrap-backoffice-owner.mjs') ?? ''
+  const sessSrc = new Map(boFiles).get('apps/backoffice/lib/backoffice-session-server.ts') ?? ''
+  assert.doesNotMatch(bootScript, /return string\.gsub\(encoded, escapedPattern, '\[\]'\)/)
+  assert.doesNotMatch(sessSrc, /return string\.gsub\(encoded, escapedPattern, '\[\]'\)/)
+  assert.match(bootScript, /local cleaned = string\.gsub\(encoded, escapedPattern, '\[\]'\)\s+return cleaned/)
+  assert.match(sessSrc, /local cleaned = string\.gsub\(encoded, escapedPattern, '\[\]'\)\s+return cleaned/)
 
   // 6. 100% English payment gateway copy & Sentry/PostHog secret classification harmony
   for (const gw of CREATE_PAYMENT_GATEWAY_CATALOG) {

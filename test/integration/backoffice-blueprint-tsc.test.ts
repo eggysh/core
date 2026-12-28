@@ -377,6 +377,64 @@ ${dynamicModDecls}
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
     }
 
+    // 3b. Legacy .webauthn.json sidecar one-way migration into unified STAFF_STORE_PATH snapshot
+    const legacyStoreFile = join(tmpDir, '.eggy-legacy-staff.json')
+    writeFileSync(
+      legacyStoreFile,
+      JSON.stringify({
+        staff: [
+          {
+            id: 'bo_owner_01',
+            name: 'Owner',
+            username: 'owner',
+            email: 'owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$00$11',
+            mustChangePassword: false,
+            totpEnabled: true,
+            totpIssuer: 'Acme',
+            totpSecretHex: '0123456789abcdef0123456789abcdef01234567',
+            recoveryCodeHashes: [],
+            passkeys: [],
+            phoneE164: '',
+            verifiedPhoneChannels: [],
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+      }),
+      'utf8'
+    )
+    writeFileSync(
+      `${legacyStoreFile}.webauthn.json`,
+      JSON.stringify({
+        bo_owner_01: [
+          {
+            id: 'pk_legacy01',
+            label: 'Legacy Sidecar Key',
+            createdAt: '2026-01-02T00:00:00.000Z',
+            credentialId: 'legacy_cred_base64url_01',
+            publicKeySpkiBase64: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1111111111111111111111111111111111111111111111111111111111111111',
+            signCount: 3,
+          },
+        ],
+      }),
+      'utf8'
+    )
+    process.env.BACKOFFICE_STAFF_STORE_PATH = legacyStoreFile
+    try {
+      const legacyMod = (await import(`${pathToFileURL(harnessPath).href}?legacy=1`)) as {
+        ensureStaffStateHydrated: () => Promise<void>
+        listPasskeyAllowCredentials: (identifier?: string) => Array<{ id: string; type: 'public-key' }>
+      }
+      await legacyMod.ensureStaffStateHydrated()
+      const migratedCreds = legacyMod.listPasskeyAllowCredentials('owner@acme.example')
+      assert.deepEqual(migratedCreds.map((c) => c.id), ['legacy_cred_base64url_01'])
+    } finally {
+      if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+      else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+    }
+
     // 4. Contract assertions for emails RBAC, 4-color Google SVG, cookie preferences fix + Sec-GPC, and customer-clean UI
     const sliceRoute = files.find(([p]) => p === 'apps/backoffice/app/api/backoffice/[slice]/route.ts')?.[1] || ''
     const footerSrc = files.find(([p]) => p === 'apps/backoffice/components/site-legal-footer.tsx')?.[1] || ''
