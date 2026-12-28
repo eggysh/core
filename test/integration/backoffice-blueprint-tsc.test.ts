@@ -377,7 +377,45 @@ ${dynamicModDecls}
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
     }
 
-    // 3b. Legacy .webauthn.json sidecar one-way migration into unified STAFF_STORE_PATH snapshot
+    // 3b. Legacy .webauthn.json sidecar one-way migration, sidecar-only TDZ safety, legacy array distinct IDs, & fail-closed corrupted sidecar guard
+    const sidecarOnlyFile = join(tmpDir, '.eggy-sidecar-only-staff.json')
+    writeFileSync(`${sidecarOnlyFile}.webauthn.json`, '{}', 'utf8')
+    process.env.BACKOFFICE_STAFF_STORE_PATH = sidecarOnlyFile
+    try {
+      const sidecarOnlyMod = (await import(`${pathToFileURL(harnessPath).href}?sidecarOnly=1`)) as {
+        ensureStaffStateHydrated: () => Promise<void>
+      }
+      await sidecarOnlyMod.ensureStaffStateHydrated()
+    } finally {
+      if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+      else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+    }
+
+    const legacyArrayFile = join(tmpDir, '.eggy-legacy-array-staff.json')
+    writeFileSync(
+      legacyArrayFile,
+      JSON.stringify([
+        { email: 'owner@acme.example', role: 'superadmin', passwordHash: 'scrypt$16384$8$1$00$11' },
+        { email: 'support@acme.example', role: 'support', passwordHash: 'scrypt$16384$8$1$00$22' },
+      ]),
+      'utf8'
+    )
+    process.env.BACKOFFICE_STAFF_STORE_PATH = legacyArrayFile
+    try {
+      const legacyArrMod = (await import(`${pathToFileURL(harnessPath).href}?legacyArr=1`)) as {
+        ensureStaffStateHydrated: () => Promise<void>
+        getStaffAccountRecord: (idOrEmail?: string) => { id: string } | null
+      }
+      await legacyArrMod.ensureStaffStateHydrated()
+      const ownerRec = legacyArrMod.getStaffAccountRecord('owner@acme.example')
+      const supportRec = legacyArrMod.getStaffAccountRecord('support@acme.example')
+      assert.equal(ownerRec?.id, 'bo_staff_1')
+      assert.equal(supportRec?.id, 'bo_staff_2')
+    } finally {
+      if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+      else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+    }
+
     const legacyStoreFile = join(tmpDir, '.eggy-legacy-staff.json')
     writeFileSync(
       legacyStoreFile,
@@ -430,6 +468,47 @@ ${dynamicModDecls}
       await legacyMod.ensureStaffStateHydrated()
       const migratedCreds = legacyMod.listPasskeyAllowCredentials('owner@acme.example')
       assert.deepEqual(migratedCreds.map((c) => c.id), ['legacy_cred_base64url_01'])
+    } finally {
+      if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
+      else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+    }
+
+    const corruptMfaFile = join(tmpDir, '.eggy-corrupt-mfa-staff.json')
+    writeFileSync(
+      corruptMfaFile,
+      JSON.stringify({
+        staff: [
+          {
+            id: 'bo_owner_01',
+            email: 'owner@acme.example',
+            role: 'superadmin',
+            passwordHash: 'scrypt$16384$8$1$00$11',
+          },
+        ],
+      }),
+      'utf8'
+    )
+    writeFileSync(`${corruptMfaFile}.mfa.json`, '{corrupt-mfa', 'utf8')
+    process.env.BACKOFFICE_STAFF_STORE_PATH = corruptMfaFile
+    try {
+      const corruptMod = (await import(`${pathToFileURL(harnessPath).href}?corruptMfa=1`)) as {
+        inviteStaffMember: (
+          input: { name: string; email: string; role: string },
+          actorEmail: string,
+          actorRole?: string
+        ) => Promise<unknown>
+      }
+      await assert.rejects(
+        () =>
+          corruptMod.inviteStaffMember(
+            { name: 'Analyst', email: 'analyst@acme.example', role: 'readonly' },
+            'owner@acme.example',
+            'superadmin'
+          ),
+        /Unable to read legacy Backoffice MFA replay sidecar/
+      )
+      const untouchedRaw = JSON.parse(execFileSync(process.execPath, ['-e', `process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(corruptMfaFile)}, 'utf8'))`], { encoding: 'utf8' })) as Record<string, unknown>
+      assert.equal(untouchedRaw.consumedMfaChallenges, undefined)
     } finally {
       if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore

@@ -4487,6 +4487,22 @@ test('bootstrap-backoffice-owner.mjs enforces anti-SSRF Upstash validation, exec
       )
     }
     assert.equal(evalRequests.length, 0, 'SSRF-rejected Upstash URLs must never contact network')
+    await assert.rejects(
+      () =>
+        execFileAsync(process.execPath, [scriptPath, '--email', 'owner@acme.example'], {
+          cwd: bootDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            EGGY_ALLOW_LOOPBACK_UPSTASH_FOR_TESTS: '1',
+            UPSTASH_REDIS_REST_URL: upstashUrl,
+            UPSTASH_REDIS_REST_TOKEN: 'tok_test',
+            RESEND_API_KEY: '',
+          },
+        }),
+      /pass --production to bootstrap Upstash Redis/
+    )
+    assert.equal(evalRequests.length, 0, 'Non-production run with Upstash configured must refuse before network call')
     assert.equal(existsSync(storePath), false)
     assert.equal(existsSync(ownerEnvPath), false)
 
@@ -5500,6 +5516,9 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   assert.match(mpYml, /\/api\/tag-sign/)
   assert.match(mpYml, /tryCloudSignReleaseTagsViaOidc/)
   assert.match(mpYml, /OIDC response did not include a usable token for required cloud tag signing\./)
+  assert.match(mpYml, /allAnnotatedVerified = false/)
+  assert.match(mpYml, /skipFloatingFallback: true/)
+  assert.doesNotMatch(mpYml, /TAG_STATUS_LABEL="[^"]*`/)
   assert.match(mpYml, /signing_mode=/)
   assert.match(mpYml, /tag_verified=/)
 
