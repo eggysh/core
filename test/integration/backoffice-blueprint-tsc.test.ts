@@ -164,8 +164,8 @@ declare module 'next/server' {
   }
 }
 declare module '@workspace/ui/components/dialog' {
-  export function Dialog(props: { open?: boolean; onOpenChange?: (open: boolean) => void; modal?: boolean; children?: any }): any
-  export function DialogContent(props: { className?: string; showOverlay?: boolean; showCloseButton?: boolean; children?: any }): any
+  export function Dialog(props: { open?: boolean; onOpenChange?: (open: boolean) => void; modal?: boolean; showOverlay?: boolean; className?: string; children?: any }): any
+  export function DialogContent(props: { className?: string; children?: any }): any
   export function DialogHeader(props: { className?: string; children?: any }): any
   export function DialogTitle(props: { className?: string; children?: any }): any
   export function DialogDescription(props: { className?: string; children?: any }): any
