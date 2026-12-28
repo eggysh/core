@@ -550,6 +550,8 @@ ${dynamicModDecls}
       JSON.stringify({
         removedStaffIds: ['bo_staff_1'],
         staff: [
+          { id: 'bo_staff_1', email: 'revoked1@acme.example', role: 'superadmin', passwordHash: 'scrypt$16384$8$1$00$99' },
+          { id: 'bo_staff_1', email: 'revoked2@acme.example', role: 'superadmin', passwordHash: 'scrypt$16384$8$1$00$98' },
           { email: 'ops1@acme.example', role: 'admin', passwordHash: 'scrypt$16384$8$1$00$11' },
           { email: 'ops2@acme.example', role: 'readonly', passwordHash: 'scrypt$16384$8$1$00$22' },
           { id: 'bo_staff_2', email: 'ops3@acme.example', role: 'support', passwordHash: 'scrypt$16384$8$1$00$33' },
@@ -563,10 +565,14 @@ ${dynamicModDecls}
         ensureStaffStateHydrated: () => Promise<void>
         getStaffAccountRecord: (idOrEmail?: string) => { id: string; email: string; role: string } | null
       }
+      assert.equal(wrappedMod.getStaffAccountRecord('revoked1@acme.example'), null)
+      assert.equal(wrappedMod.getStaffAccountRecord('revoked2@acme.example'), null)
       assert.equal(wrappedMod.getStaffAccountRecord('ops1@acme.example')?.id, 'bo_staff_3')
       assert.equal(wrappedMod.getStaffAccountRecord('ops2@acme.example')?.id, 'bo_staff_4')
       assert.equal(wrappedMod.getStaffAccountRecord('ops3@acme.example')?.id, 'bo_staff_2')
       await wrappedMod.ensureStaffStateHydrated()
+      assert.equal(wrappedMod.getStaffAccountRecord('revoked1@acme.example'), null)
+      assert.equal(wrappedMod.getStaffAccountRecord('revoked2@acme.example'), null)
       const a1 = wrappedMod.getStaffAccountRecord('ops1@acme.example')
       const a2 = wrappedMod.getStaffAccountRecord('ops2@acme.example')
       const a3 = wrappedMod.getStaffAccountRecord('ops3@acme.example')

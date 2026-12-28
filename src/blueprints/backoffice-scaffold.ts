@@ -836,13 +836,18 @@ if legacyKey and legacyKey ~= '' then
     end
     if isWrapper and type(legacyData['removedStaffIds']) == 'table' then
       for _, remId in ipairs(legacyData['removedStaffIds']) do
-        if type(remId) == 'string' and remId ~= '' then
-          redis.call('SADD', removedKey, remId)
+        if type(remId) == 'string' then
+          local trimRem = string.match(remId, '^%s*(.-)%s*$')
+          if trimRem ~= '' then redis.call('SADD', removedKey, trimRem) end
         end
       end
     end
     local legReserved = {}
-    for _, exId in ipairs(redis.call('HKEYS', accountsKey)) do legReserved[exId] = true end
+    local legPreExisting = {}
+    for _, exId in ipairs(redis.call('HKEYS', accountsKey)) do
+      legReserved[exId] = true
+      legPreExisting[exId] = true
+    end
     for _, remId in ipairs(redis.call('SMEMBERS', removedKey)) do legReserved[remId] = true end
     for _, item in ipairs(rawStaffList) do
       if type(item) == 'table' and type(item['id']) == 'string' then
@@ -855,25 +860,28 @@ if legacyKey and legacyKey ~= '' then
     for _, item in ipairs(rawStaffList) do
       if type(item) == 'table' and type(item['email']) == 'string' and item['email'] ~= '' and type(item['passwordHash']) == 'string' and item['passwordHash'] ~= '' then
         local expId = type(item['id']) == 'string' and string.match(item['id'], '^%s*(.-)%s*$') or ''
-        local chosenId = ''
-        if expId ~= '' and not legSeen[expId] then
-          chosenId = expId
-          legSeen[expId] = true
-        else
-          while legReserved['bo_staff_' .. tostring(legNext)] do legNext = legNext + 1 end
-          chosenId = 'bo_staff_' .. tostring(legNext)
-          legNext = legNext + 1
-          legReserved[chosenId] = true
-        end
-        item['id'] = chosenId
-        if type(item['role']) ~= 'string' or item['role'] == '' then item['role'] = 'superadmin' end
-        if type(item['name']) ~= 'string' or item['name'] == '' then item['name'] = 'Project Owner' end
-        if type(item['username']) ~= 'string' or item['username'] == '' then item['username'] = 'owner' end
-        if type(item['totpIssuer']) ~= 'string' or item['totpIssuer'] == '' then item['totpIssuer'] = totpIssuer end
-        if type(item['sessionVersion']) ~= 'number' or item['sessionVersion'] < 1 then item['sessionVersion'] = 1 end
-        if type(item['createdAt']) ~= 'string' or item['createdAt'] == '' then item['createdAt'] = nowIso end
-        if redis.call('SISMEMBER', removedKey, chosenId) == 0 and redis.call('HEXISTS', accountsKey, chosenId) == 0 then
-          redis.call('HSET', accountsKey, chosenId, encodeCleanOwnerRecord(item))
+        local skipItem = expId ~= '' and (redis.call('SISMEMBER', removedKey, expId) == 1 or legPreExisting[expId] == true)
+        if not skipItem then
+          local chosenId = ''
+          if expId ~= '' and not legSeen[expId] then
+            chosenId = expId
+            legSeen[expId] = true
+          else
+            while legReserved['bo_staff_' .. tostring(legNext)] do legNext = legNext + 1 end
+            chosenId = 'bo_staff_' .. tostring(legNext)
+            legNext = legNext + 1
+            legReserved[chosenId] = true
+          end
+          item['id'] = chosenId
+          if type(item['role']) ~= 'string' or item['role'] == '' then item['role'] = 'superadmin' end
+          if type(item['name']) ~= 'string' or item['name'] == '' then item['name'] = 'Project Owner' end
+          if type(item['username']) ~= 'string' or item['username'] == '' then item['username'] = 'owner' end
+          if type(item['totpIssuer']) ~= 'string' or item['totpIssuer'] == '' then item['totpIssuer'] = totpIssuer end
+          if type(item['sessionVersion']) ~= 'number' or item['sessionVersion'] < 1 then item['sessionVersion'] = 1 end
+          if type(item['createdAt']) ~= 'string' or item['createdAt'] == '' then item['createdAt'] = nowIso end
+          if redis.call('SISMEMBER', removedKey, chosenId) == 0 and redis.call('HEXISTS', accountsKey, chosenId) == 0 then
+            redis.call('HSET', accountsKey, chosenId, encodeCleanOwnerRecord(item))
+          end
         end
       end
     end
@@ -4601,12 +4609,22 @@ function normalizeStaffRecord(
 
 function normalizeStaffRecordList(
   rawList: Partial<StaffAccountRecord>[],
-  reservedIds?: Iterable<string>
+  reservedIds?: Iterable<string>,
+  excludedExplicitIds?: Iterable<string>
 ): StaffAccountRecord[] {
   const usedIds = new Set<string>()
+  const excludedSet = new Set<string>()
   if (reservedIds) {
     for (const id of reservedIds) {
       if (typeof id === 'string' && id.trim()) usedIds.add(id.trim())
+    }
+  }
+  if (excludedExplicitIds) {
+    for (const id of excludedExplicitIds) {
+      if (typeof id === 'string' && id.trim()) {
+        usedIds.add(id.trim())
+        excludedSet.add(id.trim())
+      }
     }
   }
   for (const item of rawList) {
@@ -4629,6 +4647,7 @@ function normalizeStaffRecordList(
   for (const item of rawList) {
     if (!item?.email || !item?.passwordHash) continue
     const explicitId = typeof item.id === 'string' ? item.id.trim() : ''
+    if (explicitId && excludedSet.has(explicitId)) continue
     const chosenId = explicitId && !seenExplicitIds.has(explicitId) ? explicitId : allocateFallbackId()
     if (explicitId) seenExplicitIds.add(explicitId)
     out.push(normalizeStaffRecord({ ...item, id: chosenId }, chosenId))
@@ -4653,7 +4672,7 @@ function loadOrInitStaffAccounts(): StaffAccountRecord[] {
             )
           : []
         const removedSet = new Set(removed.map((id) => id.trim()))
-        const list = normalizeStaffRecordList(parsed.staff, removedSet).filter(
+        const list = normalizeStaffRecordList(parsed.staff, removedSet, removedSet).filter(
           (s) => !removedSet.has(s.id)
         )
         if (list.length > 0) return list
@@ -4717,11 +4736,11 @@ function applySerializedStaffSnapshot(rawParsed: unknown, strict = false): void 
   if (Array.isArray(obj.removedStaffIds)) {
     removedStaffIds.clear()
     for (const id of obj.removedStaffIds) {
-      if (typeof id === 'string' && id) removedStaffIds.add(id)
+      if (typeof id === 'string' && id.trim()) removedStaffIds.add(id.trim())
     }
   }
   if (Array.isArray(obj.staff)) {
-    const loadedStaff = normalizeStaffRecordList(obj.staff, removedStaffIds).filter(
+    const loadedStaff = normalizeStaffRecordList(obj.staff, removedStaffIds, removedStaffIds).filter(
       (s) => !removedStaffIds.has(s.id)
     )
     if (loadedStaff.length > 0) {
@@ -6162,11 +6181,12 @@ export async function ensureStaffStateHydrated(): Promise<void> {
               (id): id is string => typeof id === 'string' && Boolean(id.trim())
             )
           : []
-      const legacyStaff = normalizeStaffRecordList(rawLegacyList, [
+      const legacyExcluded = [
         ...Object.keys(accountsMap),
         ...removedList,
-        ...legacyRemoved,
-      ])
+        ...legacyRemoved.map((id) => id.trim()),
+      ]
+      const legacyStaff = normalizeStaffRecordList(rawLegacyList, legacyExcluded, legacyExcluded)
       const legacyObj = Array.isArray(legacy) ? {} : legacy
       const legacyRevokedBefore: Record<string, number> = {}
       if (legacyObj.revokedStaffBefore && typeof legacyObj.revokedStaffBefore === 'object') {

@@ -5528,12 +5528,16 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   const scriptMatch = mpYml.match(/node -e '\n([\s\S]*?)\n {10}'\n\n {6}- id: package/)
   assert.ok(scriptMatch?.[1], 'Expected embedded signed_tag Node script in marketplace workflow')
   const fnPrefix = scriptMatch[1].split('(async () => {')[0]!
-  const evalBrokerCheck = (tagPayload: Record<string, unknown>, envOverrides: Record<string, string>) => {
+  const evalBrokerCheck = (
+    tagPayload: Record<string, unknown>,
+    envOverrides: Record<string, string>,
+    expectedTag = 'v1.0.0'
+  ) => {
     const out = execFileSync(
       process.execPath,
       [
         '-e',
-        `${fnPrefix}\nconsole.log(JSON.stringify({ ok: isBrokerSignedTagObject(${JSON.stringify(tagPayload)}, process.env.REQUIRE_CLOUD_SIGN === "true") }));`,
+        `${fnPrefix}\nconsole.log(JSON.stringify({ ok: isBrokerSignedTagObject(${JSON.stringify(tagPayload)}, process.env.REQUIRE_CLOUD_SIGN === "true", ${JSON.stringify(expectedTag)}) }));`,
       ],
       {
         encoding: 'utf8',
@@ -5545,6 +5549,7 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   assert.equal(
     evalBrokerCheck(
       {
+        tag: 'v1.0.0',
         tagger: { name: 'Maintainer', email: 'alice@acme.example' },
         verification: {
           verified: true,
@@ -5557,22 +5562,19 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
     ).ok,
     false
   )
-  assert.equal(
-    evalBrokerCheck(
-      {
-        tagger: { name: 'Eggy Bot', email: '372145287+eggyshbot@users.noreply.github.com' },
-        verification: {
-          verified: true,
-          reason: 'valid',
-          signature: '-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----',
-          payload:
-            'object aaaa\ntype commit\ntag v1.0.0\ntagger Eggy Bot <372145287+eggyshbot@users.noreply.github.com> 1 +0000\n\nRelease\n',
-        },
-      },
-      { REQUIRE_CLOUD_SIGN: 'true' }
-    ).ok,
-    true
-  )
+  const validBrokerTagObj = {
+    tag: 'v1.0.0',
+    tagger: { name: 'Eggy Bot', email: '372145287+eggyshbot@users.noreply.github.com' },
+    verification: {
+      verified: true,
+      reason: 'valid',
+      signature: '-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----',
+      payload:
+        'object aaaa\ntype commit\ntag v1.0.0\ntagger Eggy Bot <372145287+eggyshbot@users.noreply.github.com> 1 +0000\n\nRelease\n',
+    },
+  }
+  assert.equal(evalBrokerCheck(validBrokerTagObj, { REQUIRE_CLOUD_SIGN: 'true' }, 'v1.0.0').ok, true)
+  assert.equal(evalBrokerCheck(validBrokerTagObj, { REQUIRE_CLOUD_SIGN: 'true' }, 'v1.0.1').ok, false)
 
   const boFiles = BlueprintsModule.buildRunnableBackofficeAppFiles({
     repoName: 'acme-app',
