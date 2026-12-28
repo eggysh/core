@@ -801,7 +801,8 @@ local function encodeCleanOwnerRecord(rec)
   local encoded = cjson.encode(rec)
   local sentinelJson = cjson.encode({ emptySentinel })
   local escapedPattern = string.gsub(sentinelJson, '([%^%$%(%)%%%.%[%]%*%+%-%?])', '%%%1')
-  return string.gsub(encoded, escapedPattern, '[]')
+  local cleaned = string.gsub(encoded, escapedPattern, '[]')
+  return cleaned
 end
 
 local allPairs = redis.call('HGETALL', accountsKey)
@@ -895,7 +896,8 @@ local ownerRec = {
   createdAt = (preserve and existingOwner['createdAt']) or nowIso,
   updatedAt = nowIso,
 }
-redis.call('HSET', accountsKey, targetId, encodeCleanOwnerRecord(ownerRec))
+local encodedOwner = encodeCleanOwnerRecord(ownerRec)
+redis.call('HSET', accountsKey, targetId, encodedOwner)
 redis.call('SREM', removedKey, targetId)
 return cjson.encode({ id = targetId, totpSecretHex = totpHex, preserved = preserve })
 \`
@@ -1115,6 +1117,39 @@ async function main() {
           throw new Error(
             'Existing staff store is unreadable. Repair or move .eggy-backoffice-staff.json before bootstrapping.'
           )
+        }
+      }
+      if (Object.keys(existingWebauthnPasskeys).length === 0 && existsSync(\`\${STAFF_STORE_PATH}.webauthn.json\`)) {
+        try {
+          const legacyWa = JSON.parse(readFileSync(\`\${STAFF_STORE_PATH}.webauthn.json\`, 'utf8'))
+          if (legacyWa && typeof legacyWa === 'object' && !Array.isArray(legacyWa)) {
+            existingWebauthnPasskeys = { ...legacyWa }
+          }
+        } catch {
+          // Ignore malformed legacy WebAuthn sidecar during one-way import
+        }
+      }
+      if (
+        Object.keys(existingConsumedMfaChallenges).length === 0 &&
+        Object.keys(existingConsumedRecoveryReceipts).length === 0 &&
+        Object.keys(existingUsedPasswordResetJtis).length === 0 &&
+        existsSync(\`\${STAFF_STORE_PATH}.mfa.json\`)
+      ) {
+        try {
+          const legacyMfa = JSON.parse(readFileSync(\`\${STAFF_STORE_PATH}.mfa.json\`, 'utf8'))
+          if (legacyMfa && typeof legacyMfa === 'object' && !Array.isArray(legacyMfa)) {
+            if (legacyMfa.consumedMfaChallenges && typeof legacyMfa.consumedMfaChallenges === 'object') {
+              existingConsumedMfaChallenges = { ...legacyMfa.consumedMfaChallenges }
+            }
+            if (legacyMfa.consumedRecoveryReceipts && typeof legacyMfa.consumedRecoveryReceipts === 'object') {
+              existingConsumedRecoveryReceipts = { ...legacyMfa.consumedRecoveryReceipts }
+            }
+            if (legacyMfa.usedPasswordResetJtis && typeof legacyMfa.usedPasswordResetJtis === 'object') {
+              existingUsedPasswordResetJtis = { ...legacyMfa.usedPasswordResetJtis }
+            }
+          }
+        } catch {
+          // Ignore malformed legacy MFA sidecar during one-way import
         }
       }
 
@@ -4460,9 +4495,10 @@ function evictRevokedLocalSessions(): void {
   }
 }
 
-function applySerializedStaffSnapshot(parsed: unknown): void {
-  if (!parsed || typeof parsed !== 'object') return
-  const obj = parsed as {
+function applySerializedStaffSnapshot(rawParsed: unknown): void {
+  const normalizedInput = Array.isArray(rawParsed) ? { staff: rawParsed } : rawParsed
+  if (!normalizedInput || typeof normalizedInput !== 'object') return
+  const obj = normalizedInput as {
     staff?: Partial<StaffAccountRecord>[]
     removedStaffIds?: string[]
     revokedStaffBefore?: Record<string, number>
@@ -4506,8 +4542,30 @@ function applySerializedStaffSnapshot(parsed: unknown): void {
     }
   }
   const nowMs = Date.now()
-  const rawConsumedMfa = (obj as { consumedMfaChallenges?: Record<string, unknown> })
-    .consumedMfaChallenges
+  let mfaSource = obj as {
+    consumedMfaChallenges?: Record<string, unknown>
+    consumedRecoveryReceipts?: Record<
+      string,
+      { staffId?: unknown; codeHash?: unknown; sid?: unknown; expiresAtMs?: unknown }
+    >
+    usedPasswordResetJtis?: Record<string, unknown>
+  }
+  if (
+    mfaSource.consumedMfaChallenges === undefined &&
+    mfaSource.consumedRecoveryReceipts === undefined &&
+    mfaSource.usedPasswordResetJtis === undefined &&
+    existsSync(\`\${STAFF_STORE_PATH}.mfa.json\`)
+  ) {
+    try {
+      const legacyMfa = JSON.parse(readFileSync(\`\${STAFF_STORE_PATH}.mfa.json\`, 'utf8')) as unknown
+      if (legacyMfa && typeof legacyMfa === 'object' && !Array.isArray(legacyMfa)) {
+        mfaSource = legacyMfa as typeof mfaSource
+      }
+    } catch {
+      // Ignore unreadable legacy MFA replay sidecar on fallback read
+    }
+  }
+  const rawConsumedMfa = mfaSource.consumedMfaChallenges
   if (rawConsumedMfa && typeof rawConsumedMfa === 'object') {
     for (const [chalId, rawExp] of Object.entries(rawConsumedMfa)) {
       if (chalId && typeof rawExp === 'number' && Number.isFinite(rawExp) && rawExp > nowMs) {
@@ -4516,14 +4574,7 @@ function applySerializedStaffSnapshot(parsed: unknown): void {
       }
     }
   }
-  const rawReceipts = (
-    obj as {
-      consumedRecoveryReceipts?: Record<
-        string,
-        { staffId?: unknown; codeHash?: unknown; sid?: unknown; expiresAtMs?: unknown }
-      >
-    }
-  ).consumedRecoveryReceipts
+  const rawReceipts = mfaSource.consumedRecoveryReceipts
   if (rawReceipts && typeof rawReceipts === 'object') {
     consumedRecoveryReceipts.clear()
     for (const [chalId, rec] of Object.entries(rawReceipts)) {
@@ -4551,8 +4602,7 @@ function applySerializedStaffSnapshot(parsed: unknown): void {
       consumedRecoveryReceipts.delete(chalId)
     }
   }
-  const rawResetJtis = (obj as { usedPasswordResetJtis?: Record<string, unknown> })
-    .usedPasswordResetJtis
+  const rawResetJtis = mfaSource.usedPasswordResetJtis
   if (rawResetJtis && typeof rawResetJtis === 'object') {
     for (const [jti, rawExp] of Object.entries(rawResetJtis)) {
       if (jti && typeof rawExp === 'number' && Number.isFinite(rawExp) && rawExp > nowMs) {
@@ -4561,7 +4611,17 @@ function applySerializedStaffSnapshot(parsed: unknown): void {
       }
     }
   }
-  const rawWebauthn = (obj as { webauthnPasskeys?: Record<string, unknown> }).webauthnPasskeys
+  let rawWebauthn = (obj as { webauthnPasskeys?: Record<string, unknown> }).webauthnPasskeys
+  if (rawWebauthn === undefined && existsSync(\`\${STAFF_STORE_PATH}.webauthn.json\`)) {
+    try {
+      const legacyWa = JSON.parse(readFileSync(\`\${STAFF_STORE_PATH}.webauthn.json\`, 'utf8')) as unknown
+      if (legacyWa && typeof legacyWa === 'object' && !Array.isArray(legacyWa)) {
+        rawWebauthn = legacyWa as Record<string, unknown>
+      }
+    } catch {
+      // Ignore unreadable legacy WebAuthn sidecar on fallback read
+    }
+  }
   if (rawWebauthn && typeof rawWebauthn === 'object' && !Array.isArray(rawWebauthn)) {
     staffWebauthnPasskeys.clear()
     for (const [staffId, rawList] of Object.entries(rawWebauthn)) {
@@ -4684,7 +4744,8 @@ local function encodeCleanStaffRecord(rec, emptySentinel)
   local encoded = cjson.encode(rec)
   local sentinelJson = cjson.encode({ emptySentinel })
   local escapedPattern = string.gsub(sentinelJson, '([%^%$%(%)%%%.%[%]%*%+%-%?])', '%%%1')
-  return string.gsub(encoded, escapedPattern, '[]')
+  local cleaned = string.gsub(encoded, escapedPattern, '[]')
+  return cleaned
 end
 
 local function encodeCleanArray(arr, emptySentinel)
@@ -5352,7 +5413,8 @@ elseif op == 'consume_totp_challenge' then
   end
   if matchedStep and matchedStep >= 0 then
     liveRec['lastUsedTotpStep'] = matchedStep
-    redis.call('HSET', accountsKey, staffId, encodeCleanStaffRecord(liveRec, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__'))
+    local encodedStaff = encodeCleanStaffRecord(liveRec, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__')
+    redis.call('HSET', accountsKey, staffId, encodedStaff)
   end
   releaseMfaAttemptKeys(acctFailKey, chalFailKey)
   return 'OK'
@@ -5837,6 +5899,8 @@ export async function ensureStaffStateHydrated(): Promise<void> {
           throw new Error('Unable to read Backoffice staff store from disk.', { cause: err })
         }
       }
+    } else if (existsSync(\`\${STAFF_STORE_PATH}.webauthn.json\`) || existsSync(\`\${STAFF_STORE_PATH}.mfa.json\`)) {
+      applySerializedStaffSnapshot({})
     }
     return
   }
@@ -6216,6 +6280,8 @@ async function commitDurableStaffMutation(
         } catch (parseErr) {
           if (isStrictDurable) throw parseErr
         }
+      } else if (existsSync(\`\${STAFF_STORE_PATH}.webauthn.json\`) || existsSync(\`\${STAFF_STORE_PATH}.mfa.json\`)) {
+        applySerializedStaffSnapshot({})
       }
       try {
         applyLocalMutation()
@@ -6273,6 +6339,8 @@ if (existsSync(STAFF_STORE_PATH)) {
   } catch {
     // Ignore malformed revocation metadata
   }
+} else if (existsSync(\`\${STAFF_STORE_PATH}.webauthn.json\`) || existsSync(\`\${STAFF_STORE_PATH}.mfa.json\`)) {
+  applySerializedStaffSnapshot({})
 }
 
 function generateTempStaffPassword(length = 24): string {
@@ -7867,6 +7935,8 @@ async function consumeMfaChallengeOnce(challengeId: string): Promise<'CONSUMED' 
         } catch (parseErr) {
           if (isStrictDurable) throw parseErr
         }
+      } else if (existsSync(\`\${STAFF_STORE_PATH}.webauthn.json\`) || existsSync(\`\${STAFF_STORE_PATH}.mfa.json\`)) {
+        applySerializedStaffSnapshot({})
       }
       const nowMs = Date.now()
       for (const [key, exp] of consumedMfaChallenges.entries()) {
@@ -8167,6 +8237,8 @@ export async function markBackofficePasswordResetTokenUsed(jti: string): Promise
         } catch (parseErr) {
           if (isStrictDurable) throw parseErr
         }
+      } else if (existsSync(\`\${STAFF_STORE_PATH}.webauthn.json\`) || existsSync(\`\${STAFF_STORE_PATH}.mfa.json\`)) {
+        applySerializedStaffSnapshot({})
       }
       prevExp = usedPasswordResetJtis.get(jti)
       usedPasswordResetJtis.set(jti, Date.now() + PW_RESET_TOKEN_USED_TTL_SEC * 1000)
