@@ -1659,14 +1659,16 @@ export function createGitHubAppHandler(options = {}) {
   }
 }
 
-export default createGitHubAppHandler()
+export const handleGitHubAppNodeRequest = createGitHubAppHandler()
+
+export default handleGitHubAppNodeRequest
 
 const isDirectEntry =
   process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]
 
 if (isDirectEntry) {
   const port = Math.min(65535, Math.max(1, Number(process.env.PORT) || 3000))
-  const server = createServer(createGitHubAppHandler())
+  const server = createServer(handleGitHubAppNodeRequest)
   server.headersTimeout = 15000
   server.requestTimeout = 15000
   server.listen(port, () => {

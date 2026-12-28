@@ -475,6 +475,19 @@ test('custom production subdomain label survives payload round-trip and registry
   assert.equal(PresetsModule.registerEggyPresetTokenPayload(token, payload), true)
 })
 
+test('nondefault Coolify region uses registry-backed preset token and round-trips losslessly', () => {
+  const defState = PresetsModule.createDefaultEggyCreatePresetState()
+  const defToken = PresetsModule.encodeEggyCreatePresetToken(defState)
+  const regional = PresetsModule.createDefaultEggyCreatePresetState()
+  regional.deployment.coolifyRegion = 'europe-west1'
+  const token = PresetsModule.encodeEggyCreatePresetToken(regional)
+  assert.notEqual(token, defToken)
+  assert.equal(PresetsModule.isRegistryBackedEggyPresetToken(token), true)
+  assert.equal(PresetsModule.decodeEggyCreatePresetToken(token).deployment.coolifyRegion, 'europe-west1')
+  const starter = DistributionModule.buildGitHubAppStarterServerMjs({ owner: 'eggy', repoName: 'my-gh-app' })
+  assert.match(starter, /export const handleGitHubAppNodeRequest = createGitHubAppHandler\(\)/)
+})
+
 test('preview comment failure message instructs manual cleanup even after a successful rerun', () => {
   const yaml = buildBackendVercelDeployWorkflowYaml('main', 'dev')
   assert.match(yaml, /reconcile and remove it manually \(vercel remove " \+ url \+ " --yes\) even after a subsequent successful re-run/)
