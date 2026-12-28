@@ -5517,10 +5517,62 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   assert.match(mpYml, /tryCloudSignReleaseTagsViaOidc/)
   assert.match(mpYml, /OIDC response did not include a usable token for required cloud tag signing\./)
   assert.match(mpYml, /allAnnotatedVerified = false/)
+  assert.match(mpYml, /isBrokerSignedTagObject/)
+  assert.match(mpYml, /372145287\+eggyshbot@users\.noreply\.github\.com/)
   assert.match(mpYml, /skipFloatingFallback: true/)
   assert.doesNotMatch(mpYml, /TAG_STATUS_LABEL="[^"]*`/)
   assert.match(mpYml, /signing_mode=/)
   assert.match(mpYml, /tag_verified=/)
+
+  // Behavioral check: under REQUIRE_CLOUD_SIGN=true, non-broker verified tags are rejected while @eggyshbot SSHSIG tags pass
+  const scriptMatch = mpYml.match(/node -e '\n([\s\S]*?)\n {10}'\n\n {6}- id: package/)
+  assert.ok(scriptMatch?.[1], 'Expected embedded signed_tag Node script in marketplace workflow')
+  const fnPrefix = scriptMatch[1].split('(async () => {')[0]!
+  const evalBrokerCheck = (tagPayload: Record<string, unknown>, envOverrides: Record<string, string>) => {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `${fnPrefix}\nconsole.log(JSON.stringify({ ok: isBrokerSignedTagObject(${JSON.stringify(tagPayload)}, process.env.REQUIRE_CLOUD_SIGN === "true") }));`,
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, BROKER_URL: 'https://api.eggy.sh', CLOUD_SIGNER_EMAIL: '', ...envOverrides },
+      }
+    )
+    return JSON.parse(out.trim()) as { ok: boolean }
+  }
+  assert.equal(
+    evalBrokerCheck(
+      {
+        tagger: { name: 'Maintainer', email: 'alice@acme.example' },
+        verification: {
+          verified: true,
+          reason: 'valid',
+          signature: '-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----',
+          payload: 'object aaaa\ntype commit\ntag v1.0.0\ntagger Maintainer <alice@acme.example> 1 0000\n\nRelease\n',
+        },
+      },
+      { REQUIRE_CLOUD_SIGN: 'true' }
+    ).ok,
+    false
+  )
+  assert.equal(
+    evalBrokerCheck(
+      {
+        tagger: { name: 'Eggy Bot', email: '372145287+eggyshbot@users.noreply.github.com' },
+        verification: {
+          verified: true,
+          reason: 'valid',
+          signature: '-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----',
+          payload:
+            'object aaaa\ntype commit\ntag v1.0.0\ntagger Eggy Bot <372145287+eggyshbot@users.noreply.github.com> 1 +0000\n\nRelease\n',
+        },
+      },
+      { REQUIRE_CLOUD_SIGN: 'true' }
+    ).ok,
+    true
+  )
 
   const boFiles = BlueprintsModule.buildRunnableBackofficeAppFiles({
     repoName: 'acme-app',
@@ -5535,6 +5587,8 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   assert.doesNotMatch(sessSrc, /return string\.gsub\(encoded, escapedPattern, '\[\]'\)/)
   assert.match(bootScript, /local cleaned = string\.gsub\(encoded, escapedPattern, '\[\]'\)\s+return cleaned/)
   assert.match(sessSrc, /local cleaned = string\.gsub\(encoded, escapedPattern, '\[\]'\)\s+return cleaned/)
+  assert.match(bootScript, /'bo:staff_state'/)
+  assert.match(bootScript, /ERR_CORRUPT_LEGACY_STAFF_STATE/)
 
   // 6. 100% English payment gateway copy & Sentry/PostHog secret classification harmony
   for (const gw of CREATE_PAYMENT_GATEWAY_CATALOG) {
