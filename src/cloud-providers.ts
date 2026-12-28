@@ -307,7 +307,7 @@ export function buildCoolifyCloudInitYaml(params: {
   const ingress = params.ingress ?? 'traefik'
   const pubKeyLine =
     params.sshPublicKey && /^ssh-(?:ed25519|rsa)|^ecdsa-sha2-/.test(params.sshPublicKey.trim())
-      ? params.sshPublicKey.trim().replace(/[\r\n]+/g, '')
+      ? params.sshPublicKey.trim().replace(/[\r\n,]+/g, '')
       : 'ssh-ed25519 REPLACE_WITH_YOUR_ED25519_PUBLIC_KEY eggy-coolify'
 
   const sshPortDirective = sshPort !== 22 ? `      Port ${sshPort}\n` : ''
@@ -339,7 +339,10 @@ export function buildCoolifyCloudInitYaml(params: {
   const tailscaleCmds =
     netMode === 'tailscale'
       ? [
-          "  - curl --proto '=https' --tlsv1.2 -fsSL https://tailscale.com/install.sh | sh",
+          '  - mkdir -p --mode=0755 /usr/share/keyrings',
+          "  - curl --proto '=https' --tlsv1.2 -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg",
+          "  - curl --proto '=https' --tlsv1.2 -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list",
+          '  - apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale',
           '  - systemctl enable --now tailscaled || true',
           '  - ufw allow in on tailscale0 || true',
         ]
@@ -503,7 +506,7 @@ SSH_PUB_FILE=${sshPubQ}
 
 ${gcpFirewallBlock}SSH_META_ARG=()
 if [ -f "$SSH_PUB_FILE" ]; then
-  SSH_META_ARG=(--metadata="ssh-keys=eggyadmin:$(tr -d '\\r\\n' < "$SSH_PUB_FILE")")
+  SSH_META_ARG=(--metadata="ssh-keys=eggyadmin:$(tr -d '\\r\\n,' < "$SSH_PUB_FILE")")
 fi
 
 gcloud compute instances create "${vmName}" \\

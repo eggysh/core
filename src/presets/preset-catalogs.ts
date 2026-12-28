@@ -173,6 +173,7 @@ export {
   type MarketplaceIconMimeType,
 }
 
+export const DESKTOP_ONLY_CLI_WARNING_TEXT = 'available on Eggy desktop app'
 export const MAX_SOCIAL_AUTH_PROVIDERS = 3
 export const MAX_PAYMENT_GATEWAYS = 1
 

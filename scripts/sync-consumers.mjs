@@ -148,36 +148,28 @@ if (existsSync(PLATFORM_CORE_SRC)) {
   }
 }
 
-// 2. Sync / verify `@eggysh/cli/src/{enums,blueprints}/*` + `eggy-blueprint.ts`
+// 2. Sync / verify `@eggysh/cli/src` across all 53 shared SSoT modules + 3 CLI compatibility barrels
+const SHIM_HEADER = '/**\n * Copyright (c) 2026 Eggy\n * @author Muhammad Rendra <https://github.com/mnrendra>\n * @license MIT\n */\n'
+const CLI_COMPAT_BARREL_SHIMS = [
+  ['eggy-preset-token.ts', `${SHIM_HEADER}export * from './presets/index.js'\nexport * from './distribution/index.js'\n`],
+  ['presets/preset-catalogs-and-state.ts', `${SHIM_HEADER}export * from './preset-catalogs.js'\nexport * from './preset-state-and-matrix.js'\n`],
+  ['presets/distribution-workflows.ts', `${SHIM_HEADER}export * from '../distribution/index.js'\n`],
+]
+
 if (existsSync(CLI_SRC)) {
-  for (const dirName of ['enums', 'blueprints']) {
-    const dirFiles = listTsFilesRecursive(join(CORE_SRC, dirName), dirName)
-    for (const relFile of dirFiles) {
+  for (const relFile of PLATFORM_SHARED_FILES) {
+    const raw = readFileSync(join(CORE_SRC, relFile), 'utf8')
+    syncOrVerifyFile(join(CLI_SRC, relFile), rewriteRelativeTsToJs(raw), `cli/src/${relFile}`)
+  }
+  for (const dirName of PLATFORM_SHARED_DIRS) {
+    for (const relFile of listTsFilesRecursive(join(CORE_SRC, dirName), dirName)) {
       const raw = readFileSync(join(CORE_SRC, relFile), 'utf8')
-      const cliTransformed = rewriteRelativeTsToJs(raw)
-      syncOrVerifyFile(
-        join(CLI_SRC, relFile),
-        cliTransformed,
-        `cli/src/${relFile}`
-      )
+      syncOrVerifyFile(join(CLI_SRC, relFile), rewriteRelativeTsToJs(raw), `cli/src/${relFile}`)
     }
   }
-  const bpBarrel = rewriteRelativeTsToJs(
-    readFileSync(join(CORE_SRC, 'eggy-blueprint.ts'), 'utf8')
-  )
-  syncOrVerifyFile(
-    join(CLI_SRC, 'eggy-blueprint.ts'),
-    bpBarrel,
-    'cli/src/eggy-blueprint.ts'
-  )
-  const pslModule = rewriteRelativeTsToJs(
-    readFileSync(join(CORE_SRC, 'presets', 'public-suffix-list.ts'), 'utf8')
-  )
-  syncOrVerifyFile(
-    join(CLI_SRC, 'presets', 'public-suffix-list.ts'),
-    pslModule,
-    'cli/src/presets/public-suffix-list.ts'
-  )
+  for (const [relShim, shimContent] of CLI_COMPAT_BARREL_SHIMS) {
+    syncOrVerifyFile(join(CLI_SRC, relShim), shimContent, `cli/src/${relShim}`)
+  }
 }
 
 // 3. Cross-repo semantic parity guards (eggysh/gitops latest tag SHA pin, policy spec sync, DEFAULT_COMMIT_TYPES, Object.hasOwn)

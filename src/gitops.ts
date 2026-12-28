@@ -29,6 +29,7 @@ import {
   type GitopsEngineMode,
   type TargetBranchKind,
 } from './enums/index.ts'
+import { CliError } from './errors.ts'
 
 export {
   DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS,
@@ -314,9 +315,9 @@ const RELEASE_COMMIT_SUBJECT_RE = new RegExp(`^release: v(${SEMVER_PART})(?:\\s*
 
 const UTF8_ENCODER = new TextEncoder()
 
-export class GitOpsError extends Error {
-  constructor(message: string) {
-    super(message)
+export class GitOpsError extends CliError {
+  constructor(message: string, exitCode = 1) {
+    super(message, exitCode)
     this.name = 'GitOpsError'
   }
 }

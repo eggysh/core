@@ -1805,6 +1805,79 @@ export function buildBackendMauJsonContent(
   )}\n`
 }
 
+export function buildBackendEnvExampleContent(rawCfg: BackendConfiguration): string {
+  const cfg = validateBackendConfiguration(rawCfg)
+  const lines: string[] = ['PORT=3001']
+  if (cfg.database === 'postgres' && cfg.databaseProvider === 'supabase') {
+    lines.push(
+      '',
+      '# Supabase PostgreSQL (Pooled Supavisor port 6543 for runtime, Direct port 5432 for migrations)',
+      'DATABASE_URL="postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-0-[REGION].pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=1"',
+      'DIRECT_URL="postgresql://postgres.[PROJECT-REF]:[PASSWORD]@db.[PROJECT-REF].supabase.co:5432/postgres"',
+      'SUPABASE_PROJECT_REF=',
+      'NEXT_PUBLIC_SUPABASE_URL=',
+      'NEXT_PUBLIC_SUPABASE_ANON_KEY=',
+      'SUPABASE_SERVICE_ROLE_KEY='
+    )
+  } else if (cfg.database === 'postgres' && cfg.databaseProvider === 'neon') {
+    lines.push(
+      '',
+      '# Neon Serverless PostgreSQL (Pooled -pooler runtime + Direct unpooled migration URL)',
+      'DATABASE_URL="postgresql://[USER]:[PASSWORD]@[ENDPOINT]-pooler.[REGION].aws.neon.tech/neondb?sslmode=require&connect_timeout=15"',
+      'DIRECT_URL="postgresql://[USER]:[PASSWORD]@[ENDPOINT].[REGION].aws.neon.tech/neondb?sslmode=require"',
+      'NEON_PROJECT_ID=',
+      'NEON_BRANCH_ID='
+    )
+  } else if (cfg.database === 'mongodb' && cfg.databaseProvider === 'mongodb-atlas') {
+    lines.push(
+      '',
+      '# MongoDB Atlas (M0 Cluster — SRV Connection + Atlas Administration API v2)',
+      'DATABASE_URL="mongodb+srv://[USER]:[PASSWORD]@[CLUSTER].mongodb.net/app?retryWrites=true&w=majority&appName=eggy-app"',
+      'MONGODB_ATLAS_PROJECT_ID=',
+      'MONGODB_ATLAS_PUBLIC_KEY=',
+      'MONGODB_ATLAS_PRIVATE_KEY='
+    )
+  } else if (cfg.database === 'redis') {
+    lines.push(
+      '',
+      `# Redis Primary Data Engine (${cfg.databaseProvider} / ${cfg.orm})`,
+      'REDIS_URL="rediss://default:[PASSWORD]@[ENDPOINT]:6379"',
+      ...(cfg.databaseProvider === 'upstash-redis' || cfg.orm === 'upstash-sdk'
+        ? ['UPSTASH_REDIS_REST_URL=""', 'UPSTASH_REDIS_REST_TOKEN=""']
+        : [])
+    )
+  } else if (cfg.database !== 'none') {
+    lines.push('', `# ${cfg.database} (${cfg.databaseProvider})`, 'DATABASE_URL=""')
+  }
+  if (cfg.nestjsDevtools) {
+    lines.push(
+      '',
+      '# Official NestJS Devtools (@nestjs/devtools-integration DI Graph & Playground)',
+      'NESTJS_DEVTOOLS_ENABLED=true',
+      'NESTJS_DEVTOOLS_PORT=8000'
+    )
+  }
+  if (cfg.nestjsObserve) {
+    lines.push(
+      '',
+      '# Official NestJS Observe (Runtime Route Latency, DI Bootstrap Profiling & Cloud Graph)',
+      'NESTJS_OBSERVE_ENABLED=true',
+      'NESTJS_DEVTOOLS_API_KEY=',
+      'NESTJS_OBSERVE_SLOW_THRESHOLD_MS=250'
+    )
+  }
+  if (cfg.nestjsMau || cfg.deployment === 'mau') {
+    lines.push(
+      '',
+      '# Official NestJS Mau Managed Cloud Deployment (https://mau.nestjs.com)',
+      'MAU_API_KEY=',
+      'MAU_PROJECT_ENV=production'
+    )
+  }
+  lines.push('')
+  return lines.join('\n')
+}
+
 export function buildBackendMauDeployWorkflowYaml(
   rawCfg: BackendConfiguration,
   mainBranch = 'main'
