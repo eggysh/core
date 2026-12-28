@@ -776,11 +776,27 @@ function collapseLexicalSegments(raw: string): { escapedAboveRoot: boolean; segm
   return { escapedAboveRoot: false, segments }
 }
 
+export function assertSafeBackofficeStaffStorePath(rawValue: string): string {
+  const rawStr = String(rawValue ?? '')
+  if (/[\0\r\n]/.test(rawStr)) {
+    throw new Error(
+      'BACKOFFICE_STAFF_STORE_PATH must not contain NUL or newline control characters.'
+    )
+  }
+  const parsed = parseDockerignoreEnvStylePathValue(rawStr)
+  if (/[`$]/.test(rawStr) || /[\0\r\n`$]/.test(parsed)) {
+    throw new Error(
+      'BACKOFFICE_STAFF_STORE_PATH must not contain shell expansion characters (` or $).'
+    )
+  }
+  return parsed
+}
+
 function resolveDockerignoreConfiguredStaffStoreRelPath(
   rawStorePath?: string,
   contextRoot?: string
 ): string | null {
-  const cleaned = parseDockerignoreEnvStylePathValue(rawStorePath || '')
+  const cleaned = assertSafeBackofficeStaffStorePath(rawStorePath || '')
   if (!cleaned) return null
   const isPosixAbs = (p: string) => p.startsWith('/')
   const isWinAbs = (p: string) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')

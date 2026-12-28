@@ -238,11 +238,27 @@ if (canonicalGitopsRef && latestGitopsReleaseRef && canonicalGitopsRef !== lates
 }
 
 if (canonicalGitopsRef && existsSync(join(CLI_SRC, 'templates.ts'))) {
-  const cliTemplates = readFileSync(join(CLI_SRC, 'templates.ts'), 'utf8')
+  const cliTemplatesPath = join(CLI_SRC, 'templates.ts')
+  const cliTemplates = readFileSync(cliTemplatesPath, 'utf8')
   if (!cliTemplates.includes(canonicalGitopsRef)) {
-    driftErrors.push(
-      `cli/src/templates.ts GITOPS_REF does not match @eggysh/core (${canonicalGitopsRef})`
-    )
+    if (!CHECK_ONLY) {
+      const updated = cliTemplates.replace(
+        /eggysh\/gitops@[0-9a-f]{40}\s*#\s*v[0-9]+\.[0-9]+\.[0-9]+/g,
+        canonicalGitopsRef
+      )
+      if (updated !== cliTemplates && updated.includes(canonicalGitopsRef)) {
+        writeFileSync(cliTemplatesPath, updated, 'utf8')
+        syncedCount += 1
+      } else {
+        driftErrors.push(
+          `cli/src/templates.ts GITOPS_REF does not match @eggysh/core (${canonicalGitopsRef})`
+        )
+      }
+    } else {
+      driftErrors.push(
+        `cli/src/templates.ts GITOPS_REF does not match @eggysh/core (${canonicalGitopsRef})`
+      )
+    }
   }
 }
 
@@ -270,7 +286,19 @@ if (canonicalGitopsRef) {
   for (const [repoName, relFile] of siblingGitopsPinTargets) {
     const fullPath = join(WORKSPACE_PARENT, repoName, relFile)
     if (!existsSync(fullPath)) continue
-    const content = readFileSync(fullPath, 'utf8')
+    let content = readFileSync(fullPath, 'utf8')
+    if (!CHECK_ONLY) {
+      const updated = content.replace(
+        /(uses:\s*)eggysh\/gitops@[0-9a-f]{40}\s*#\s*v[0-9]+\.[0-9]+\.[0-9]+/g,
+        `$1${canonicalGitopsRef}`
+      )
+      if (updated !== content) {
+        writeFileSync(fullPath, updated, 'utf8')
+        content = updated
+        syncedCount += 1
+      }
+    }
+    usesGitopsLineRe.lastIndex = 0
     let match
     let matchedCount = 0
     while ((match = usesGitopsLineRe.exec(content)) !== null) {
