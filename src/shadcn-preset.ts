@@ -390,6 +390,16 @@ export function validateProjectType(raw: unknown): EggyProjectType {
   )
 }
 
+export function validateProjectTypeInput(raw: unknown): EggyProjectType {
+  try {
+    return validateProjectType(raw)
+  } catch {
+    throw new GitOpsError(
+      `Invalid --project-type '${String(raw)}'. Allowed values: ${EGGY_PROJECT_TYPES.join(', ')}.`
+    )
+  }
+}
+
 export function encodeShadcnPresetToken(input: {
   style: ShadcnStyle
   baseColor: ShadcnBaseColor

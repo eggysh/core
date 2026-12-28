@@ -5514,3 +5514,66 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   assert.equal(posthog?.fields.find((f) => f.key === 'POSTHOG_PERSONAL_API_KEY')?.secret, true)
   assert.equal(posthog?.fields.find((f) => f.key === 'NEXT_PUBLIC_POSTHOG_KEY')?.secret, false)
 })
+
+test('STEP-015 unified SSoT helpers: CliError inheritance, validateProjectTypeInput, buildBackendEnvExampleContent, GPG-signed Tailscale cloud-init, & preset CSV parsers', async () => {
+  const { CliError } = await import('../src/errors.ts')
+  const { GitOpsError } = await import('../src/gitops.ts')
+  const { buildBackendEnvExampleContent, createDefaultBackendConfiguration } = await import(
+    '../src/backend-preset.ts'
+  )
+  const { buildCloudProvisioningScript, buildCoolifyCloudInitYaml } = await import(
+    '../src/cloud-providers.ts'
+  )
+  const { validateProjectTypeInput } = await import('../src/shadcn-preset.ts')
+  const {
+    DESKTOP_ONLY_CLI_WARNING_TEXT,
+    parseAdditionalDatabaseSpec,
+    parsePaymentGatewaysCsv,
+    parseProgrammingLanguagesCsv,
+    parseSurfacesCsv,
+  } = await import('../src/presets/index.ts')
+
+  const gErr = new GitOpsError('validation failure')
+  assert.equal(gErr instanceof CliError, true)
+  assert.equal(gErr.exitCode, 1)
+  assert.equal(DESKTOP_ONLY_CLI_WARNING_TEXT, 'available on Eggy desktop app')
+
+  assert.equal(validateProjectTypeInput('fullstack'), 'fullstack')
+  assert.equal(validateProjectTypeInput('web'), 'web-frontend')
+  assert.throws(() => validateProjectTypeInput('mobile-ios'), (err: unknown) => {
+    return err instanceof CliError && /Invalid --project-type 'mobile-ios'/.test(err.message)
+  })
+
+  const supaEnv = buildBackendEnvExampleContent({
+    ...createDefaultBackendConfiguration(),
+    database: 'postgres',
+    databaseProvider: 'supabase',
+    nestjsDevtools: true,
+  })
+  assert.match(supaEnv, /SUPABASE_PROJECT_REF=/)
+  assert.match(supaEnv, /NESTJS_DEVTOOLS_ENABLED=true/)
+
+  const cloudInit = buildCoolifyCloudInitYaml({
+    sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKey admin,injected=1',
+    networkSecurity: 'tailscale',
+  })
+  assert.doesNotMatch(cloudInit, /tailscale\.com\/install\.sh \| sh/)
+  assert.match(cloudInit, /pkgs\.tailscale\.com\/stable\/ubuntu\/noble\.noarmor\.gpg/)
+  assert.doesNotMatch(cloudInit, /admin,injected=1/)
+  assert.match(cloudInit, /admininjected=1/)
+
+  const gcpScript = buildCloudProvisioningScript({ provider: 'google-cloud', instanceName: 'coolify-vm' })
+  assert.match(gcpScript, /tr -d '\\r\\n,'/)
+
+  assert.deepEqual(parseAdditionalDatabaseSpec('redis:ioredis:upstash-redis'), {
+    engine: 'redis',
+    orm: 'ioredis',
+    provider: 'upstash-redis',
+  })
+  assert.deepEqual(parsePaymentGatewaysCsv('mitrans'), ['midtrans'])
+  assert.throws(() => parsePaymentGatewaysCsv('xendit,midtrans'), CliError)
+  assert.deepEqual(parseProgrammingLanguagesCsv('ts,golang,rust'), ['typescript', 'go', 'rust'])
+  assert.equal(parseSurfacesCsv('landing,backoffice').landingPage, true)
+  assert.equal(parseSurfacesCsv('landing,backoffice').backoffice, true)
+  assert.equal(parseSurfacesCsv('landing,backoffice').dashboard, false)
+})

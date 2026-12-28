@@ -4,22 +4,30 @@
  * @license MIT
  */
 import {
+  CREATE_PAYMENT_GATEWAYS,
+  CREATE_PROGRAMMING_LANGUAGES,
   ZERO_DOMAIN_FALLBACK_MODES,
   type BackendDatabase,
   type EggyCreateArchitecturePresetId,
   type EggyCreateDatabaseEngine,
+  type EggyCreateDatabaseOrm,
+  type EggyCreateDatabaseProvider,
   type EggyCreatePaymentGatewayId,
   type EggyCreateProdSubdomainMode,
+  type EggyCreateProgrammingLanguageId,
   type EggyProjectType,
   type ShadcnTemplate,
   type ZeroDomainFallbackMode,
 } from '../enums/index.ts'
+import { GitOpsError } from '../gitops.ts'
 import { buildSslipDomainFromIp } from '../scaffolding.ts'
 import { createDefaultShadcnConfiguration } from '../shadcn-preset.ts'
 import {
+  MAX_PAYMENT_GATEWAYS,
   PRIMARY_PROJECT_TYPE_CATALOG,
   type CompatibleBackendDatabaseOptions,
   type CompatibleCreateDatabaseOptions,
+  type EggyCreateAdditionalDatabase,
   type EggyCreateCustomLayers,
   type EggyCreateDomainSubdomainConfig,
   type EggyCreateGovernanceSelection,
@@ -1154,7 +1162,50 @@ export function resolveZeroDomainFallbackPreview(
     vpsPublicIpv4?: string
     hasBackend?: boolean
   }
+): ResolvedZeroDomainFallback | null
+export function resolveZeroDomainFallbackPreview(
+  repoSlug: string,
+  input?: Partial<EggyCreateDomainSubdomainConfig>,
+  options?: {
+    target?: 'vercel' | 'coolify' | 'mau' | 'none'
+    hasBackend?: boolean
+    sslipBaseIp?: string
+  }
+): ResolvedZeroDomainFallback | null
+export function resolveZeroDomainFallbackPreview(
+  inputOrSlug: Partial<EggyCreateDomainSubdomainConfig> | string,
+  optionsOrInput?:
+    | {
+        deploymentTarget: 'vercel' | 'coolify' | 'mau' | 'none'
+        projectSlug?: string
+        vpsPublicIpv4?: string
+        hasBackend?: boolean
+      }
+    | Partial<EggyCreateDomainSubdomainConfig>,
+  legacyCliOptions?: {
+    target?: 'vercel' | 'coolify' | 'mau' | 'none'
+    hasBackend?: boolean
+    sslipBaseIp?: string
+  }
 ): ResolvedZeroDomainFallback | null {
+  const isLegacyThreeArg = typeof inputOrSlug === 'string'
+  const input: Partial<EggyCreateDomainSubdomainConfig> = isLegacyThreeArg
+    ? ((optionsOrInput as Partial<EggyCreateDomainSubdomainConfig> | undefined) ?? {})
+    : inputOrSlug
+  const options = isLegacyThreeArg
+    ? {
+        deploymentTarget: legacyCliOptions?.target ?? 'vercel',
+        projectSlug: inputOrSlug,
+        vpsPublicIpv4: (legacyCliOptions?.sslipBaseIp || '203.0.113.10').replace(/-/g, '.'),
+        hasBackend: legacyCliOptions?.hasBackend,
+      }
+    : (optionsOrInput as {
+        deploymentTarget: 'vercel' | 'coolify' | 'mau' | 'none'
+        projectSlug?: string
+        vpsPublicIpv4?: string
+        hasBackend?: boolean
+      })
+
   if (String(input.rootDomain ?? '').trim().length > 0) {
     return null
   }
@@ -1302,4 +1353,178 @@ export function resolveZeroDomainFallbackPreview(
   }
 
   return null
+}
+
+export const EXTRA_DB_ENGINES: ReadonlyArray<Exclude<EggyCreateDatabaseEngine, 'none'>> = [
+  'postgres',
+  'redis',
+  'mongodb',
+  'mysql',
+  'sqlite',
+  'cockroachdb',
+  'sqlserver',
+]
+
+export function parseAdditionalDatabaseSpec(raw: string): EggyCreateAdditionalDatabase {
+  const clean = String(raw ?? '').trim().toLowerCase()
+  if (!clean) {
+    throw new GitOpsError(
+      "Empty --add-db value. Expected '<engine>[:<orm>[:<provider>]]' (e.g. 'redis:ioredis:upstash-redis' or 'mongodb:mongoose:mongodb-atlas')."
+    )
+  }
+  const parts = clean.split(':').map((p) => p.trim()).filter(Boolean)
+  if (parts.length < 1 || parts.length > 3) {
+    throw new GitOpsError(
+      `Invalid --add-db '${raw}'. Expected '<engine>[:<orm>[:<provider>]]' (e.g. 'redis:ioredis:upstash-redis').`
+    )
+  }
+  const engineCandidate = parts[0]!
+  if (!(EXTRA_DB_ENGINES as readonly string[]).includes(engineCandidate)) {
+    throw new GitOpsError(
+      `Unsupported --add-db engine '${engineCandidate}'. Allowed engines: ${EXTRA_DB_ENGINES.join(', ')}.`
+    )
+  }
+  const engine = engineCandidate as Exclude<EggyCreateDatabaseEngine, 'none'>
+  const compat = getCompatibleCreateDatabaseOptions(engine)
+  let orm = compat.defaultOrm
+  let provider = compat.defaultProvider
+
+  if (parts.length >= 2) {
+    const p1 = parts[1]!
+    const p2 = parts[2]
+    if ((compat.orms as readonly string[]).includes(p1)) {
+      orm = p1 as EggyCreateDatabaseOrm
+      if (p2 !== undefined) {
+        if (!(compat.providers as readonly string[]).includes(p2)) {
+          throw new GitOpsError(
+            `Incompatible database provider '${p2}' for engine '${engine}'. Allowed providers: ${compat.providers.join(', ')}.`
+          )
+        }
+        provider = p2 as EggyCreateDatabaseProvider
+      }
+    } else if ((compat.providers as readonly string[]).includes(p1)) {
+      provider = p1 as EggyCreateDatabaseProvider
+      if (p2 !== undefined) {
+        if (!(compat.orms as readonly string[]).includes(p2)) {
+          throw new GitOpsError(
+            `Incompatible ORM/SDK '${p2}' for engine '${engine}'. Allowed ORMs/SDKs: ${compat.orms.join(', ')}.`
+          )
+        }
+        orm = p2 as EggyCreateDatabaseOrm
+      }
+    } else {
+      throw new GitOpsError(
+        `Invalid ORM or provider '${p1}' for --add-db engine '${engine}'. Allowed ORMs: ${compat.orms.join(', ')}; allowed providers: ${compat.providers.join(', ')}.`
+      )
+    }
+  }
+
+  if (provider === 'none' || orm === 'none') {
+    throw new GitOpsError(`Additional database '${engine}' requires a non-'none' ORM and provider.`)
+  }
+  return { engine, orm, provider }
+}
+
+export function parsePaymentGatewaysCsv(raw: string): EggyCreatePaymentGatewayId[] {
+  const trimmed = String(raw ?? '').trim().toLowerCase()
+  if (!trimmed || trimmed === 'none') return []
+  const items = trimmed.split(',').map((x) => x.trim()).filter(Boolean)
+  const out: EggyCreatePaymentGatewayId[] = []
+  for (const item of items) {
+    const normalized = item === 'mitrans' ? 'midtrans' : item
+    if (!(CREATE_PAYMENT_GATEWAYS as readonly string[]).includes(normalized)) {
+      throw new GitOpsError(
+        `Invalid payment gateway '${item}'. Allowed gateways: ${CREATE_PAYMENT_GATEWAYS.join(', ')} (or 'none').`
+      )
+    }
+    const id = normalized as EggyCreatePaymentGatewayId
+    if (!out.includes(id)) out.push(id)
+  }
+  if (out.length > MAX_PAYMENT_GATEWAYS) {
+    throw new GitOpsError(
+      `--payment-gateways accepts at most ${MAX_PAYMENT_GATEWAYS} payment gateway (got ${out.length}).`
+    )
+  }
+  return out
+}
+
+export function parseProgrammingLanguagesCsv(raw: string): EggyCreateProgrammingLanguageId[] {
+  const trimmed = String(raw ?? '').trim().toLowerCase()
+  if (!trimmed) return ['typescript']
+  const items = trimmed.split(',').map((x) => x.trim()).filter(Boolean)
+  const out: EggyCreateProgrammingLanguageId[] = []
+  for (const item of items) {
+    const alias =
+      item === 'ts'
+        ? 'typescript'
+        : item === 'js'
+          ? 'javascript'
+          : item === 'golang'
+            ? 'go'
+            : item === 'c#' || item === 'dotnet'
+              ? 'csharp'
+              : item === 'c++' || item === 'c'
+                ? 'cpp'
+                : item
+    if (!(CREATE_PROGRAMMING_LANGUAGES as readonly string[]).includes(alias)) {
+      throw new GitOpsError(
+        `Invalid programming language '${item}'. Allowed built-in languages: ${CREATE_PROGRAMMING_LANGUAGES.join(', ')} (use --custom-languages for arbitrary language labels).`
+      )
+    }
+    const id = alias as EggyCreateProgrammingLanguageId
+    if (!out.includes(id)) out.push(id)
+  }
+  return out.length > 0 ? out : ['typescript']
+}
+
+export function parseSurfacesCsv(raw: string): EggyCreateSurfaceSelection {
+  const trimmed = String(raw ?? '').trim().toLowerCase()
+  if (!trimmed || trimmed === 'none') {
+    return {
+      landingPage: false,
+      authPages: false,
+      dashboard: false,
+      profile: false,
+      cookieDialog: false,
+      backoffice: false,
+    }
+  }
+  if (trimmed === 'all') {
+    return {
+      landingPage: true,
+      authPages: true,
+      dashboard: true,
+      profile: true,
+      cookieDialog: true,
+      backoffice: true,
+    }
+  }
+  const out: EggyCreateSurfaceSelection = {
+    landingPage: false,
+    authPages: false,
+    dashboard: false,
+    profile: false,
+    cookieDialog: false,
+    backoffice: false,
+  }
+  for (const part of trimmed.split(',').map((s) => s.trim()).filter(Boolean)) {
+    if (part === 'landing' || part === 'landing-page' || part === 'landingpage') {
+      out.landingPage = true
+    } else if (part === 'auth' || part === 'auth-pages' || part === 'authpages') {
+      out.authPages = true
+    } else if (part === 'dashboard') {
+      out.dashboard = true
+    } else if (part === 'profile') {
+      out.profile = true
+    } else if (part === 'cookie' || part === 'cookie-dialog' || part === 'cookiedialog') {
+      out.cookieDialog = true
+    } else if (part === 'backoffice' || part === 'admin') {
+      out.backoffice = true
+    } else {
+      throw new GitOpsError(
+        `Invalid --surfaces entry '${part}'. Allowed surfaces: landing, auth, dashboard, profile, cookie-dialog, backoffice (or 'all' / 'none').`
+      )
+    }
+  }
+  return out
 }
