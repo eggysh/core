@@ -115,7 +115,7 @@ export function validateBackendConfiguration(
   } else if (database === 'none') {
     orm = 'none'
   } else if (database === 'redis') {
-    orm = 'upstash-sdk'
+    orm = input.databaseProvider === 'upstash-redis' ? 'upstash-sdk' : 'ioredis'
   } else if (database === 'mongodb') {
     orm = 'prisma'
   } else {
