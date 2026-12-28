@@ -2296,16 +2296,7 @@ jobs:
               return true;
             }
 
-            function isBrokerSignedTagObject(tagJson, strictConfig) {
-              if (tagJson?.verification?.verified !== true) return false;
-              const reason = String(tagJson?.verification?.reason || "").trim().toLowerCase();
-              if (reason && reason !== "valid") return false;
-              const sig = String(tagJson?.verification?.signature || "").trim();
-              if (!sig.startsWith("-----BEGIN SSH SIGNATURE-----")) return false;
-              const actualEmail = String(tagJson?.tagger?.email || "").trim().toLowerCase();
-              if (!actualEmail) return false;
-              const payloadHeader = String(tagJson?.verification?.payload || "").split(/\\r?\\n\\r?\\n/)[0] || "";
-              if (payloadHeader && !payloadHeader.toLowerCase().includes("<" + actualEmail + ">")) return false;
+            function resolveBrokerSignerEmails(strictConfig) {
               const configuredEmail = String(process.env.CLOUD_SIGNER_EMAIL || "").trim().toLowerCase();
               let brokerOrigin = "";
               try {
@@ -2314,18 +2305,36 @@ jobs:
               } catch {}
               if (!brokerOrigin) {
                 if (strictConfig) throw new Error("Cloud tag signing broker URL must use HTTPS.");
-                return false;
+                return null;
               }
               if (!configuredEmail && brokerOrigin !== "https://api.eggy.sh") {
                 if (strictConfig) {
                   throw new Error("EGGY_CLOUD_TAG_SIGNER_EMAIL must be configured when EGGY_REQUIRE_CLOUD_SIGNED_TAGS=true with a custom EGGY_BROKER_URL.");
                 }
-                return false;
+                return null;
               }
-              const allowedEmails = configuredEmail
+              return configuredEmail
                 ? [configuredEmail]
                 : ["372145287+eggyshbot@users.noreply.github.com", "eggyshbot@users.noreply.github.com"];
-              return allowedEmails.includes(actualEmail);
+            }
+
+            function isBrokerSignedTagObject(tagJson, strictConfig, expectedTagName = "") {
+              if (tagJson?.verification?.verified !== true) return false;
+              const reason = String(tagJson?.verification?.reason || "").trim().toLowerCase();
+              if (reason && reason !== "valid") return false;
+              const sig = String(tagJson?.verification?.signature || "").trim();
+              if (!sig.startsWith("-----BEGIN SSH SIGNATURE-----")) return false;
+              const actualEmail = String(tagJson?.tagger?.email || "").trim().toLowerCase();
+              if (!actualEmail) return false;
+              const payloadHeader = String(tagJson?.verification?.payload || "").split(/\\r?\\n\\r?\\n/)[0] || "";
+              const headerLines = payloadHeader ? payloadHeader.split(/\\r?\\n/) : [];
+              if (expectedTagName) {
+                if (String(tagJson?.tag || "").trim() !== expectedTagName) return false;
+                if (headerLines.length > 0 && !headerLines.includes("tag " + expectedTagName)) return false;
+              }
+              if (payloadHeader && !payloadHeader.toLowerCase().includes("<" + actualEmail + ">")) return false;
+              const allowedEmails = resolveBrokerSignerEmails(strictConfig);
+              return Array.isArray(allowedEmails) && allowedEmails.includes(actualEmail);
             }
 
             async function inspectTagRefState(repoFull, tagName, expectedCommitSha, requireCloud = false) {
@@ -2342,10 +2351,13 @@ jobs:
               let resolvedCommitSha = refRes.json?.object?.sha || "";
               let resolvedType = refRes.json?.object?.type || "";
               let wasAnnotated = false;
+              let isOuterAnnotated = true;
               let allAnnotatedVerified = true;
               let allBrokerSigned = true;
               while (resolvedType === "tag" && resolvedCommitSha) {
                 wasAnnotated = true;
+                const expectedSignedName = isOuterAnnotated ? tagName : "";
+                isOuterAnnotated = false;
                 const tagObj = await ghApi("repos/" + repoFull + "/git/tags/" + encodeURIComponent(resolvedCommitSha));
                 if (!tagObj.ok) {
                   throw new Error("Failed to resolve annotated tag " + tagName + " (HTTP " + tagObj.status + ")");
@@ -2353,7 +2365,15 @@ jobs:
                 if (tagObj.json?.verification?.verified !== true) {
                   allAnnotatedVerified = false;
                 }
-                if (!isBrokerSignedTagObject(tagObj.json, requireCloud)) {
+                if (
+                  expectedSignedName &&
+                  typeof tagObj.json?.tag === "string" &&
+                  tagObj.json.tag.trim() &&
+                  tagObj.json.tag.trim() !== expectedSignedName
+                ) {
+                  allAnnotatedVerified = false;
+                }
+                if (!isBrokerSignedTagObject(tagObj.json, requireCloud, expectedSignedName)) {
                   allBrokerSigned = false;
                 }
                 resolvedCommitSha = tagObj.json?.object?.sha || "";
@@ -2370,6 +2390,9 @@ jobs:
 
             async function verifyOrCreateImmutableSemVerTag(repoFull, tagName, commitSha, message, floatingTags) {
               const requireCloud = process.env.REQUIRE_CLOUD_SIGN === "true";
+              if (requireCloud) {
+                resolveBrokerSignerEmails(true);
+              }
               const satisfiesRequiredTag = (st) => (requireCloud ? st.brokerSignedAnnotated : st.verifiedAnnotated);
               const targetState = await inspectTagRefState(repoFull, tagName, commitSha, requireCloud);
               if (targetState.exists && !targetState.matchesCommit) {
