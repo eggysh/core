@@ -151,6 +151,37 @@ test('provision-backoffice.mjs rejects shared prod/preview Upstash URLs before m
     )
     const parsed = JSON.parse(okOut) as { ok: boolean }
     assert.equal(parsed.ok, true)
+
+    // In --production mode, forwards resolved dotenv Upstash credentials even when process.env exports empty strings
+    const scriptsDir = join(tmpDir, 'scripts')
+    execFileSync('mkdir', ['-p', scriptsDir])
+    const stubProvisionPath = join(scriptsDir, 'provision-backoffice.mjs')
+    writeFileSync(stubProvisionPath, scriptContent, 'utf8')
+    writeFileSync(
+      join(scriptsDir, 'bootstrap-backoffice-owner.mjs'),
+      `import assert from 'node:assert/strict'
+assert.equal(process.env.UPSTASH_REDIS_REST_URL, 'https://only-prod.upstash.io')
+assert.equal(process.env.UPSTASH_REDIS_REST_TOKEN, 'tok_prod_example')
+console.log(JSON.stringify({ emailDelivered: false, passwordHashDigest: '' }))
+`,
+      'utf8'
+    )
+    const prodOut = execFileSync(
+      process.execPath,
+      [stubProvisionPath, '--production', '--no-vercel', '--json'],
+      {
+        cwd: tmpDir,
+        env: {
+          ...process.env,
+          UPSTASH_REDIS_REST_URL: '',
+          UPSTASH_REDIS_REST_TOKEN: '',
+        },
+        encoding: 'utf8',
+      }
+    )
+    const prodParsed = JSON.parse(prodOut) as { ok: boolean; ownerBootstrapped: boolean }
+    assert.equal(prodParsed.ok, true)
+    assert.equal(prodParsed.ownerBootstrapped, true)
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }
