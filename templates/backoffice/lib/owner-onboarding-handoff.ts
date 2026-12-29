@@ -6,6 +6,15 @@
 export const OWNER_SETUP_SESSION_STORAGE_KEY = 'eggy_bo_owner_setup_v1'
 export const MAX_OWNER_SETUP_TTL_MS = 30 * 60 * 1000
 
+const ephemeralOnboardingSecrets = new Map<string, string>()
+
+function generateHandoffId(now: number): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
+  }
+  return `bo_${now}`
+}
+
 export interface OwnerOnboardingSetupPayload {
   email: string
   tempPassword: string
@@ -40,12 +49,14 @@ export function consumeOwnerSetupFromWindow(): OwnerOnboardingSetupPayload | nul
     } catch {
       // Ignore restricted history state environments
     }
+    const handoffId = generateHandoffId(now)
+    ephemeralOnboardingSecrets.set(handoffId, parsedFromHash.tempPassword)
     try {
       window.sessionStorage.setItem(
         OWNER_SETUP_SESSION_STORAGE_KEY,
         JSON.stringify({
           email: parsedFromHash.email,
-          tempPassword: parsedFromHash.tempPassword,
+          handoffId,
           capturedAt: now,
         })
       )
@@ -64,12 +75,12 @@ export function consumeOwnerSetupFromWindow(): OwnerOnboardingSetupPayload | nul
     if (!raw) return null
     const parsed = JSON.parse(raw) as {
       email?: unknown
-      tempPassword?: unknown
+      handoffId?: unknown
       capturedAt?: unknown
     }
     const email = typeof parsed.email === 'string' ? parsed.email.trim() : ''
-    const tempPassword =
-      typeof parsed.tempPassword === 'string' ? parsed.tempPassword.trim() : ''
+    const handoffId = typeof parsed.handoffId === 'string' ? parsed.handoffId.trim() : ''
+    const tempPassword = handoffId ? (ephemeralOnboardingSecrets.get(handoffId) ?? '') : ''
     const capturedAt = typeof parsed.capturedAt === 'number' ? parsed.capturedAt : 0
     if (
       !email ||
@@ -77,6 +88,7 @@ export function consumeOwnerSetupFromWindow(): OwnerOnboardingSetupPayload | nul
       tempPassword.length < 8 ||
       now - capturedAt > MAX_OWNER_SETUP_TTL_MS
     ) {
+      if (handoffId) ephemeralOnboardingSecrets.delete(handoffId)
       window.sessionStorage.removeItem(OWNER_SETUP_SESSION_STORAGE_KEY)
       return null
     }
@@ -87,6 +99,7 @@ export function consumeOwnerSetupFromWindow(): OwnerOnboardingSetupPayload | nul
 }
 
 export function clearOwnerSetupHandoff(): void {
+  ephemeralOnboardingSecrets.clear()
   if (typeof window === 'undefined') return
   try {
     window.sessionStorage.removeItem(OWNER_SETUP_SESSION_STORAGE_KEY)

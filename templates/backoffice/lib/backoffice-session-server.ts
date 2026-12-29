@@ -2340,10 +2340,10 @@ if (existsSync(STAFF_STORE_PATH)) {
 
 function generateTempStaffPassword(length = 24): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
-  const bytes = randomBytes(length)
+  const cryptoBuiltin = process.getBuiltinModule('node:crypto') as typeof import('node:crypto')
   let out = ''
   for (let i = 0; i < length; i += 1) {
-    out += alphabet[bytes[i]! % alphabet.length]!
+    out += alphabet[cryptoBuiltin.randomInt(0, alphabet.length)]!
   }
   return out
 }
@@ -2695,6 +2695,12 @@ async function fetchLiveResendMailboxAndAlerts(): Promise<{
 
     const lowerFrom = from.toLowerCase()
     const lowerSubj = subject.toLowerCase()
+    const rawAddr = /<([^>]+)>/.exec(lowerFrom)?.[1] ?? lowerFrom
+    const atIdx = rawAddr.lastIndexOf('@')
+    const fromDomain =
+      atIdx >= 0 ? rawAddr.slice(atIdx + 1).trim().replace(/[^a-z0-9.-].*$/, '') : ''
+    const hasSenderDomain = (rootDomain: string): boolean =>
+      fromDomain === rootDomain || fromDomain.endsWith(`.${rootDomain}`)
     let providerLabel = 'Resend'
     let isAlert = false
     let linkedTab: BackofficeThirdPartyAlertRow['linkedTab'] = 'emails'
@@ -2703,15 +2709,15 @@ async function fetchLiveResendMailboxAndAlerts(): Promise<{
     if (lowerFrom.includes('dmarc') || lowerSubj.includes('dmarc')) {
       providerLabel = 'Google DMARC Reports'
       isAlert = true
-    } else if (lowerFrom.includes('github.com')) {
+    } else if (hasSenderDomain('github.com')) {
       providerLabel = 'GitHub'
       isAlert = true
       linkedTab = 'workspaces'
       linkedTabLabel = 'Workspaces & Billing'
-    } else if (lowerFrom.includes('google.com')) {
+    } else if (hasSenderDomain('google.com')) {
       providerLabel = 'Google'
       isAlert = true
-    } else if (lowerFrom.includes('stripe.com') || lowerFrom.includes('polar.sh')) {
+    } else if (hasSenderDomain('stripe.com') || hasSenderDomain('polar.sh')) {
       providerLabel = 'Billing Provider'
       isAlert = true
       linkedTab = 'workspaces'
