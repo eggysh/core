@@ -138,12 +138,14 @@ declare module 'lucide-react' {
   export const ScrollText: typeof Icon
   export const Search: typeof Icon
   export const Send: typeof Icon
+  export const Shield: typeof Icon
   export const ShieldAlert: typeof Icon
   export const ShieldCheck: typeof Icon
   export const Smartphone: typeof Icon
   export const Sparkles: typeof Icon
   export const Sun: typeof Icon
   export const UserCheck: typeof Icon
+  export const UserCircle: typeof Icon
   export const Users: typeof Icon
 }
 
@@ -154,12 +156,16 @@ declare module '@/lib/vpn-access' {
     clientIp: string | null
     maskedClientIp?: string | null
   }
+  export function extractTrustedBackofficeClientIp(
+    headers: Headers | Record<string, string | string[] | undefined>
+  ): string | null
+  export function maskBackofficeClientIp(ip: string | null | undefined): string
   export function evaluateBackofficeVpnAccess(
-    request: { url: string; headers: Headers | Record<string, string | string[] | undefined> },
+    request: { url?: string; headers: Headers | Record<string, string | string[] | undefined> },
     env?: Record<string, string | undefined>
   ): BackofficeVpnEvaluation
   export function evaluateBackofficeVpnAccessAsync(
-    request: { url: string; headers: Headers | Record<string, string | string[] | undefined> },
+    request: { url?: string; headers: Headers | Record<string, string | string[] | undefined> },
     env?: Record<string, string | undefined>,
     options?: Record<string, unknown>
   ): Promise<BackofficeVpnEvaluation>
@@ -193,14 +199,10 @@ declare module '@workspace/core' {
     nowMs?: number
   }): { valid: boolean; matchedStep: number | null }
   export function buildLiveOAuthPkceRedirect(params: Record<string, any>): {
-    url?: string
-    authorizationUrl?: string
-    cookieName?: string
-    cookieValue?: string
-    pkceCookieValue?: string
-    maxAgeSeconds?: number
+    authorizationUrl: string
+    signedCookiePayload: string
     state?: string
-  }
+  } | null
   export function decryptJsonEnvelope<T = Record<string, any>>(
     envelope: string,
     masterKey?: string,
@@ -234,6 +236,7 @@ declare module '@workspace/ui/components/*' {
   export const BreadcrumbPage: AnyUi
   export const Button: AnyUi
   export const Card: AnyUi
+  export const CardAction: AnyUi
   export const CardContent: AnyUi
   export const CardDescription: AnyUi
   export const CardFooter: AnyUi
@@ -249,6 +252,7 @@ declare module '@workspace/ui/components/*' {
   export const Label: AnyUi
   export const ScrollArea: AnyUi
   export const Select: AnyUi
+  export const SelectBox: AnyUi
   export const SelectContent: AnyUi
   export const SelectItem: AnyUi
   export const SelectTrigger: AnyUi
@@ -273,6 +277,7 @@ declare module '@workspace/ui/components/*' {
   export const SidebarProvider: AnyUi
   export const SidebarRail: AnyUi
   export const SidebarTrigger: AnyUi
+  export const useSidebar: AnyUi
   export const Skeleton: AnyUi
   export const Switch: AnyUi
   export const Table: AnyUi
