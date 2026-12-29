@@ -379,9 +379,9 @@ export function assertDistinctProdAndPreviewUpstashUrls(
 
 async function classifyVercelUpsertResponse(
   resp: Response
-): Promise<{ readonly accepted: boolean; readonly status: number }> {
+): Promise<{ readonly accepted: boolean; readonly status: number; readonly fromFailedBody: boolean }> {
   if (!resp.ok) {
-    return { accepted: false, status: resp.status }
+    return { accepted: false, status: resp.status, fromFailedBody: false }
   }
   const bodyJson = (await resp.clone().json().catch(() => null)) as { failed?: unknown } | null
   if (Array.isArray(bodyJson?.failed) && bodyJson.failed.length > 0) {
@@ -389,9 +389,9 @@ async function classifyVercelUpsertResponse(
       const errCode = String((item as { error?: { code?: unknown } } | null)?.error?.code ?? '')
       return /CONFLICT|ALREADY_EXISTS/i.test(errCode)
     })
-    return { accepted: false, status: isTargetConflict ? 409 : 422 }
+    return { accepted: false, status: isTargetConflict ? 409 : 422, fromFailedBody: true }
   }
-  return { accepted: true, status: resp.status }
+  return { accepted: true, status: resp.status, fromFailedBody: false }
 }
 
 /**
@@ -506,7 +506,50 @@ export async function upsertVercelEnvVarPrivate(
       signal: AbortSignal.timeout(timeoutMs),
     })
     let verdict = await classifyVercelUpsertResponse(res)
-    if (!verdict.accepted && (verdict.status === 400 || verdict.status === 409) && !reconciled) {
+    if (!verdict.accepted && verdict.fromFailedBody && verdict.status === 409) {
+      // Non-destructive in-place PATCH only: never DELETE an existing entry on HTTP-200 body conflicts.
+      const listRes = await fetchImpl(`${apiBase}/v9/projects/${projPath}/env${teamQs}`, {
+        method: 'GET',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      }).catch(() => null)
+      if (listRes?.ok) {
+        const listBody = (await listRes.json().catch(() => ({}))) as {
+          envs?: Array<{ id?: string; key?: string; target?: string[]; gitBranch?: string }>
+        }
+        const wantedBranch = params.gitBranch || null
+        const matching = (Array.isArray(listBody.envs) ? listBody.envs : []).filter((entry) => {
+          if (!entry?.id || entry.key !== body.key) return false
+          if ((entry.gitBranch || null) !== wantedBranch) return false
+          const entryTargets = Array.isArray(entry.target) ? entry.target : []
+          return (
+            entryTargets.length === body.target.length &&
+            body.target.every((t) => entryTargets.includes(t))
+          )
+        })
+        if (matching.length === 1 && matching[0]?.id) {
+          const patchRes = await fetchImpl(
+            `${apiBase}/v9/projects/${projPath}/env/${encodeURIComponent(matching[0].id)}${teamQs}`,
+            {
+              method: 'PATCH',
+              headers,
+              body: JSON.stringify({
+                value: body.value,
+                type: body.type,
+                target: body.target,
+                ...(body.gitBranch ? { gitBranch: body.gitBranch } : {}),
+              }),
+              redirect: 'error',
+              signal: AbortSignal.timeout(timeoutMs),
+            }
+          ).catch(() => null)
+          if (patchRes?.ok) {
+            verdict = { accepted: true, status: patchRes.status, fromFailedBody: false }
+          }
+        }
+      }
+    } else if (!verdict.accepted && (verdict.status === 400 || verdict.status === 409) && !reconciled) {
       await reconcileConflictingEntries()
       res = await fetchImpl(url, {
         method: 'POST',

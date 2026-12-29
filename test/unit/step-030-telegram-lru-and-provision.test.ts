@@ -35,6 +35,10 @@ test('Backoffice blueprint wires $0 Telegram Bot API OTP, bounded Gmail MX LRU c
   assert.match(storeContent, /export async function domainUsesGmailWithTimeout\(/)
   assert.match(storeContent, /GMAIL_MX_LRU_MAX = 256/)
 
+  const securityTabContent = files.get('apps/backoffice/components/views/security-tab.tsx') ?? ''
+  assert.match(securityTabContent, /id="staff-telegram-chat-id"/)
+  assert.match(securityTabContent, /telegramChatId: telegramChatId\.trim\(\)/)
+
   const vpnTestContent = files.get('apps/backoffice/test/backoffice.test.mjs') ?? ''
   assert.ok(vpnTestContent, 'expected apps/backoffice/test/backoffice.test.mjs')
   assert.equal(vpnTestContent.includes('x-vercel-ip-country'), false)
@@ -125,6 +129,18 @@ test('provision-backoffice.mjs rejects shared prod/preview Upstash URLs before m
       ].join('\n') + '\n',
       'utf8'
     )
+    // Refuses local file-backed owner bootstrap when UPSTASH_REDIS_REST_URL/TOKEN remain configured in .env without --production
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, [scriptPath, '--no-vercel', '--json'], {
+          cwd: tmpDir,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      /pass --production \(or --vercel\) to bootstrap Upstash Redis/
+    )
+
+    // Distinct preview URL succeeds cleanly in --no-vercel --no-bootstrap-owner mode
     const okOut = execFileSync(
       process.execPath,
       [scriptPath, '--no-vercel', '--no-bootstrap-owner', '--json'],
