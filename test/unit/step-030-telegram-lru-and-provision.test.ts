@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -14,6 +15,7 @@ import {
   buildBackofficeProvisionScriptMjs,
   buildRunnableBackofficeAppFiles,
 } from '../../src/blueprints/backoffice-scaffold.ts'
+import { createGitopsGitHubClient } from '../../src/github-client.ts'
 import { createDefaultShadcnConfiguration } from '../../src/shadcn-preset.ts'
 
 test('Backoffice blueprint wires $0 Telegram Bot API OTP, bounded Gmail MX LRU cache with timeout, and CGNAT test without x-vercel-ip-country', async () => {
@@ -184,5 +186,54 @@ console.log(JSON.stringify({ emailDelivered: false, passwordHashDigest: '' }))
     assert.equal(prodParsed.ownerBootstrapped, true)
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('createGitopsGitHubClient.syncFloatingTag preserves already-verified annotated floating tags without PATCH clobbering', async () => {
+  const COMMIT_SHA = 'a'.repeat(40)
+  const TAG_OBJ_SHA = 'b'.repeat(40)
+  let patchCount = 0
+  const server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json')
+    if (req.url === '/repos/eggysh/core/git/ref/tags/v0.7' && req.method === 'GET') {
+      res.writeHead(200)
+      res.end(JSON.stringify({ object: { type: 'tag', sha: TAG_OBJ_SHA } }))
+      return
+    }
+    if (req.url === `/repos/eggysh/core/git/tags/${TAG_OBJ_SHA}` && req.method === 'GET') {
+      res.writeHead(200)
+      res.end(
+        JSON.stringify({
+          object: { type: 'commit', sha: COMMIT_SHA },
+          verification: { verified: true },
+        })
+      )
+      return
+    }
+    if (req.url?.startsWith('/repos/eggysh/core/git/refs/tags/') && req.method === 'PATCH') {
+      patchCount += 1
+      res.writeHead(200)
+      res.end(JSON.stringify({}))
+      return
+    }
+    res.writeHead(404)
+    res.end(JSON.stringify({}))
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+  const addr = server.address()
+  const port = typeof addr === 'object' && addr ? addr.port : 0
+  try {
+    const gh = createGitopsGitHubClient({
+      token: 'ghs_unitTestTokenValue0123456789abcdef',
+      repository: 'eggysh/core',
+      apiUrl: `http://127.0.0.1:${port}`,
+      graphqlUrl: `http://127.0.0.1:${port}/graphql`,
+      serverUrl: `http://127.0.0.1:${port}`,
+    })
+    const outcome = await gh.syncFloatingTag('v0.7', COMMIT_SHA, 'v0.7.0')
+    assert.equal(outcome, 'updated')
+    assert.equal(patchCount, 0)
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()))
   }
 })
