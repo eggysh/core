@@ -308,7 +308,7 @@ jobs:
           if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; elif [ -f package.json ]; then pnpm install; fi
           CLEAN_VER="\${RELEASE_TAG#v}"
           npm version "$CLEAN_VER" --no-git-tag-version --allow-same-version
-          pnpm run build --if-present
+          pnpm run --if-present build
           TARBALL=\$(pnpm pack --out "%s-%v.tgz" | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA Sigstore provenance
@@ -434,7 +434,7 @@ jobs:
           if [ -f pnpm-lock.yaml ]; then pnpm install --frozen-lockfile; elif [ -f package.json ]; then pnpm install; fi
           CLEAN_VER="\${RELEASE_TAG#v}"
           npm version "$CLEAN_VER" --no-git-tag-version --allow-same-version
-          pnpm run build --if-present
+          pnpm run --if-present build
           TARBALL=\$(pnpm pack --out "%s-%v.tgz" | tail -n 1)
           printf 'tarball=%s\\n' "$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest signed build provenance (Sigstore / GitHub Attestations)
@@ -617,7 +617,7 @@ jobs:
           RELEASE_VERSION: \${{ needs.release.outputs.version }}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
-          pnpm run build --if-present
+          pnpm run --if-present build
           TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA build provenance (Sigstore)
@@ -704,7 +704,7 @@ jobs:
           RELEASE_VERSION: \${{ needs.release.outputs.version }}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
-          pnpm run build --if-present
+          pnpm run --if-present build
           TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
@@ -739,6 +739,7 @@ jobs:
 on:
   push:
     branches: [${JSON.stringify(mainBranch)}]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -927,7 +928,7 @@ ${validateStep}
           RELEASE_VERSION: \${{ needs.release.outputs.version }}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
-          pnpm run build --if-present
+          pnpm run --if-present build
           TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest SLSA build provenance (Sigstore)
@@ -1014,7 +1015,7 @@ ${validateStep}
           RELEASE_VERSION: \${{ needs.release.outputs.version }}
         run: |
           pnpm pkg set version="$RELEASE_VERSION"
-          pnpm run build --if-present
+          pnpm run --if-present build
           TARBALL="$(pnpm pack --out "%s-%v.tgz" | tail -n 1)"
           echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
       - name: Attest package provenance
@@ -1047,6 +1048,7 @@ ${validateStep}
 on:
   push:
     branches: [${JSON.stringify(mainBranch)}]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -1421,16 +1423,16 @@ while read -r local_ref local_sha remote_ref remote_sha; do
       exit 1
       ;;
   esac
-  case "$local_sha" in
-    *[!0]*) ;;
-    *) continue ;;
-  esac
   for protected in ${uniqueProtected}; do
     if [ "$remote_ref" = "refs/heads/$protected" ]; then
       echo "eggy: direct push to protected branch '$protected' is blocked. Push a work branch (<type>/<slug>) via 'eggy push' or cut releases via 'eggy release'." >&2
       exit 1
     fi
   done
+  case "$local_sha" in
+    *[!0]*) ;;
+    *) continue ;;
+  esac
   case "$remote_ref" in
     refs/heads/release/*)
       echo "eggy: direct push to ephemeral release branch '\${remote_ref#refs/heads/}' is blocked. Run 'eggy task fix \\"<title>\\" --release' or 'eggy release' instead." >&2

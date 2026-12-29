@@ -466,6 +466,7 @@ interface PresetFreeTextExtension {
   pm?: EggyCreateProdSubdomainMode
   pc?: string
   pwr?: boolean
+  crg?: string
   gov?: Partial<EggyCreateGovernanceSelection>
   php?: Partial<EggyCreatePhoneProviderSelection>
   tps?: Partial<EggyCreateThirdPartySelection>
@@ -1581,6 +1582,16 @@ export function encodeEggyCreatePresetPayload(state: EggyCreatePresetState): str
   if (cleanProdMode === 'custom' && cleanProdCustom !== 'app') {
     ext.pc = cleanProdCustom
   }
+  const cleanCoolifyRegion = String(state.deployment.coolifyRegion ?? '')
+    .trim()
+    .slice(0, 48)
+  if (
+    cleanCoolifyRegion &&
+    cleanCoolifyRegion !== 'us-west1' &&
+    /^[A-Za-z0-9._-]{1,48}$/.test(cleanCoolifyRegion)
+  ) {
+    ext.crg = cleanCoolifyRegion
+  }
 
   const govTextKeys: ReadonlyArray<keyof EggyCreateGovernanceSelection> = [
     'mainBranch',
@@ -1927,6 +1938,12 @@ function tryEncodeV6InlinePayload(state: EggyCreatePresetState): bigint | null {
       'coolify' ||
     (cleanProdMode === 'custom' && cleanProdCustom !== 'app')
   ) {
+    return null
+  }
+  const cleanCoolifyRegion = String(state.deployment.coolifyRegion ?? '')
+    .trim()
+    .slice(0, 48)
+  if (cleanCoolifyRegion && cleanCoolifyRegion !== 'us-west1') {
     return null
   }
 
@@ -2535,6 +2552,12 @@ function applyPresetFreeTextExt(
   }
   if (typeof parsedExt.pwr === 'boolean') {
     state.additionalAuth.passwordReset = parsedExt.pwr
+  }
+  if (
+    typeof parsedExt.crg === 'string' &&
+    /^[A-Za-z0-9._-]{1,48}$/.test(parsedExt.crg.trim())
+  ) {
+    state.deployment.coolifyRegion = parsedExt.crg.trim()
   }
   if (
     parsedExt.dist &&
