@@ -18,7 +18,7 @@ export default [
   js.configs.recommended,
   eslintConfigPrettier,
   {
-    files: ["src/**/*.ts", "test/**/*.ts"],
+    files: ["src/**/*.ts", "test/**/*.ts", "templates/backoffice/**/*.ts"],
     languageOptions: {
       parser: babelParser,
       parserOptions: {
@@ -28,6 +28,35 @@ export default [
         },
       },
       globals: {
+        ...globals.node,
+        ...globals.browser,
+      },
+      ecmaVersion: "latest",
+      sourceType: "module",
+    },
+    rules: {
+      "no-unused-vars": "off",
+      "no-undef": "off",
+      "no-redeclare": "off",
+      "no-control-regex": "off",
+      "no-useless-escape": "off",
+    },
+  },
+  {
+    files: ["templates/backoffice/**/*.tsx"],
+    languageOptions: {
+      parser: babelParser,
+      parserOptions: {
+        requireConfigFile: false,
+        babelOptions: {
+          presets: [require.resolve("@babel/preset-typescript")],
+          parserOpts: {
+            plugins: ["jsx"],
+          },
+        },
+      },
+      globals: {
+        ...globals.browser,
         ...globals.node,
       },
       ecmaVersion: "latest",
@@ -42,7 +71,7 @@ export default [
     },
   },
   {
-    files: ["scripts/**/*.mjs", "eslint.config.mjs"],
+    files: ["scripts/**/*.mjs", "templates/backoffice/**/*.mjs", "eslint.config.mjs"],
     languageOptions: {
       globals: {
         ...globals.node,
