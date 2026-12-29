@@ -100,19 +100,19 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/pack-backoffice-templates.mjs",
     "sync:consumers": "node scripts/sync-consumers.mjs",
     "check:sync": "node scripts/sync-consumers.mjs --check",
     "check:production": "node scripts/verify-production-readiness.mjs",
     "check:security": "node scripts/verify-security.mjs && node scripts/verify-production-readiness.mjs",
-    "lint": "eslint --max-warnings=0 \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/**/*.mjs\" eslint.config.mjs",
-    "typecheck": "tsc --noEmit",
+    "lint": "eslint --max-warnings=0 \"src/**/*.ts\" \"templates/backoffice/**/*.{ts,tsx,mjs}\" \"test/**/*.ts\" \"scripts/**/*.mjs\" eslint.config.mjs",
+    "typecheck": "tsc --noEmit && tsc -p templates/backoffice/tsconfig.json --noEmit",
     "test:unit": "node scripts/run-compiled-tests.mjs --default \".test-build/test/*.test.js\" --default \".test-build/test/unit/*.test.js\"",
     "test:integration": "node scripts/run-compiled-tests.mjs --default \".test-build/test/integration/*.test.js\"",
     "test:e2e": "node scripts/run-compiled-tests.mjs --default \".test-build/test/e2e/*.test.js\"",
     "test": "node scripts/run-compiled-tests.mjs --default \".test-build/test/*.test.js\" --default \".test-build/test/unit/*.test.js\" --default \".test-build/test/integration/*.test.js\" --default \".test-build/test/e2e/*.test.js\"",
-    "verify:fast": "pnpm check:security && pnpm check:sync && pnpm lint && pnpm build && pnpm test",
-    "verify": "pnpm check:security && pnpm check:sync && pnpm lint && pnpm build && pnpm test"
+    "verify:fast": "pnpm check:security && pnpm check:sync && pnpm lint && pnpm typecheck && pnpm build && node scripts/pack-backoffice-templates.mjs --check && pnpm test",
+    "verify": "pnpm check:security && pnpm check:sync && pnpm lint && pnpm typecheck && pnpm build && node scripts/pack-backoffice-templates.mjs --check && pnpm test"
   },
   "packageManager": "pnpm@12.30.1",
   "devDependencies": {
