@@ -13,8 +13,12 @@ import { createDefaultShadcnConfiguration } from '../../src/shadcn-preset.ts'
 
 test('Backoffice real TS/TSX templates compile directly under tsc, pack into zero-dep JSON manifest, and render without placeholder or internal header leaks', () => {
   const repoRoot = process.cwd()
+  execFileSync(process.execPath, [resolve(repoRoot, 'scripts/pack-backoffice-templates.mjs')], {
+    cwd: repoRoot,
+    stdio: 'pipe',
+  })
   const manifestPath = resolve(repoRoot, 'dist/blueprints/backoffice-templates.json')
-  assert.equal(existsSync(manifestPath), true, 'Expected dist/blueprints/backoffice-templates.json from pnpm build')
+  assert.equal(existsSync(manifestPath), true, 'Expected dist/blueprints/backoffice-templates.json from packer')
 
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, string>
   for (const requiredKey of [

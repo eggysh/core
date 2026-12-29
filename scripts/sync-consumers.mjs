@@ -208,6 +208,32 @@ const boTemplateFiles = listFilesByExtRecursive(
   BO_TEMPLATE_EXCLUDED
 )
 
+function ensureConsumerBuildPacksBackofficeManifest(pkgFullPath, label) {
+  if (!existsSync(pkgFullPath)) return
+  const raw = readFileSync(pkgFullPath, 'utf8')
+  const pkg = JSON.parse(raw)
+  const buildCmd = String(pkg?.scripts?.build ?? '')
+  if (buildCmd.includes('scripts/pack-backoffice-templates.mjs')) {
+    syncedCount += 1
+    return
+  }
+  if (CHECK_ONLY) {
+    driftErrors.push(
+      `${label} scripts.build must execute 'node scripts/pack-backoffice-templates.mjs' so dist/blueprints/backoffice-templates.json is packaged.`
+    )
+    return
+  }
+  const updatedCmd = buildCmd.includes('tsc -p tsconfig.build.json')
+    ? buildCmd.replace(
+        'tsc -p tsconfig.build.json',
+        'tsc -p tsconfig.build.json && node scripts/pack-backoffice-templates.mjs'
+      )
+    : `${buildCmd} && node scripts/pack-backoffice-templates.mjs`
+  pkg.scripts = { ...pkg.scripts, build: updatedCmd }
+  writeFileSync(pkgFullPath, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8')
+  syncedCount += 1
+}
+
 if (existsSync(PLATFORM_CORE_SRC)) {
   for (const relTpl of boTemplateFiles) {
     const srcContent = readFileSync(join(CORE_BO_TEMPLATES_DIR, relTpl), 'utf8')
@@ -225,6 +251,10 @@ if (existsSync(PLATFORM_CORE_SRC)) {
     join(WORKSPACE_PARENT, 'platform', 'packages', 'core', 'scripts', 'pack-backoffice-templates.mjs'),
     packScriptSrc,
     'platform/packages/core/scripts/pack-backoffice-templates.mjs'
+  )
+  ensureConsumerBuildPacksBackofficeManifest(
+    join(WORKSPACE_PARENT, 'platform', 'packages', 'core', 'package.json'),
+    'platform/packages/core/package.json'
   )
 }
 
@@ -245,6 +275,10 @@ if (existsSync(CLI_SRC)) {
     join(WORKSPACE_PARENT, 'cli', 'scripts', 'pack-backoffice-templates.mjs'),
     packScriptSrc,
     'cli/scripts/pack-backoffice-templates.mjs'
+  )
+  ensureConsumerBuildPacksBackofficeManifest(
+    join(WORKSPACE_PARENT, 'cli', 'package.json'),
+    'cli/package.json'
   )
 }
 
