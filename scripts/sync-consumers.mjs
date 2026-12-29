@@ -172,6 +172,82 @@ if (existsSync(CLI_SRC)) {
   }
 }
 
+function listFilesByExtRecursive(dir, allowedExts, excludedNames = new Set(), prefix = '') {
+  if (!existsSync(dir)) return []
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name)
+  )
+  const out = []
+  for (const entry of entries) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      out.push(...listFilesByExtRecursive(full, allowedExts, excludedNames, rel))
+    } else if (entry.isFile() && !excludedNames.has(entry.name) && !entry.name.endsWith('.d.ts')) {
+      const dot = entry.name.lastIndexOf('.')
+      const ext = dot >= 0 ? entry.name.slice(dot).toLowerCase() : ''
+      if (allowedExts.has(ext)) out.push(rel)
+    }
+  }
+  return out
+}
+
+const CORE_BO_TEMPLATES_DIR = join(CORE_ROOT, 'templates', 'backoffice')
+const PLATFORM_BO_TEMPLATES_DIR = join(
+  PLATFORM_CORE_SRC,
+  'blueprints',
+  'templates',
+  'backoffice'
+)
+const CLI_BO_TEMPLATES_DIR = join(WORKSPACE_PARENT, 'cli', 'templates', 'backoffice')
+const BO_TEMPLATE_EXTS = new Set(['.ts', '.tsx', '.mjs'])
+const BO_TEMPLATE_EXCLUDED = new Set(['tsconfig.json', 'ambient.d.ts'])
+const boTemplateFiles = listFilesByExtRecursive(
+  CORE_BO_TEMPLATES_DIR,
+  BO_TEMPLATE_EXTS,
+  BO_TEMPLATE_EXCLUDED
+)
+
+if (existsSync(PLATFORM_CORE_SRC)) {
+  for (const relTpl of boTemplateFiles) {
+    const srcContent = readFileSync(join(CORE_BO_TEMPLATES_DIR, relTpl), 'utf8')
+    syncOrVerifyFile(
+      join(PLATFORM_BO_TEMPLATES_DIR, relTpl),
+      srcContent,
+      `platform/packages/core/src/blueprints/templates/backoffice/${relTpl}`
+    )
+  }
+  const packScriptSrc = readFileSync(
+    join(CORE_ROOT, 'scripts', 'pack-backoffice-templates.mjs'),
+    'utf8'
+  )
+  syncOrVerifyFile(
+    join(WORKSPACE_PARENT, 'platform', 'packages', 'core', 'scripts', 'pack-backoffice-templates.mjs'),
+    packScriptSrc,
+    'platform/packages/core/scripts/pack-backoffice-templates.mjs'
+  )
+}
+
+if (existsSync(CLI_SRC)) {
+  for (const relTpl of boTemplateFiles) {
+    const srcContent = readFileSync(join(CORE_BO_TEMPLATES_DIR, relTpl), 'utf8')
+    syncOrVerifyFile(
+      join(CLI_BO_TEMPLATES_DIR, relTpl),
+      srcContent,
+      `cli/templates/backoffice/${relTpl}`
+    )
+  }
+  const packScriptSrc = readFileSync(
+    join(CORE_ROOT, 'scripts', 'pack-backoffice-templates.mjs'),
+    'utf8'
+  )
+  syncOrVerifyFile(
+    join(WORKSPACE_PARENT, 'cli', 'scripts', 'pack-backoffice-templates.mjs'),
+    packScriptSrc,
+    'cli/scripts/pack-backoffice-templates.mjs'
+  )
+}
+
 // 3. Cross-repo semantic parity guards (eggysh/gitops latest tag SHA pin, policy spec sync, DEFAULT_COMMIT_TYPES, Object.hasOwn)
 const GITOPS_ROOT = join(WORKSPACE_PARENT, 'gitops')
 const GITOPS_ACTION_DIR = join(GITOPS_ROOT, 'action')
@@ -184,8 +260,8 @@ const coreGitopsRefMatch = corePinsContent.match(
 )
 const canonicalGitopsRef = coreGitopsRefMatch?.[1] ?? null
 
-function resolveLatestGitopsReleaseRef(gitopsRoot) {
-  if (!existsSync(join(gitopsRoot, '.git'))) return null
+function resolveGitopsReleaseRefs(gitopsRoot) {
+  if (!existsSync(join(gitopsRoot, '.git'))) return { latestRef: null, previousRef: null, headIsLatestTag: false }
   try {
     const rawTags = execFileSync('git', ['-C', gitopsRoot, 'tag', '--list', 'v*.*.*'], {
       encoding: 'utf8',
@@ -209,20 +285,35 @@ function resolveLatestGitopsReleaseRef(gitopsRoot) {
         (a, b) =>
           b.major - a.major || b.minor - a.minor || b.patch - a.patch
       )
-    const latest = parsed[0]
-    if (!latest) return null
-    const sha = execFileSync('git', ['-C', gitopsRoot, 'rev-list', '-n', '1', latest.tag], {
+    const toRef = (entry) => {
+      if (!entry) return null
+      const sha = execFileSync('git', ['-C', gitopsRoot, 'rev-list', '-n', '1', entry.tag], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim()
+      return /^[0-9a-f]{40}$/.test(sha) ? { sha, ref: `eggysh/gitops@${sha} # ${entry.tag}` } : null
+    }
+    const latest = toRef(parsed[0])
+    const previous = toRef(parsed[1])
+    const headSha = execFileSync('git', ['-C', gitopsRoot, 'rev-parse', 'HEAD'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim()
-    if (!/^[0-9a-f]{40}$/.test(sha)) return null
-    return `eggysh/gitops@${sha} # ${latest.tag}`
+    return {
+      latestRef: latest?.ref ?? null,
+      previousRef: previous?.ref ?? null,
+      headIsLatestTag: Boolean(latest && headSha === latest.sha),
+    }
   } catch {
-    return null
+    return { latestRef: null, previousRef: null, headIsLatestTag: false }
   }
 }
 
-const latestGitopsReleaseRef = resolveLatestGitopsReleaseRef(GITOPS_ROOT)
+const {
+  latestRef: latestGitopsReleaseRef,
+  previousRef: previousGitopsReleaseRef,
+  headIsLatestTag: gitopsHeadIsLatestTag,
+} = resolveGitopsReleaseRefs(GITOPS_ROOT)
 if (canonicalGitopsRef && latestGitopsReleaseRef && canonicalGitopsRef !== latestGitopsReleaseRef) {
   driftErrors.push(
     `core/src/scaffolding/action-pins-and-config.ts eggyshGitops (${canonicalGitopsRef}) does not match latest eggysh/gitops tag (${latestGitopsReleaseRef})`
@@ -279,7 +370,9 @@ if (canonicalGitopsRef) {
     const fullPath = join(WORKSPACE_PARENT, repoName, relFile)
     if (!existsSync(fullPath)) continue
     let content = readFileSync(fullPath, 'utf8')
-    if (!CHECK_ONLY) {
+    const allowSelfParentPin =
+      repoName === 'gitops' && gitopsHeadIsLatestTag && Boolean(previousGitopsReleaseRef)
+    if (!CHECK_ONLY && !allowSelfParentPin) {
       const updated = content.replace(
         /(uses:\s*)eggysh\/gitops@[0-9a-f]{40}\s*#\s*v[0-9]+\.[0-9]+\.[0-9]+/g,
         `$1${canonicalGitopsRef}`
@@ -296,7 +389,10 @@ if (canonicalGitopsRef) {
     while ((match = usesGitopsLineRe.exec(content)) !== null) {
       matchedCount += 1
       const observed = match[1].trim()
-      if (observed !== canonicalGitopsRef) {
+      const validObserved =
+        observed === canonicalGitopsRef ||
+        (allowSelfParentPin && observed === previousGitopsReleaseRef)
+      if (!validObserved) {
         driftErrors.push(
           `${repoName}/${relFile} uses '${observed}' instead of latest canonical '${canonicalGitopsRef}' (see EGGYSH_LATEST_VERSION_POLICY.md)`
         )
