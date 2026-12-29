@@ -5503,7 +5503,7 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
   assert.doesNotMatch(desktopYml, /Prepared Desktop stage/)
   assert.match(desktopYml, /cargo metadata --manifest-path/)
 
-  // 5. Marketplace workflow wires /api/tag-sign OIDC cloud signing, fails closed when OIDC token is empty under REQUIRE_CLOUD_SIGN=true, and distinguishes signing_mode
+  // 5. Marketplace workflow delegates cloud signing via release.yml, fails closed when cloud-signed tags are missing under REQUIRE_CLOUD_SIGN=true, and distinguishes signing_mode
   const mpYml = buildFourStageGitHubMarketplaceReleaseWorkflowYaml({
     hasGitHubApp: false,
     hasGitHubAction: true,
@@ -5513,9 +5513,9 @@ test('STEP-014 hardening: anchored Dependabot guards, .githooks/pre-push, OIDC M
     devBranch: 'dev',
     marketplaceConfig: distDefaults.githubMarketplace,
   })
-  assert.match(mpYml, /\/api\/tag-sign/)
-  assert.match(mpYml, /tryCloudSignReleaseTagsViaOidc/)
-  assert.match(mpYml, /OIDC response did not include a usable token for required cloud tag signing\./)
+  assert.match(mpYml, /delegateCloudSignViaReleaseWorkflow/)
+  assert.match(mpYml, /actions\/workflows\/release\.yml\/dispatches/)
+  assert.match(mpYml, /without producing cloud-signed tags/)
   assert.match(mpYml, /allAnnotatedVerified = false/)
   assert.match(mpYml, /isBrokerSignedTagObject/)
   assert.match(mpYml, /372145287\+eggyshbot@users\.noreply\.github\.com/)
