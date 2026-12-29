@@ -21,6 +21,11 @@ test('Backoffice real TS/TSX templates compile directly under tsc, pack into zer
   assert.equal(existsSync(manifestPath), true, 'Expected dist/blueprints/backoffice-templates.json from packer')
 
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, string>
+  assert.equal(
+    Object.keys(manifest).length,
+    48,
+    `Expected all 48 Next.js Backoffice files in manifest, got ${Object.keys(manifest).length}`
+  )
   for (const requiredKey of [
     'apps/backoffice/next.config.ts',
     'apps/backoffice/proxy.ts',
@@ -28,6 +33,14 @@ test('Backoffice real TS/TSX templates compile directly under tsc, pack into zer
     'apps/backoffice/lib/site-config.ts',
     'apps/backoffice/lib/backoffice-types.ts',
     'apps/backoffice/lib/backoffice-session-server.ts',
+    'apps/backoffice/components/backoffice-console-shell.tsx',
+    'apps/backoffice/components/backoffice-login-shell.tsx',
+    'apps/backoffice/components/views/users-tab.tsx',
+    'apps/backoffice/components/views/security-tab.tsx',
+    'apps/backoffice/app/layout.tsx',
+    'apps/backoffice/app/api/auth/[action]/route.ts',
+    'apps/backoffice/app/api/backoffice/[slice]/route.ts',
+    'apps/backoffice/test/backoffice.test.mjs',
   ]) {
     assert.equal(typeof manifest[requiredKey], 'string', `Manifest missing ${requiredKey}`)
     assert.equal(
@@ -78,4 +91,31 @@ test('Backoffice real TS/TSX templates compile directly under tsc, pack into zer
   assert.match(emitted.get('apps/backoffice/lib/site-config.ts') ?? '', /export const SITE_NAME = "Orbital Cloud Backoffice"/)
   assert.match(emitted.get('apps/backoffice/lib/site-config.ts') ?? '', /return "https:\/\/bo\.orbital\.example"/)
   assert.match(emitted.get('apps/backoffice/lib/site-config.ts') ?? '', /return "https:\/\/orbital\.example"/)
+  assert.match(
+    emitted.get('apps/backoffice/components/backoffice-console-shell.tsx') ?? '',
+    /from '@custom\/icons'/
+  )
+  assert.match(
+    emitted.get('apps/backoffice/app/layout.tsx') ?? '',
+    /className="has-data-\[variant=inset\]:bg-sidebar"/
+  )
+
+  // Regression guard: literal '$&' and '$$' in brandName must not trigger String.replaceAll pattern expansion
+  const dollarEmitted = new Map(
+    buildRunnableBackofficeAppFiles({
+      brandName: 'A$& $$ Co',
+      repoName: 'dollar-co',
+      description: 'Dollar Co',
+      prodOrigin: 'https://dollar.example',
+      shadcn: createDefaultShadcnConfiguration(),
+    })
+  )
+  assert.match(
+    dollarEmitted.get('apps/backoffice/lib/site-config.ts') ?? '',
+    /export const BRAND_NAME = "A\$& \$\$ Co"/
+  )
+  assert.match(
+    dollarEmitted.get('apps/backoffice/app/layout.tsx') ?? '',
+    /description: "VPN-restricted operations console for A\$& \$\$ Co\."/
+  )
 })
