@@ -148,56 +148,8 @@ test('secret-env-policy blocks numbered/DB client secrets, enforces api.vercel.c
     )
   )
 
-  let postCalls = 0
-  let patchCalls = 0
-  let deleteCalls = 0
+  const seenMethods: string[] = []
   const conflictRes = await upsertVercelEnvVarPrivate({
-    apiBase: 'http://127.0.0.1:4321',
-    token: 'test-token',
-    projectRef: 'prj_demo',
-    key: 'WEBHOOK_SIGNING_SECRET',
-    value: 'test-secret-val',
-    targets: ['production'],
-    fetchFn: (async (input, init) => {
-      const url = String(input)
-      const method = (init?.method ?? 'GET').toUpperCase()
-      if (method === 'POST' && url.includes('/v10/projects/')) {
-        postCalls += 1
-        return new Response(
-          JSON.stringify({
-            created: [],
-            failed: [{ error: { code: 'ENV_CONFLICT', message: 'Conflict' } }],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
-      if (method === 'GET' && url.includes('/v9/projects/')) {
-        return new Response(
-          JSON.stringify({
-            envs: [{ id: 'env_old', key: 'WEBHOOK_SIGNING_SECRET', type: 'plain', target: ['production'] }],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
-      if (method === 'PATCH' && url.includes('/v9/projects/prj_demo/env/env_old')) {
-        patchCalls += 1
-        return new Response('{}', { status: 200 })
-      }
-      if (method === 'DELETE') {
-        deleteCalls += 1
-        return new Response('{}', { status: 200 })
-      }
-      return new Response('{}', { status: 500 })
-    }) as typeof fetch,
-  })
-  assert.equal(conflictRes.ok, true)
-  assert.equal(postCalls, 1)
-  assert.equal(patchCalls, 1)
-  assert.equal(deleteCalls, 0)
-
-  // When in-place PATCH fails (e.g. 503), existing entry is preserved (0 DELETEs) and conflict status 409 is returned
-  let failedPatchDeletes = 0
-  const failedPatchRes = await upsertVercelEnvVarPrivate({
     apiBase: 'http://127.0.0.1:4321',
     token: 'test-token',
     projectRef: 'prj_demo',
@@ -206,15 +158,7 @@ test('secret-env-policy blocks numbered/DB client secrets, enforces api.vercel.c
     targets: ['production'],
     fetchFn: (async (_input, init) => {
       const method = (init?.method ?? 'GET').toUpperCase()
-      if (method === 'POST') {
-        return new Response(
-          JSON.stringify({
-            created: [],
-            failed: [{ error: { code: 'ENV_CONFLICT', message: 'Conflict' } }],
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        )
-      }
+      seenMethods.push(method)
       if (method === 'GET') {
         return new Response(
           JSON.stringify({
@@ -223,13 +167,17 @@ test('secret-env-policy blocks numbered/DB client secrets, enforces api.vercel.c
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
       }
-      if (method === 'DELETE') {
-        failedPatchDeletes += 1
-      }
-      return new Response('{}', { status: 503 })
+      return new Response(
+        JSON.stringify({
+          created: [],
+          failed: [{ error: { code: 'ENV_ALREADY_EXISTS', message: 'Conflict' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
     }) as typeof fetch,
   })
-  assert.equal(failedPatchRes.ok, false)
-  assert.equal(failedPatchRes.status, 409)
-  assert.equal(failedPatchDeletes, 0)
+  assert.equal(conflictRes.ok, false)
+  assert.equal(conflictRes.status, 409)
+  assert.deepEqual(conflictRes.reconciledDeletedIds, [])
+  assert.deepEqual(seenMethods, ['POST'])
 })
