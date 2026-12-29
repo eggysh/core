@@ -1,0 +1,141 @@
+/**
+ * Copyright (c) 2026 Eggy
+ * @author Muhammad Rendra <https://github.com/mnrendra>
+ * @license MIT
+ */
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import {
+  buildBackofficeProvisionScriptMjs,
+  buildRunnableBackofficeAppFiles,
+} from '../../src/blueprints/backoffice-scaffold.ts'
+import { createDefaultShadcnConfiguration } from '../../src/shadcn-preset.ts'
+
+test('Backoffice blueprint wires $0 Telegram Bot API OTP, bounded Gmail MX LRU cache with timeout, and CGNAT test without x-vercel-ip-country', async () => {
+  const files = new Map(
+    buildRunnableBackofficeAppFiles({
+      brandName: 'Acme Studio',
+      repoName: 'acme-studio',
+      description: 'Acme Studio Backoffice',
+      prodOrigin: 'https://acme.example',
+      shadcn: createDefaultShadcnConfiguration(),
+      defaultTheme: 'dark',
+      backofficeOrigin: 'https://backoffice.acme.example',
+    })
+  )
+
+  const storeContent = files.get('apps/backoffice/lib/backoffice-session-server.ts') ?? ''
+  assert.ok(storeContent, 'expected apps/backoffice/lib/backoffice-session-server.ts')
+  assert.match(storeContent, /https:\/\/api\.telegram\.org\/bot\$\{tgBotToken\}\/sendMessage/)
+  assert.match(storeContent, /export async function domainUsesGmailWithTimeout\(/)
+  assert.match(storeContent, /GMAIL_MX_LRU_MAX = 256/)
+
+  const vpnTestContent = files.get('apps/backoffice/test/backoffice.test.mjs') ?? ''
+  assert.ok(vpnTestContent, 'expected apps/backoffice/test/backoffice.test.mjs')
+  assert.equal(vpnTestContent.includes('x-vercel-ip-country'), false)
+
+  // Execute domainUsesGmailWithTimeout behavioral LRU + timeout semantics in isolated runtime
+  const startIdx = storeContent.indexOf('const GMAIL_MX_LRU_MAX = 256')
+  const endIdx = storeContent.indexOf('async function addressUsesGmail(')
+  assert.ok(startIdx > 0 && endIdx > startIdx)
+  const extractedTs = storeContent
+    .slice(startIdx, endIdx)
+    .replace(
+      'export async function domainUsesGmailWithTimeout',
+      'async function domainUsesGmailWithTimeout'
+    )
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-gmail-lru-'))
+  try {
+    const harnessPath = join(tmpDir, 'gmail-lru-check.mts')
+    writeFileSync(
+      harnessPath,
+      `import assert from 'node:assert/strict'
+const dnsResolveMx = async (_h: string) => [{ exchange: 'aspmx.l.google.com', priority: 1 }]
+${extractedTs}
+let calls = 0
+const first = await domainUsesGmailWithTimeout('acme.example', async () => {
+  calls += 1
+  return [{ exchange: 'aspmx.l.google.com', priority: 1 }]
+}, 200)
+const second = await domainUsesGmailWithTimeout('ACME.EXAMPLE', async () => {
+  calls += 1
+  return []
+}, 200)
+assert.equal(first, true)
+assert.equal(second, true)
+assert.equal(calls, 1)
+
+const timedOut = await domainUsesGmailWithTimeout('hang.example', () => new Promise(() => {}), 40)
+assert.equal(timedOut, false)
+console.log('GMAIL_LRU_OK')
+`,
+      'utf8'
+    )
+    const out = execFileSync(process.execPath, [harnessPath], { encoding: 'utf8' })
+    assert.match(out, /GMAIL_LRU_OK/)
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('provision-backoffice.mjs rejects shared prod/preview Upstash URLs before mutation and clears Upstash env in local-only mode', () => {
+  const scriptContent = buildBackofficeProvisionScriptMjs({
+    brandName: 'Acme Studio',
+    repoName: 'acme-studio',
+    backofficeOrigin: 'http://localhost:3005',
+  })
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-prov-guard-'))
+  try {
+    const scriptPath = join(tmpDir, 'provision-backoffice.mjs')
+    writeFileSync(scriptPath, scriptContent, 'utf8')
+    writeFileSync(
+      join(tmpDir, '.env'),
+      [
+        'UPSTASH_REDIS_REST_URL=https://shared-prod.upstash.io/',
+        'UPSTASH_REDIS_REST_TOKEN=tok_prod_example',
+        'PREVIEW_UPSTASH_REDIS_REST_URL=https://SHARED-PROD.upstash.io',
+      ].join('\n') + '\n',
+      'utf8'
+    )
+
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, [scriptPath, '--dry-run'], {
+          cwd: tmpDir,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      /Refusing shared Upstash Redis endpoint across Production and Preview/
+    )
+
+    // Distinct preview URL succeeds cleanly in --no-vercel mode even when UPSTASH_REDIS_REST_URL is in .env
+    writeFileSync(
+      join(tmpDir, '.env'),
+      [
+        'UPSTASH_REDIS_REST_URL=https://only-prod.upstash.io',
+        'UPSTASH_REDIS_REST_TOKEN=tok_prod_example',
+        'PREVIEW_UPSTASH_REDIS_REST_URL=https://isolated-preview.upstash.io',
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    const okOut = execFileSync(
+      process.execPath,
+      [scriptPath, '--no-vercel', '--no-bootstrap-owner', '--json'],
+      {
+        cwd: tmpDir,
+        encoding: 'utf8',
+      }
+    )
+    const parsed = JSON.parse(okOut) as { ok: boolean }
+    assert.equal(parsed.ok, true)
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
