@@ -98,12 +98,24 @@ export function getReviewerTriggerCommand(provider: ReviewerProvider): string {
   return provider === 'none' ? '' : REVIEWER_TRIGGER_COMMANDS[provider]
 }
 
+function stripLinearDelimiters(input: string, openTag: string, closeTag: string): string {
+  let out = ''
+  let pos = 0
+  while (pos < input.length) {
+    const start = input.indexOf(openTag, pos)
+    if (start < 0) { out += input.slice(pos); break }
+    out += `${input.slice(pos, start)} `
+    const end = input.indexOf(closeTag, start + openTag.length)
+    if (end < 0) break
+    pos = end + closeTag.length
+  }
+  return out
+}
+
 function summarizeFindingBody(body: string): string {
-  const cleaned = String(body ?? '')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/!\[(?:security-)?(?:critical|high|medium|low)\]\([^)]*\)/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+  const bounded = String(body ?? '').slice(0, 8192)
+  const noComments = stripLinearDelimiters(bounded, '<!--', '-->')
+  const cleaned = noComments.replace(/\s+/g, ' ').trim()
   return cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned
 }
 
@@ -111,7 +123,7 @@ export function classifyReviewerFindingSeverity(
   provider: ActiveReviewerProvider | 'human',
   body: string
 ): { severity: NormalizedReviewFindingSeverity; blocking: boolean } {
-  const text = String(body ?? '')
+  const text = String(body ?? '').slice(0, 8192)
   if (/🔴\s*Critical|!\[(?:security-)?critical\]|\b(?:severity|priority)\s*[:=]\s*critical\b|\[(?:P0|CRITICAL)\]/i.test(text)) {
     return { severity: 'critical', blocking: true }
   }
