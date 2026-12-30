@@ -111,6 +111,7 @@
     "test:integration": "node scripts/run-compiled-tests.mjs --default \".test-build/test/integration/*.test.js\"",
     "test:e2e": "node scripts/run-compiled-tests.mjs --default \".test-build/test/e2e/*.test.js\"",
     "test": "node scripts/run-compiled-tests.mjs --default \".test-build/test/*.test.js\" --default \".test-build/test/unit/*.test.js\" --default \".test-build/test/integration/*.test.js\" --default \".test-build/test/e2e/*.test.js\"",
+    "test:coverage": "node scripts/run-compiled-tests.mjs --default \".test-build/test/*.test.js\" --default \".test-build/test/unit/*.test.js\" --default \".test-build/test/integration/*.test.js\" --default \".test-build/test/e2e/*.test.js\" --experimental-test-coverage --test-coverage-exclude=\"dist/**\" --test-coverage-exclude=\"test/**\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info",
     "verify:fast": "pnpm check:security && pnpm check:sync && pnpm lint && pnpm typecheck && pnpm build && node scripts/pack-backoffice-templates.mjs --check && pnpm test",
     "verify": "pnpm check:security && pnpm check:sync && pnpm lint && pnpm typecheck && pnpm build && node scripts/pack-backoffice-templates.mjs --check && pnpm test"
   },

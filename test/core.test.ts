@@ -5670,13 +5670,13 @@ test('STEP-015 unified SSoT helpers: CliError inheritance, validateProjectTypeIn
   assert.equal(parseSurfacesCsv('landing,backoffice').dashboard, false)
 })
 
-test('strict system sync branch namespace: rejects non-main chore/sync-* branches and pins gitops v0.5.5', async () => {
+test('strict system sync branch namespace: rejects non-main chore/sync-* branches and pins gitops v0.5.7', async () => {
   const { isSystemMainToDevSyncBranch, validatePullRequest } = await import('../src/gitops.ts')
   const { PUBLISHED_ACTION_REFS } = await import('../src/scaffolding/action-pins-and-config.ts')
 
   assert.equal(
     PUBLISHED_ACTION_REFS.eggyshGitops,
-    'eggysh/gitops@c7a28513035d93109d00357f83d6977b7dd30aa8 # v0.5.5'
+    'eggysh/gitops@a9af374888f36c26d101409d7e481c197dab7cdc # v0.5.7'
   )
   assert.equal(isSystemMainToDevSyncBranch('chore/sync-main-v0-7-2', 'main'), true)
   assert.equal(isSystemMainToDevSyncBranch('chore/sync-trunk-v1-0-0', 'trunk'), true)
@@ -5695,4 +5695,111 @@ test('strict system sync branch namespace: rejects non-main chore/sync-* branche
   })
   assert.equal(nonSystemSyncPr.ok, false)
   assert.match(nonSystemSyncPr.errors.join('\n'), /must match Issue\/Pull Request title .* 1:1/)
+})
+
+test('STEP-W9.1: customer Golden .coderabbit.yaml, Vercel key mutex, staff store helper, .githooks quotes, and env template regex', async () => {
+  const { mkdtempSync, writeFileSync: writeTmp, rmSync: rmTmp } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { validateReviewerFeatureConfiguration } = await import('../src/features-preset.ts')
+  const {
+    collectConfiguredStaffStoreRelPaths,
+    isConfiguredStaffStoreOrSidecarPath,
+  } = await import('../src/backend-preset.ts')
+  const {
+    assertNoClientExposedSecret,
+    upsertVercelEnvVarPrivate,
+    withVercelEnvKeyMutationLock,
+  } = await import('../src/blueprints/secret-env-policy.ts')
+  const { buildVerifySecurityScriptMjs } = await import('../src/blueprints/autopilot-and-tests.ts')
+  const { buildPreCommitHookContent } = await import('../src/scaffolding/workflows-and-hooks.ts')
+
+  // 1. Customer Golden .coderabbit.yaml anti-ping-pong profile + approveOnSkippedReview
+  const defaultCr = buildCodeRabbitYamlContent({
+    reviewer: validateReviewerFeatureConfiguration({ provider: 'coderabbit', plan: 'pro' }),
+    mainBranch: 'main',
+    devBranch: 'dev',
+  })
+  assert.match(defaultCr, /enable_prompt_for_ai_agents:\s*false/)
+  assert.match(defaultCr, /auto_pause_after_reviewed_commits:\s*5/)
+  assert.match(defaultCr, /approve_on_skipped_review:\s*false/)
+  assert.match(defaultCr, /filePatterns:\n\s+-\s*"\.coderabbit\/CODE_INVARIANTS\.md"\n\s+-\s*"eggy\/\*\.md"/)
+  for (const linter of ['biome', 'oxc', 'dotenvLint', 'languagetool', 'markdownlint', 'yamllint']) {
+    assert.match(defaultCr, new RegExp(`${linter}:\\n\\s+enabled:\\s*false`))
+  }
+  const skippedApproveCr = buildCodeRabbitYamlContent({
+    reviewer: validateReviewerFeatureConfiguration({
+      provider: 'coderabbit',
+      plan: 'pro',
+      approveOnSkippedReview: true,
+    }),
+    mainBranch: 'main',
+    devBranch: 'dev',
+  })
+  assert.match(skippedApproveCr, /approve_on_skipped_review:\s*true/)
+
+  // 2. Client-exposed secret guard & Vercel per-key async mutex + teamSlug
+  assert.throws(
+    () => assertNoClientExposedSecret('NEXT_PUBLIC_TURNSTILE_SECRET_KEY', 'plain'),
+    /client-exposed public prefix/
+  )
+  const order: string[] = []
+  await Promise.all([
+    withVercelEnvKeyMutationLock('k1', async () => {
+      order.push('a:start')
+      await new Promise((r) => setTimeout(r, 15))
+      order.push('a:end')
+    }),
+    withVercelEnvKeyMutationLock('k1', async () => {
+      order.push('b:start')
+      order.push('b:end')
+    }),
+  ])
+  assert.deepEqual(order, ['a:start', 'a:end', 'b:start', 'b:end'])
+
+  const seenUrls: string[] = []
+  const upRes = await upsertVercelEnvVarPrivate({
+    apiBase: 'http://127.0.0.1:9999',
+    token: 'tok',
+    projectRef: 'prj_1',
+    teamSlug: 'acme-team',
+    key: 'APP_ENV',
+    value: 'staging',
+    targets: ['preview'],
+    fetchFn: (async (url: string | URL) => {
+      seenUrls.push(String(url))
+      return new Response(JSON.stringify({ created: [] }), { status: 200 })
+    }) as typeof fetch,
+  })
+  assert.equal(upRes.ok, true)
+  assert.ok(seenUrls.some((u) => u.includes('slug=acme-team')))
+
+  // 3. collectConfiguredStaffStoreRelPaths & isConfiguredStaffStoreOrSidecarPath
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'eggy-staff-store-'))
+  try {
+    writeTmp(
+      join(tmpRepo, '.env.local'),
+      'export BACKOFFICE_STAFF_STORE_PATH="data/staff\\$1.json" # inline comment\n',
+      'utf8'
+    )
+    const rels = collectConfiguredStaffStoreRelPaths(tmpRepo, {})
+    assert.deepEqual(rels, ['data/staff$1.json'])
+    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/staff$1.json', rels), true)
+    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/staff$1.json.bak', rels), true)
+    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/other/staff$1.json', rels), false)
+
+    writeTmp(join(tmpRepo, '.env'), 'BACKOFFICE_STAFF_STORE_PATH="$HOME/staff.json"\n', 'utf8')
+    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpRepo, {}), /unescaped '\$'/)
+    writeTmp(join(tmpRepo, '.env'), 'BACKOFFICE_STAFF_STORE_PATH="."\n', 'utf8')
+    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpRepo, {}), /repository root/)
+  } finally {
+    rmTmp(tmpRepo, { recursive: true, force: true })
+  }
+
+  // 4. .githooks/pre-commit strip_edge_quotes & verify-security ALLOWED_ENV_TEMPLATE_RE
+  const preCommit = buildPreCommitHookContent(['main', 'dev'])
+  assert.match(preCommit, /strip_edge_quotes/)
+  assert.match(preCommit, /\\\.env\(\[._-\]\[A-Za-z0-9._-\]\+\)\?/)
+  const secScript = buildVerifySecurityScriptMjs('acme')
+  assert.doesNotMatch(secScript, /template\|test/)
+  assert.match(secScript, /\[._-\]\[A-Za-z0-9._-\]\+/)
 })

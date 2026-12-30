@@ -540,7 +540,8 @@ if (existsSync(join(CLI_SRC, 'github.ts'))) {
 }
 
 if (existsSync(join(GITOPS_ACTION_DIR, 'gitops.mjs'))) {
-  const coreGitopsSrc = readFileSync(join(CORE_SRC, 'enums', 'gitflow.ts'), 'utf8')
+  const coreFlowEnumSrc = readFileSync(join(CORE_SRC, 'enums', 'gitflow.ts'), 'utf8')
+  const coreGitopsModuleSrc = readFileSync(join(CORE_SRC, 'gitops.ts'), 'utf8')
   const actionGitopsSrc = readFileSync(join(GITOPS_ACTION_DIR, 'gitops.mjs'), 'utf8')
   const extractTypes = (src) => {
     const m = src.match(/DEFAULT_COMMIT_TYPES\s*=\s*(?:Object\.freeze\(\s*)?\[([^\]]+)\]/)
@@ -550,12 +551,40 @@ if (existsSync(join(GITOPS_ACTION_DIR, 'gitops.mjs'))) {
       .map((s) => s.trim().replace(/^['"]|['"]$/g, ''))
       .filter(Boolean)
   }
-  const coreTypes = extractTypes(coreGitopsSrc)
+  const coreTypes = extractTypes(coreFlowEnumSrc)
   const actionTypes = extractTypes(actionGitopsSrc)
   if (coreTypes.length === 0 || coreTypes.join(',') !== actionTypes.join(',')) {
     driftErrors.push(
       `DEFAULT_COMMIT_TYPES drift between core/src/enums/gitflow.ts (${coreTypes.join(',')}) and gitops/action/gitops.mjs (${actionTypes.join(',')})`
     )
+  }
+  const combinedCoreGitops = `${coreFlowEnumSrc}\n${coreGitopsModuleSrc}`
+  const REQUIRED_SHARED_GITOPS_EXPORTS = [
+    'DEFAULT_BRANCH_AUTHOR_ASSOCIATIONS',
+    'DEFAULT_RELEASE_BRANCH_PATTERN',
+    'DEFAULT_HOTFIX_BRANCH_PATTERN',
+    'DEFAULT_DEPENDABOT_POOL_BRANCH',
+    'DEFAULT_DEV_ALLOWED_BOTS',
+    'GitOpsError',
+    'validateBranchName',
+    'validateDependabotPoolBranch',
+    'isDependabotPrSafeMinorOrPatch',
+    'isOfficialEggyFirstPartyDependabotUpdate',
+    'evaluateDependabotPromoteSafetyGuard',
+    'resolveRepoEggyConfig',
+    'parseSemver',
+    'compareSemver',
+    'parseIssueOrPrTitle',
+    'validatePullRequest',
+    'generateChangelogMarkdown',
+  ]
+  for (const sym of REQUIRED_SHARED_GITOPS_EXPORTS) {
+    const re = new RegExp(`export\\s+(?:const|function|class)\\s+${sym}\\b`)
+    if (!re.test(combinedCoreGitops) || !re.test(actionGitopsSrc)) {
+      driftErrors.push(
+        `Shared GitOps export '${sym}' missing from core/src/gitops.ts or gitops/action/gitops.mjs`
+      )
+    }
   }
 }
 
