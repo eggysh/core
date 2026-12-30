@@ -2309,17 +2309,26 @@ export function readBrowserCookieConsent(): ScaffoldCookieConsentPreferences | n
   return null
 }
 
+export function isBrowserGlobalPrivacyControlEnabled(): boolean {
+  if (typeof navigator === "undefined") return false
+  return (
+    (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true ||
+    navigator.doNotTrack === "1"
+  )
+}
+
 export function writeBrowserCookieConsent(input: {
   preferences: boolean
   analytics: boolean
 }): ScaffoldCookieConsentPreferences {
   const now = new Date()
+  const gpcHonored = isBrowserGlobalPrivacyControlEnabled()
   const saved: ScaffoldCookieConsentPreferences = {
     version: 1,
     confirmed: true,
     essential: true,
     preferences: input.preferences,
-    analytics: input.analytics,
+    analytics: gpcHonored ? false : input.analytics,
     updatedAt: now.toISOString(),
   }
   if (typeof document !== "undefined") {
@@ -2340,6 +2349,7 @@ export function writeBrowserCookieConsent(input: {
         body: JSON.stringify({
           preferences: saved.preferences,
           analytics: saved.analytics,
+          gpcHonored,
           surface: "web",
           updatedAt: saved.updatedAt,
         }),
@@ -2417,6 +2427,7 @@ export function CookieConsentDialog({
   const [analyticsEnabled, setAnalyticsEnabled] = React.useState(
     initialConsent?.analytics ?? false
   )
+  const [gpcHonored, setGpcHonored] = React.useState(false)
 
   React.useEffect(() => {
     if (fallbackOnly) return
@@ -2432,11 +2443,15 @@ export function CookieConsentDialog({
   }, [fallbackOnly])
 
   React.useEffect(() => {
+    const gpc = isBrowserGlobalPrivacyControlEnabled()
+    setGpcHonored(gpc)
     const live = readBrowserCookieConsent()
     if (live) {
       setConsent(live)
       setPreferencesEnabled(live.preferences)
-      setAnalyticsEnabled(live.analytics)
+      setAnalyticsEnabled(gpc ? false : live.analytics)
+    } else if (gpc) {
+      setAnalyticsEnabled(false)
     }
     setHydrated(true)
 
@@ -2529,7 +2544,7 @@ export function CookieConsentDialog({
             </div>
             <Badge variant="secondary">
               <ShieldCheckIcon data-icon="inline-start" />
-              Privacy First
+              {gpcHonored ? "Sec-GPC Honored" : "Privacy First"}
             </Badge>
           </div>
           <DialogDescription className="text-xs leading-relaxed">
@@ -2582,7 +2597,8 @@ export function CookieConsentDialog({
               </div>
               <Switch
                 size="sm"
-                checked={analyticsEnabled}
+                checked={gpcHonored ? false : analyticsEnabled}
+                disabled={gpcHonored}
                 onCheckedChange={(v) => setAnalyticsEnabled(Boolean(v))}
                 aria-label="Privacy-safe analytics cookies"
               />
@@ -2614,11 +2630,11 @@ export function CookieConsentDialog({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => save(preferencesEnabled, analyticsEnabled)}
+                onClick={() => save(preferencesEnabled, gpcHonored ? false : analyticsEnabled)}
               >
                 Save Preferences
               </Button>
-              <Button type="button" size="sm" onClick={() => save(true, true)}>
+              <Button type="button" size="sm" onClick={() => save(true, !gpcHonored)}>
                 <CheckIcon data-icon="inline-start" />
                 Accept All
               </Button>
@@ -2642,7 +2658,7 @@ export function CookieConsentDialog({
               >
                 Essential Only
               </Button>
-              <Button type="button" size="sm" onClick={() => save(true, true)}>
+              <Button type="button" size="sm" onClick={() => save(true, !gpcHonored)}>
                 <CheckIcon data-icon="inline-start" />
                 Accept Cookies
               </Button>

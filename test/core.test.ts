@@ -3027,6 +3027,26 @@ test('CodeQL linear sanitizers & unbiased cryptographic helpers behave determini
     maskIntegrationFieldValue('postgresql://admin:s3cr3tPass@db.internal:5432/app', true),
     'postgresql://admin:••••••••@db.internal:5432/app'
   )
+  assert.equal(
+    maskIntegrationFieldValue('postgresql://:s3cr3tPass@db.internal:5432/app', true),
+    'postgresql://:••••••••@db.internal:5432/app'
+  )
+  assert.equal(
+    maskIntegrationFieldValue('redis://:s3cr3tPass@cache.internal:6379?tls=true&password=extra', true),
+    'redis://:••••••••@cache.internal:6379?tls=true&password=••••••••'
+  )
+  assert.equal(
+    maskIntegrationFieldValue('amqps://worker:s3cr3tPass@mq.internal:5671/vhost', true),
+    'amqps://worker:••••••••@mq.internal:5671/vhost'
+  )
+  assert.equal(
+    maskIntegrationFieldValue('https://api.example.com/v1/connect?sslmode=require&api_key=s3cr3tKey', true),
+    'https://api.example.com/••••••••?sslmode=require&api_key=••••••••'
+  )
+  assert.equal(
+    maskIntegrationFieldValue('https://hooks.slack.com/services/T000/B000/SECRET1234', true),
+    'http••••••••1234'
+  )
   assert.equal(normalizeTelegramBotUsername('https://t.me/@EggySecurityBot?start=abc'), 'EggySecurityBot')
   assert.equal(buildOAuthCallbackUrl('https://eggy.sh///', 'google'), 'https://eggy.sh/auth/google/callback')
   assert.equal(
@@ -5985,6 +6005,39 @@ test('Release v0.8.0 comprehensive behavioral coverage: vpn-access IPv4/IPv6/OAu
     ),
     '203.0.113.2'
   )
+  assert.equal(
+    vpnMod.extractTrustedBackofficeClientIp(
+      {
+        'cf-connecting-ip': '100.64.0.9',
+        'x-real-ip': '100.64.0.8',
+        'x-forwarded-for': '203.0.113.1, 203.0.113.44, 198.51.100.10',
+      },
+      { TRUST_CLOUDFLARE_PROXY: '1', TRUST_PROXY: '1', TRUSTED_PROXY_HOPS: '2' }
+    ),
+    '203.0.113.44'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { host: 'localhost' } },
+      {
+        NODE_ENV: 'production',
+        BACKOFFICE_REQUIRE_VPN: '1',
+        BACKOFFICE_CHECK_LOCAL_VPN_INTERFACES: '1',
+      }
+    ).allowed,
+    false
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { host: 'localhost.attacker.example' } },
+      {
+        NODE_ENV: 'development',
+        BACKOFFICE_REQUIRE_VPN: '1',
+        BACKOFFICE_CHECK_LOCAL_VPN_INTERFACES: '1',
+      }
+    ).allowed,
+    false
+  )
   assert.equal(typeof vpnMod.hasActiveLocalVpnTunnelInterface(['10.99.0.0/16']), 'boolean')
 
   assert.equal(
@@ -6300,4 +6353,112 @@ test('Release v0.8.0 comprehensive behavioral coverage: vpn-access IPv4/IPv6/OAu
   } finally {
     rmTmp(tmpRunner, { recursive: true, force: true })
   }
+})
+
+test('Turnstile empty-action fail-closed, Planet49 + Sec-GPC cookie defaults, bot-login comment guard, and truthful Backoffice privacy disclosure', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { pathToFileURL } = await import('node:url')
+  const { buildIntegrationsBlueprintTs } = await import('../src/blueprints/integrations-runtime.ts')
+  const { buildFullstackUiBlocksTsx } = await import('../src/blueprints/fullstack-ui-blocks.ts')
+  const { createDefaultUserConfiguration } = await import('../src/scaffolding.ts')
+  const { createGitopsGitHubClient } = await import('../src/github-client.ts')
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-core-12a-'))
+  const origFetch = globalThis.fetch
+  try {
+    const bpPath = join(tmpDir, 'integrations-bp.mts')
+    writeFileSync(bpPath, buildIntegrationsBlueprintTs(), 'utf8')
+    const bpMod = (await import(pathToFileURL(bpPath).href)) as {
+      verifyTurnstileChallenge: (
+        token: string | null | undefined,
+        remoteIp?: string,
+        expectedAction?: string,
+        env?: NodeJS.ProcessEnv
+      ) => Promise<boolean>
+      createCookieConsentPreferences: (input?: {
+        preferences?: boolean
+        analytics?: boolean
+        gpc?: boolean
+        headers?: Record<string, string | undefined> | null
+      }) => { preferences: boolean; analytics: boolean }
+      isGlobalPrivacyControlEnabled: (headers?: Record<string, string | undefined> | null) => boolean
+    }
+
+    const defaultConsent = bpMod.createCookieConsentPreferences()
+    assert.equal(defaultConsent.preferences, false)
+    assert.equal(defaultConsent.analytics, false)
+    assert.equal(bpMod.isGlobalPrivacyControlEnabled({ 'Sec-GPC': '1' }), true)
+    const gpcForced = bpMod.createCookieConsentPreferences({
+      preferences: true,
+      analytics: true,
+      headers: { 'Sec-GPC': '1' },
+    })
+    assert.equal(gpcForced.preferences, true)
+    assert.equal(gpcForced.analytics, false)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch
+    const missingActionVerdict = await bpMod.verifyTurnstileChallenge('tok_123', undefined, 'login', {
+      NODE_ENV: 'production',
+      TURNSTILE_SECRET_KEY: 'secret_key_for_unit_test',
+    })
+    assert.equal(missingActionVerdict, false)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true, action: 'login' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch
+    const matchingActionVerdict = await bpMod.verifyTurnstileChallenge('tok_123', undefined, 'login', {
+      NODE_ENV: 'production',
+      TURNSTILE_SECRET_KEY: 'secret_key_for_unit_test',
+    })
+    assert.equal(matchingActionVerdict, true)
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify([
+          { id: 51, user: { type: 'Bot', login: '' }, body: '<!-- eggy-gitops:pr-check -->\nspoof' },
+          { id: 52, user: { type: 'Bot', login: 'eggyshbot[bot]' }, body: '<!-- eggy-gitops:pr-check -->\nvalid' },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as typeof fetch
+    const gh = createGitopsGitHubClient({ token: 'ghs_test', repository: 'acme/demo' })
+    const foundComment = await gh.findCommentWithMarker(1, '<!-- eggy-gitops:pr-check -->')
+    assert.equal(foundComment?.id, 52)
+  } finally {
+    globalThis.fetch = origFetch
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  const defaultCfg = createDefaultUserConfiguration('fullstack')
+  const cookieUiSrc = buildFullstackUiBlocksTsx({
+    repoName: 'acme-web',
+    owner: 'acme',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    projectType: 'fullstack',
+    hasShadcn: true,
+    hasNextJs: true,
+    hasBackend: true,
+    auth: defaultCfg.auth!,
+    email: defaultCfg.email!,
+    monitoring: defaultCfg.monitoring!,
+    stack: defaultCfg.stack!,
+  })
+  assert.match(cookieUiSrc, /isBrowserGlobalPrivacyControlEnabled/)
+  assert.match(cookieUiSrc, /Sec-GPC Honored/)
+
+  const boPrivacySrc = readFileSync(
+    join(process.cwd(), 'templates', 'backoffice', 'app', 'privacy', 'page.tsx'),
+    'utf8'
+  )
+  assert.doesNotMatch(boPrivacySrc, /ISO country continuity/)
+  assert.match(boPrivacySrc, /BGP ASN continuity/)
+  assert.match(boPrivacySrc, /Meta WhatsApp Cloud API, Telegram Bot\/Gateway API, or SMS providers/)
 })
