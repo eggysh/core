@@ -19,7 +19,7 @@ Eggy core library powering project setup, workflow rules, code security, and aut
   - **73-provider Integrations Hub Catalog** across 12 categories (`integrations-catalog.ts`).
   - **14-provider Social OAuth/OIDC** metadata & hardened runtime blueprints with zero-rotation Apple `ES256` JWT synthesis and `nOAuth` email-verification guards (`oauth-providers.ts`).
   - **Zero-Touch 2FA & Passkeys**: RFC 6238 TOTP + `AES-256-GCM` envelope rotation + 10 keyed HMAC-SHA256 recovery codes + WebAuthn/FIDO2 Passkeys (`mfa-webauthn.ts`, `qr-svg.ts`).
-  - **Multi-Cloud & Desktop Protocols**: Vercel (`$0` Hobby) and Coolify v4 6-cloud self-hosting matrix (`cloud-providers.ts`), Tauri v2 Desktop IPC contracts (`desktop-protocol.ts`), and stage-aware `docs.eggy.sh` URL resolvers (`EGGY_DOCS_DOMAINS`).
+  - **Multi-Cloud, Universal Multi-Reviewer, & Desktop Protocols**: Universal 3-Signal PR Review Gate & Zero-Ping-Pong config builders (`reviewer-adapter.ts`: `coderabbit`, `greptile`, `cursor`, `copilot`, `gemini`, `claude`, `none`), Vercel (`$0` Hobby) and Coolify v4 6-cloud self-hosting matrix (`cloud-providers.ts`), Tauri v2 Desktop IPC contracts (`desktop-protocol.ts`), and stage-aware `docs.eggy.sh` URL resolvers (`EGGY_DOCS_DOMAINS`).
 - **4-Stage Multi-Target Distribution Generators**:
   - 40-char SHA-pinned GitHub Actions workflow generators (`distribution/`) for Vercel, Self-Host Coolify + Tailscale Zero-Trust, Multi-Arch OCI Docker + Cosign, Dual-Registry NPM OIDC Provenance, Mobile (Expo EAS / Google Play / TestFlight), Desktop (Tauri v2 Ed25519 Signed Auto-Updater), and GitHub Marketplace Actions/Apps.
 - **Centralized `eggy/` Blueprints (`eggy-blueprint.ts`, `blueprints/`)**:
@@ -67,4 +67,4 @@ pnpm verify
 
 Copyright (c) 2026 Eggy. Author: [Muhammad Rendra](https://github.com/mnrendra). Licensed under the [MIT License](./LICENSE). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
-All third-party product names and marks referenced in catalogs or blueprints (including GitHub, Google, Apple, Microsoft, Meta, AWS, Vercel, Supabase, Neon, Cloudflare, Resend, Polar.sh, Stripe, Coolify, Docker, npm, and Tauri) are trademarks of their respective owners and are excluded from the MIT license grant. Eggy is an independent platform and is not affiliated with, sponsored by, or endorsed by any third-party provider.
+All third-party product names and marks referenced in catalogs or blueprints (including GitHub, GitHub Copilot, Google, Gemini, Apple, Microsoft, Meta, Anthropic Claude, CodeRabbit, Greptile, Cursor, AWS, Vercel, Supabase, Neon, Cloudflare, Resend, Polar.sh, Stripe, Coolify, Docker, npm, and Tauri) are trademarks of their respective owners and are excluded from the MIT license grant. Eggy is an independent platform and is not affiliated with, sponsored by, or endorsed by any third-party provider.
