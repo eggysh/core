@@ -15,31 +15,6 @@ function generateHandoffId(now: number): string {
   return `bo_${now}`
 }
 
-function encodeTabScopedOnboardingSecret(handoffId: string, secret: string): string {
-  const keyBytes = new TextEncoder().encode(`eggy_bo_setup:${handoffId}`)
-  const plainBytes = new TextEncoder().encode(secret)
-  const masked = new Uint8Array(plainBytes.length)
-  for (let i = 0; i < plainBytes.length; i += 1) masked[i] = plainBytes[i]! ^ keyBytes[i % keyBytes.length]!
-  let binary = ''
-  for (const byte of masked) binary += String.fromCharCode(byte)
-  return typeof globalThis.btoa === 'function' ? globalThis.btoa(binary) : Buffer.from(masked).toString('base64')
-}
-
-function decodeTabScopedOnboardingSecret(handoffId: string, encoded: string): string {
-  try {
-    const rawBytes =
-      typeof globalThis.atob === 'function'
-        ? Uint8Array.from(globalThis.atob(encoded), (c) => c.charCodeAt(0))
-        : new Uint8Array(Buffer.from(encoded, 'base64'))
-    const keyBytes = new TextEncoder().encode(`eggy_bo_setup:${handoffId}`)
-    const out = new Uint8Array(rawBytes.length)
-    for (let i = 0; i < rawBytes.length; i += 1) out[i] = rawBytes[i]! ^ keyBytes[i % keyBytes.length]!
-    return new TextDecoder().decode(out)
-  } catch {
-    return ''
-  }
-}
-
 export interface OwnerOnboardingSetupPayload {
   email: string
   tempPassword: string
@@ -76,14 +51,12 @@ export function consumeOwnerSetupFromWindow(): OwnerOnboardingSetupPayload | nul
     }
     const handoffId = generateHandoffId(now)
     ephemeralOnboardingSecrets.set(handoffId, parsedFromHash.tempPassword)
-    const handoffSecret = encodeTabScopedOnboardingSecret(handoffId, parsedFromHash.tempPassword)
     try {
       window.sessionStorage.setItem(
         OWNER_SETUP_SESSION_STORAGE_KEY,
         JSON.stringify({
           email: parsedFromHash.email,
           handoffId,
-          handoffSecret,
           capturedAt: now,
         })
       )
@@ -103,16 +76,11 @@ export function consumeOwnerSetupFromWindow(): OwnerOnboardingSetupPayload | nul
     const parsed = JSON.parse(raw) as {
       email?: unknown
       handoffId?: unknown
-      handoffSecret?: unknown
       capturedAt?: unknown
     }
     const email = typeof parsed.email === 'string' ? parsed.email.trim() : ''
     const handoffId = typeof parsed.handoffId === 'string' ? parsed.handoffId.trim() : ''
-    const handoffSecret = typeof parsed.handoffSecret === 'string' ? parsed.handoffSecret.trim() : ''
-    const tempPassword = handoffId
-      ? ephemeralOnboardingSecrets.get(handoffId) ||
-        (handoffSecret ? decodeTabScopedOnboardingSecret(handoffId, handoffSecret) : '')
-      : ''
+    const tempPassword = handoffId ? (ephemeralOnboardingSecrets.get(handoffId) ?? '') : ''
     const capturedAt = typeof parsed.capturedAt === 'number' ? parsed.capturedAt : 0
     if (
       !email ||
@@ -151,16 +119,15 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   }
   if (typeof document === 'undefined') return false
   try {
-    const el = document.createElement('textarea')
-    el.value = text
-    el.setAttribute('readonly', '')
-    el.style.position = 'fixed'
-    el.style.opacity = '0'
-    el.style.pointerEvents = 'none'
-    document.body.appendChild(el)
-    el.select()
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
     const copied = document.execCommand('copy')
-    document.body.removeChild(el)
+    document.body.removeChild(textarea)
     return copied
   } catch {
     return false
