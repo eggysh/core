@@ -188,40 +188,24 @@ export function evaluateUniversalPrReviewGate(input: UniversalPrReviewGateInput)
   for (const thread of input.threads ?? []) {
     if (thread.isResolved) {
       if (thread.path) {
-        resolvedFileMemory.push({
-          threadId: thread.id,
-          path: thread.path,
-          line: thread.line ?? null,
-          summary: summarizeFindingBody(thread.body),
-        })
+        resolvedFileMemory.push({ threadId: thread.id, path: thread.path, line: thread.line ?? null, summary: summarizeFindingBody(thread.body) })
       }
       continue
     }
     if (thread.isOutdated) continue
     const botProvider = matchVerifiedReviewerBotProvider(thread.author)
     const authorLogin = String(thread.author?.login ?? '').trim()
-    const normalizedBot = authorLogin.toLowerCase().endsWith('[bot]')
-      ? authorLogin.toLowerCase()
-      : `${authorLogin.toLowerCase()}[bot]`
+    const normalizedBot = authorLogin.toLowerCase().endsWith('[bot]') ? authorLogin.toLowerCase() : `${authorLogin.toLowerCase()}[bot]`
     if ((EXCLUDED_NON_REVIEWER_BOT_LOGINS as readonly string[]).includes(normalizedBot)) continue
-    const isActorBot =
-      String(thread.author?.type ?? '').toLowerCase() === 'bot' || String(thread.author?.typename ?? '') === 'Bot'
-    const effectiveProvider: ActiveReviewerProvider | 'human' | null =
-      botProvider ?? (!isActorBot && authorLogin ? 'human' : null)
-    if (!effectiveProvider) continue
-    if (effectiveProvider !== 'human' && activeProviders.length > 0 && !activeProviders.includes(effectiveProvider)) {
-      continue
-    }
+    const isActorBot = String(thread.author?.type ?? '').toLowerCase() === 'bot' || String(thread.author?.typename ?? '') === 'Bot'
+    const effectiveProvider: ActiveReviewerProvider | 'human' | null = botProvider ?? (!isActorBot && authorLogin ? 'human' : null)
+    if (!effectiveProvider || (effectiveProvider !== 'human' && activeProviders.length > 0 && !activeProviders.includes(effectiveProvider))) continue
     const classified = classifyReviewerFindingSeverity(effectiveProvider, thread.body)
     if (classified.blocking) {
       blockingFindings.push({
-        threadId: thread.id,
-        provider: effectiveProvider,
-        authorLogin: authorLogin || effectiveProvider,
+        threadId: thread.id, provider: effectiveProvider, authorLogin: authorLogin || effectiveProvider,
         severity: classified.severity === 'critical' ? 'critical' : 'major',
-        path: thread.path ?? null,
-        line: thread.line ?? null,
-        summary: summarizeFindingBody(thread.body),
+        path: thread.path ?? null, line: thread.line ?? null, summary: summarizeFindingBody(thread.body),
       })
     } else {
       ignoredMinorCount += 1
@@ -268,14 +252,5 @@ export function evaluateUniversalPrReviewGate(input: UniversalPrReviewGateInput)
         ? 'pending'
         : 'passed'
 
-  return {
-    outcome,
-    activeProviders,
-    completedProviders,
-    pendingProviders,
-    changesRequestedBy,
-    blockingFindings,
-    ignoredMinorCount,
-    resolvedFileMemory,
-  }
+  return { outcome, activeProviders, completedProviders, pendingProviders, changesRequestedBy, blockingFindings, ignoredMinorCount, resolvedFileMemory }
 }
