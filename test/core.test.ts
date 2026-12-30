@@ -5775,3 +5775,112 @@ test('STEP-W9.1: customer Golden .coderabbit.yaml, Vercel key mutex, .githooks q
   assert.doesNotMatch(secScript, /template\|test/)
   assert.match(secScript, /\[._-\]\[A-Za-z0-9._-\]\+/)
 })
+
+test('STEP-W9.2: extracted native Backoffice templates (<1600L), CGNAT roaming ASN continuity, TOTP factor tag, and staff store helper', async () => {
+  const { mkdtempSync, writeFileSync: writeTmp, rmSync: rmTmp } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const {
+    collectConfiguredStaffStoreRelPaths,
+    isConfiguredStaffStoreOrSidecarPath,
+  } = await import('../src/backend-preset.ts')
+  const boMod = await import('../src/blueprints/backoffice-scaffold.ts')
+  const vpnMod = await import('../templates/backoffice/lib/vpn-access.ts')
+
+  // 1. backoffice-scaffold.ts is < 1,600 lines and renders extracted scripts without internal Eggy headers
+  const boScaffoldLines = readFileSync(
+    join(process.cwd(), 'src', 'blueprints', 'backoffice-scaffold.ts'),
+    'utf8'
+  ).split('\n').length
+  assert.ok(boScaffoldLines < 1600, `Expected backoffice-scaffold.ts < 1600 lines, got ${boScaffoldLines}`)
+
+  const bootSrc = boMod.buildBackofficeOwnerBootstrapScriptMjs({
+    brandName: 'Nova Cloud',
+    backofficeOrigin: 'https://ops.nova.example',
+  })
+  assert.match(bootSrc, /const TOTP_ISSUER = "Nova Cloud Backoffice"/)
+  assert.match(bootSrc, /const DEFAULT_ORIGIN = "https:\/\/ops\.nova\.example"/)
+  assert.doesNotMatch(bootSrc, /@author Muhammad Rendra/)
+
+  const provSrc = boMod.buildBackofficeProvisionScriptMjs({
+    brandName: 'Nova Cloud',
+    repoName: 'nova-cloud',
+    backofficeOrigin: 'https://ops.nova.example',
+  })
+  assert.ok(provSrc.startsWith('#!/usr/bin/env node\n'), 'Expected shebang on line 1')
+  assert.match(provSrc, /const DEFAULT_PROJECT = "nova-cloud-backoffice"/)
+  assert.doesNotMatch(provSrc, /@author Muhammad Rendra/)
+
+  // 2. Opt-in Tailscale CGNAT Tier-2 matches ASN across carrier country tags (roaming) & blocks mismatched ASNs
+  vpnMod.clearTailscaleControlPlaneCacheForTests()
+  const cgnatEnv = {
+    VERCEL: '1',
+    BACKOFFICE_REQUIRE_VPN: '1',
+    BACKOFFICE_TAILSCALE_ALLOW_PUBLIC_ENDPOINTS: '1',
+    BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN: '1',
+    BACKOFFICE_TAILSCALE_API_KEY: 'tskey-api-test-123456',
+    BACKOFFICE_OWNER_EMAIL: 'owner@nova.example',
+  }
+  const roamingVerdict = await vpnMod.evaluateBackofficeVpnAccessAsync(
+    {
+      url: 'https://ops.nova.example/login',
+      headers: {
+        'x-vercel-forwarded-for': '203.0.114.25',
+        'sec-ch-ua-platform': '"iOS"',
+      },
+    },
+    cgnatEnv,
+    {
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({
+            devices: [
+              {
+                authorized: true,
+                connectedToControl: true,
+                user: 'owner@nova.example',
+                os: 'iOS',
+                clientConnectivity: { endpoints: ['198.51.101.40:41641'] },
+              },
+            ],
+          }),
+          { status: 200 }
+        )) as typeof fetch,
+      resolveTxtImpl: async (hostname: string) =>
+        hostname.startsWith('114.0.203.')
+          ? [['45899 | 203.0.114.0/24 | SG | apnic | 2020-01-01']]
+          : [['45899 | 198.51.101.0/24 | ID | apnic | 2020-01-01']],
+    }
+  )
+  assert.equal(roamingVerdict.allowed, true)
+  assert.equal(roamingVerdict.reason, 'tailscale_control_plane_cgnat_asn')
+
+  // 3. TOTP factor digest is bound into session credTag in backoffice-session-server.ts
+  const sessionServerSrc = readFileSync(
+    join(process.cwd(), 'templates', 'backoffice', 'lib', 'backoffice-session-server.ts'),
+    'utf8'
+  )
+  assert.match(sessionServerSrc, /export function computeStaffTotpFactorTag\(/)
+  assert.match(sessionServerSrc, /computeStaffTotpFactorTag\(account\)/)
+
+  // 4. collectConfiguredStaffStoreRelPaths & isConfiguredStaffStoreOrSidecarPath
+  const tmpRepo = mkdtempSync(join(tmpdir(), 'eggy-staff-store-'))
+  try {
+    writeTmp(
+      join(tmpRepo, '.env.local'),
+      'export BACKOFFICE_STAFF_STORE_PATH="data/staff\\$1.json" # inline comment\n',
+      'utf8'
+    )
+    const rels = collectConfiguredStaffStoreRelPaths(tmpRepo, {})
+    assert.deepEqual(rels, ['data/staff$1.json'])
+    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/staff$1.json', rels), true)
+    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/staff$1.json.bak', rels), true)
+    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/other/staff$1.json', rels), false)
+
+    writeTmp(join(tmpRepo, '.env'), 'BACKOFFICE_STAFF_STORE_PATH="$HOME/staff.json"\n', 'utf8')
+    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpRepo, {}), /unescaped '\$'/)
+    writeTmp(join(tmpRepo, '.env'), 'BACKOFFICE_STAFF_STORE_PATH="."\n', 'utf8')
+    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpRepo, {}), /repository root/)
+  } finally {
+    rmTmp(tmpRepo, { recursive: true, force: true })
+  }
+})

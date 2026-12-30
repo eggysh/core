@@ -23,16 +23,19 @@ test('Backoffice real TS/TSX templates compile directly under tsc, pack into zer
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, string>
   assert.equal(
     Object.keys(manifest).length,
-    48,
-    `Expected all 48 Next.js Backoffice files in manifest, got ${Object.keys(manifest).length}`
+    51,
+    `Expected all 51 Backoffice files in manifest, got ${Object.keys(manifest).length}`
   )
   for (const requiredKey of [
     'apps/backoffice/next.config.ts',
     'apps/backoffice/proxy.ts',
+    'apps/backoffice/lib/vpn-access.ts',
     'apps/backoffice/lib/owner-onboarding-handoff.ts',
     'apps/backoffice/lib/site-config.ts',
     'apps/backoffice/lib/backoffice-types.ts',
     'apps/backoffice/lib/backoffice-session-server.ts',
+    'apps/backoffice/scripts/bootstrap-backoffice-owner.mjs',
+    'apps/backoffice/scripts/provision-backoffice.mjs',
     'apps/backoffice/components/backoffice-console-shell.tsx',
     'apps/backoffice/components/backoffice-login-shell.tsx',
     'apps/backoffice/components/views/users-tab.tsx',
