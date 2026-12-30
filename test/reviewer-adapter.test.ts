@@ -52,7 +52,7 @@ test('3-signal UniversalReviewerAdapter evaluates COMMENTED bots, anti-spoofing,
   const claudeCommentDone = evaluateUniversalPrReviewGate({
     providers: ['claude'],
     readyAfterIso: '2026-12-31T00:00:00Z',
-    comments: [{ author: { login: 'claude', typename: 'Bot' }, createdAt: '2026-12-31T00:04:00Z', body: 'Reviewed.' }],
+    comments: [{ author: { login: 'claude', typename: 'Bot' }, createdAt: '2026-12-31T00:04:00Z', body: 'Review summary: No issues found.' }],
     threads: [
       { id: 't_out', path: 'src/a.ts', isResolved: false, isOutdated: true, author: { login: 'claude[bot]', type: 'Bot' }, body: '[P0] outdated' },
       { id: 't_bot_skip', path: 'src/a.ts', isResolved: false, author: { login: 'codecov[bot]', type: 'Bot' }, body: 'coverage' },
@@ -62,6 +62,42 @@ test('3-signal UniversalReviewerAdapter evaluates COMMENTED bots, anti-spoofing,
   })
   assert.equal(claudeCommentDone.outcome, 'passed')
   assert.equal(claudeCommentDone.ignoredMinorCount, 1)
+
+  // Reject different appSlug, stale headSha/attempt check runs, PENDING reviews (submittedAt: null), and "Review in progress" comments
+  const rerunAndGuards = evaluateUniversalPrReviewGate({
+    providers: ['coderabbit'],
+    headSha: 'head2',
+    checkRuns: [
+      { name: 'CodeRabbit', appSlug: 'github-actions', headSha: 'head2', status: 'completed', conclusion: 'success' },
+      { name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'head1', status: 'completed', conclusion: 'failure' },
+    ],
+    reviews: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, state: 'PENDING', commitId: 'head2', submittedAt: null }],
+    comments: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:05:00Z', body: 'Review in progress. Please wait.' }],
+  })
+  assert.equal(rerunAndGuards.outcome, 'pending')
+
+  const rerunPassed = evaluateUniversalPrReviewGate({
+    providers: ['coderabbit'],
+    headSha: 'head2',
+    checkRuns: [
+      { id: 20, name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'head2', startedAt: '2026-12-31T00:02:00Z', status: 'completed', conclusion: 'success' },
+      { id: 10, name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'head2', startedAt: '2026-12-31T00:01:00Z', status: 'completed', conclusion: 'failure' },
+    ],
+  })
+  assert.equal(rerunPassed.outcome, 'passed')
+  assert.equal(evaluateUniversalPrReviewGate({ providers: ['coderabbit'], checkRuns: [{ id: '2', name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'completed', conclusion: 'success' }, { id: '1', name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'completed', conclusion: 'failure' }] }).outcome, 'passed')
+  assert.equal(evaluateUniversalPrReviewGate({ providers: ['coderabbit'], checkRuns: [{ name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'in_progress', conclusion: null }, { name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'completed', conclusion: 'success' }] }).outcome, 'pending')
+  assert.equal(evaluateUniversalPrReviewGate({ providers: ['coderabbit'], checkRuns: [{ name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'completed', conclusion: 'failure' }, { name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'completed', conclusion: 'success' }] }).outcome, 'changes_requested')
+
+  // Actionable Critical/Major findings inside COMMENTED review body or completed bot comment block the gate
+  const bodyMajorBlocked = evaluateUniversalPrReviewGate({
+    providers: ['coderabbit'], headSha: 'head2',
+    reviews: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, state: 'COMMENTED', commitId: 'head2', submittedAt: '2026-12-31T00:06:00Z', body: '🔴 Critical: SQLi outside diff' }],
+    comments: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:06:00Z', body: 'Review summary: 🟠 Major issue outside diff' }],
+  })
+  assert.equal(bodyMajorBlocked.outcome, 'changes_requested')
+  assert.equal(bodyMajorBlocked.blockingFindings[0]?.severity, 'critical')
+  assert.equal(bodyMajorBlocked.blockingFindings[1]?.threadId, 'comment-body:coderabbit:0')
 
   const failedCheckAndCrit = evaluateUniversalPrReviewGate({
     providers: ['coderabbit'],

@@ -3063,6 +3063,16 @@ test('CodeQL linear sanitizers & unbiased cryptographic helpers behave determini
     maskIntegrationFieldValue('https://api.example.com/v1/connect?sslmode=require&api_key=s3cr3tKey', true),
     'https://api.example.com/••••••••?sslmode=require&api_key=••••••••'
   )
+  assert.equal(maskIntegrationFieldValue('https://username-token:s3cr3tPass@api.example.com/connect', true), 'https://••••••••:••••••••@api.example.com/••••••••')
+  assert.equal(maskIntegrationFieldValue('https://:s3cr3tPass@api.example.com/connect', true), 'https://:••••••••@api.example.com/••••••••')
+  assert.equal(maskIntegrationFieldValue('https://tokenonly@api.example.com/connect', true), 'https://••••••••@api.example.com/••••••••')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?api_key=hidden#access_token=frag-cred', true), 'https://api.example.com/••••••••?api_key=••••••••#••••••••')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect#access_token=SECRET123456?flag', true), 'https://api.example.com/••••••••#••••••••')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?c2VjcmV0dG9rZW4=#status', true), 'https://api.example.com/••••••••?••••••••#••••••••')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?YWJjZA==&sslmode=require', true), 'https://api.example.com/••••••••?••••••••&sslmode=require')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?#frag', true), 'https://api.example.com/••••••••?#••••••••')
+  assert.equal(maskIntegrationFieldValue('postgresql://admin:s3cr3tPass@db.internal:5432/app?bareflag#sect', true), 'postgresql://admin:••••••••@db.internal:5432/app?bareflag#sect')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?abcdef123456&sslmode=require', true), 'https://api.example.com/••••••••?••••••••&sslmode=require')
   assert.equal(
     maskIntegrationFieldValue('https://hooks.slack.com/services/T000/B000/SECRET1234', true),
     'http••••••••1234'
@@ -5350,7 +5360,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               actorEmail: string,
               actorRole?: string
             ) => Promise<{ staff: { id: string; email: string } }>
-            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>
+            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>; removeStaffPasskey: (p: { staffId: string; passkeyId: string }) => Promise<unknown[] | null>; ensureStaffStateHydrated: () => Promise<void>; listStaffRoster: () => Array<{ id: string; email: string; passkeysCount: number }>
           }
           const inviteRes = await sessMod.inviteStaffMember(
             {
@@ -5388,6 +5398,32 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           assert.equal(afterRemove.staff.some((s) => s.id === 'bo_staff_02'), false)
           assert.ok(afterRemove.removedStaffIds.includes('bo_staff_02'))
           assert.equal(Object.prototype.hasOwnProperty.call(afterRemove.webauthnPasskeys, 'bo_staff_02'), false)
+
+          const snapLegacyPk = JSON.parse(readFileSync(customStorePath, 'utf8')) as { staff: Array<{ id: string; passkeys: unknown[] }> }
+          snapLegacyPk.staff[0]!.passkeys = [{ id: 'pk_legacy_1', label: 'Legacy', createdAt: '2026-01-01T00:00:00.000Z', credentialId: 'cred_leg_1', publicKeySpkiBase64: 'abc', signCount: 1 }]
+          writeFileSync(customStorePath, JSON.stringify(snapLegacyPk), 'utf8')
+          await sessMod.ensureStaffStateHydrated()
+          assert.equal(sessMod.listStaffRoster().find((s) => s.id === 'bo_owner_01')?.passkeysCount, 1)
+          assert.deepEqual(await sessMod.removeStaffPasskey({ staffId: 'bo_owner_01', passkeyId: 'pk_legacy_1' }), [])
+          assert.equal(sessMod.listStaffRoster().find((s) => s.id === 'bo_owner_01')?.passkeysCount, 0)
+          assert.deepEqual(JSON.parse(readFileSync(customStorePath, 'utf8')).staff[0].passkeys, [])
+          const [prevFetch, prevRedisUrl, prevRedisTok, evalCalls] = [globalThis.fetch, process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN, [] as string[][]]
+          let mockRemovedIds: string[] = []
+          try {
+            process.env.UPSTASH_REDIS_REST_URL = 'https://unit-test.upstash.io'; process.env.UPSTASH_REDIS_REST_TOKEN = 'tok_unit_test'
+            globalThis.fetch = (async (input, init) => !String(input).endsWith('/pipeline')
+              ? (evalCalls.push(JSON.parse(String(init?.body ?? '[]')) as string[]), new Response(JSON.stringify({ result: '[]' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+              : new Response(JSON.stringify([{ result: ['bo_staff_9', JSON.stringify({ ...seedSupport, id: 'bo_staff_9', email: 'redis-staff@acme.example' })] }, { result: mockRemovedIds }, { result: [] }, { result: [] }, { result: null }, { result: [] }]), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch
+            for (const [rem, exp] of [[[], ['owner@acme.example', 'redis-staff@acme.example']], [['bo_owner_02', 'id_email:bo_owner_02:former@acme.example', 'email:former@acme.example'], ['owner@acme.example', 'redis-staff@acme.example']], [['bo_owner_02', 'id_email:bo_owner_02:owner@acme.example', 'email:owner@acme.example'], ['redis-staff@acme.example']], [['bo_owner_02'], ['redis-staff@acme.example']]] as const) {
+              mockRemovedIds = [...rem]; await sessMod.ensureStaffStateHydrated()
+              assert.deepEqual(sessMod.listStaffRoster().map((s) => s.email), [...exp])
+              if (rem.length === 0) { await sessMod.removeStaffPasskey({ staffId: 'bo_owner_01', passkeyId: 'pk_legacy_1' }); assert.equal(evalCalls[0]?.includes('bo_owner_01') && evalCalls[0]?.includes('owner@acme.example'), true) }
+            }
+          } finally {
+            globalThis.fetch = prevFetch
+            if (prevRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = prevRedisUrl
+            if (prevRedisTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = prevRedisTok
+          }
         } finally {
           if (prevStoreEnv === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
           else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStoreEnv
@@ -6682,13 +6718,18 @@ test('Micro-PR 13C: customer backend/UI brand-neutrality, PSL bare-suffix reject
   const handoffMod = await import('../templates/backoffice/lib/owner-onboarding-handoff.ts')
 
   const monoVercel = buildBackendVercelJsonContent({ ...createDefaultBackendConfiguration(), monorepo: true })
-  assert.match(monoVercel, /"src\/serverless\.ts"/)
+  assert.match(monoVercel, /"api\/index\.ts"/)
   assert.doesNotMatch(monoVercel, /turbo/)
-  assert.doesNotMatch(monoVercel, /api\/index\.ts/)
 
   const singleDocker = buildBackendCoolifyDockerfile({ ...createDefaultBackendConfiguration(), monorepo: false })
   assert.doesNotMatch(singleDocker, /COPY packages/)
-  assert.match(singleDocker, /\["pnpm", "start"\]/)
+  assert.match(singleDocker, /\["node", "dist\/main\.js"\]/)
+
+  const genVerifiers = generateAllConfigurationArtifacts(createDefaultUserConfiguration('fullstack'))
+  const genProdVerifier = genVerifiers.find((f) => f.path === 'scripts/verify-production-readiness.mjs')?.content ?? ''
+  const genBackendVerifier = genVerifiers.find((f) => f.path === 'scripts/verify-backend-architecture.mjs')?.content ?? ''
+  assert.doesNotMatch(genProdVerifier, /@eggy\//)
+  assert.doesNotMatch(genBackendVerifier, /@eggy\//)
 
   assert.equal(deriveRegistrableRootDomain('co.uk'), '')
   assert.equal(deriveRegistrableRootDomain('k12.ca.us'), '')
@@ -6709,4 +6750,7 @@ test('Micro-PR 13C: customer backend/UI brand-neutrality, PSL bare-suffix reject
 
   const parsedHash = handoffMod.parseOwnerSetupLocationHash('#bo_setup=1&email=owner%40acme.example&pw=TempPass1234!')
   assert.deepEqual(parsedHash, { email: 'owner@acme.example', tempPassword: 'TempPass1234!' })
+
+  const { renderQrCodeSvg } = await import('../src/qr-svg.ts')
+  assert.match(renderQrCodeSvg('otpauth://totp/Eggy:owner@acme.example?secret=JBSWY3DPEHPK3PXP', { pixelSize: 160, marginModules: 2 }), /width="160" height="160"/)
 })

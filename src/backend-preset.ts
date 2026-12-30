@@ -661,14 +661,14 @@ export function buildBackendVercelJsonContent(
         deploymentEnabled: buildStandardVercelGitDeploymentEnabled(options)
       },
       functions: {
-        'src/serverless.ts': {
+        'api/index.ts': {
           maxDuration: 60
         }
       },
       rewrites: [
         {
           source: '/(.*)',
-          destination: '/src/serverless.ts'
+          destination: '/api'
         }
       ]
     },
@@ -688,7 +688,7 @@ export function buildBackendCoolifyDockerfile(rawCfg: BackendConfiguration): str
     : 'COPY package.json pnpm-lock.yaml* ./\nCOPY . .'
   const startCmd = cfg.monorepo
     ? '["pnpm", "--filter", "api", "start"]'
-    : '["pnpm", "start"]'
+    : '["node", "dist/main.js"]'
 
   return `# syntax=docker/dockerfile:1.7
 # Hardened Multi-Stage Production Dockerfile for Coolify v4 (Node 24 Alpine, non-root, pnpm)
@@ -2369,8 +2369,8 @@ if (existsSync(apiSrcFull)) {
 
 for (const [docPath, marker] of [
   ["AGENTS.md", "eggy/BACKEND_ARCHITECTURE.md"],
-  ["CLAUDE.md", "@eggy/BACKEND_ARCHITECTURE.md"],
-  ["GEMINI.md", "@eggy/BACKEND_ARCHITECTURE.md"],
+  ["CLAUDE.md", "eggy/BACKEND_ARCHITECTURE.md"],
+  ["GEMINI.md", "eggy/BACKEND_ARCHITECTURE.md"],
   [".github/copilot-instructions.md", "eggy/BACKEND_ARCHITECTURE.md"],
 ]) {
   const full = join(ROOT_DIR, docPath);

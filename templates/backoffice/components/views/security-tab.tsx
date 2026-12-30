@@ -138,7 +138,7 @@ export function SecurityTab({ viewer }: { viewer: BackofficeViewer }) {
     const uri = viewer.user?.totpOtpAuthUri
     if (totpEnabled || !uri) return null
     try {
-      const svg = renderQrCodeSvg(uri, { sizePx: 176 })
+      const svg = renderQrCodeSvg(uri, { pixelSize: 176 })
       return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
     } catch {
       return null

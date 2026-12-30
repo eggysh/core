@@ -2931,21 +2931,43 @@ export function getIntegrationProviderSpec(providerId: string): IntegrationProvi
 
 const SAFE_PLAINTEXT_URL_QUERY_KEYS = new Set(['sslmode', 'ssl', 'tls', 'pgbouncer', 'schema'])
 
-function maskUrlQueryParameters(rawRest: string): { maskedRest: string; redactedAny: boolean } {
-  const qIdx = rawRest.indexOf('?')
-  if (qIdx === -1) return { maskedRest: rawRest, redactedAny: false }
-  const hIdx = rawRest.indexOf('#', qIdx + 1)
-  const pathPart = rawRest.slice(0, qIdx)
-  const queryPart = rawRest.slice(qIdx + 1, hIdx === -1 ? rawRest.length : hIdx)
-  const hashPart = hIdx === -1 ? '' : rawRest.slice(hIdx)
-  if (!queryPart) return { maskedRest: rawRest, redactedAny: false }
+function maskUrlQueryParameters(rawRest: string, isHttpScheme = false): { maskedRest: string; redactedAny: boolean } {
+  const hIdx = isHttpScheme
+    ? rawRest.indexOf('#')
+    : rawRest.indexOf('#', Math.max(0, rawRest.indexOf('?')))
+  const preHash = hIdx === -1 ? rawRest : rawRest.slice(0, hIdx)
+  const qIdx = preHash.indexOf('?')
+  if (qIdx === -1 && hIdx === -1) return { maskedRest: rawRest, redactedAny: false }
   let redactedAny = false
+  let maskedHash = ''
+  if (hIdx !== -1) {
+    const hashBody = rawRest.slice(hIdx + 1)
+    if (isHttpScheme && hashBody.length > 0) {
+      redactedAny = true
+      maskedHash = '#••••••••'
+    } else {
+      maskedHash = rawRest.slice(hIdx)
+    }
+  }
+  if (qIdx === -1) {
+    return { maskedRest: `${preHash}${maskedHash}`, redactedAny }
+  }
+  const pathPart = preHash.slice(0, qIdx)
+  const queryPart = preHash.slice(qIdx + 1)
+  if (!queryPart) {
+    return { maskedRest: `${pathPart}?${maskedHash}`, redactedAny }
+  }
   const maskedPairs = queryPart.split('&').map((pair) => {
     const eqIdx = pair.indexOf('=')
-    if (eqIdx === -1) return pair
+    if (eqIdx === -1) {
+      if (isHttpScheme && pair.length > 0) {
+        redactedAny = true
+        return '••••••••'
+      }
+      return pair
+    }
     const rawKey = pair.slice(0, eqIdx)
     const rawVal = pair.slice(eqIdx + 1)
-    if (!rawVal) return pair
     let cleanKey = rawKey.toLowerCase()
     try {
       cleanKey = decodeURIComponent(rawKey).trim().toLowerCase()
@@ -2953,11 +2975,18 @@ function maskUrlQueryParameters(rawRest: string): { maskedRest: string; redacted
       // Preserve raw lowercase key on malformed percent encoding
     }
     if (SAFE_PLAINTEXT_URL_QUERY_KEYS.has(cleanKey)) return pair
+    if (!rawVal || (isHttpScheme && /^=+$/.test(rawVal))) {
+      if (isHttpScheme && rawKey.length > 0) {
+        redactedAny = true
+        return '••••••••'
+      }
+      return pair
+    }
     redactedAny = true
     return `${rawKey}=••••••••`
   })
   return {
-    maskedRest: `${pathPart}?${maskedPairs.join('&')}${hashPart}`,
+    maskedRest: `${pathPart}?${maskedPairs.join('&')}${maskedHash}`,
     redactedAny,
   }
 }
@@ -2982,13 +3011,20 @@ export function maskIntegrationFieldValue(value: string, isSecret: boolean): str
     const authority = trimmed.slice(authorityStart, authorityEnd)
     const rest = trimmed.slice(authorityEnd)
     const atIdx = authority.lastIndexOf('@')
-    const { maskedRest, redactedAny } = maskUrlQueryParameters(rest)
+    const { maskedRest, redactedAny } = maskUrlQueryParameters(rest, isHttpScheme)
     if (atIdx >= 0) {
       const userinfo = authority.slice(0, atIdx)
       const hostPort = authority.slice(atIdx + 1)
       const colonIdx = userinfo.indexOf(':')
-      const maskedUserinfo =
-        colonIdx >= 0 ? `${userinfo.slice(0, colonIdx)}:••••••••` : '••••••••'
+      const maskedUserinfo = isHttpScheme
+        ? colonIdx > 0
+          ? '••••••••:••••••••'
+          : colonIdx === 0
+            ? ':••••••••'
+            : '••••••••'
+        : colonIdx >= 0
+          ? `${userinfo.slice(0, colonIdx)}:••••••••`
+          : '••••••••'
       if (isHttpScheme) {
         const qOrHashIdx = maskedRest.search(/[?#]/)
         const pathOnly = qOrHashIdx === -1 ? maskedRest : maskedRest.slice(0, qOrHashIdx)

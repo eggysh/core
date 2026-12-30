@@ -28,7 +28,7 @@ export const EXCLUDED_NON_REVIEWER_BOT_LOGINS = [
 
 export type NormalizedReviewFindingSeverity = 'critical' | 'major' | 'minor' | 'trivial'
 export interface ReviewerActorIdentity { login?: string | null; type?: string | null; typename?: string | null }
-export interface UniversalPrCheckRunInput { name: string; appSlug?: string | null; status?: string | null; conclusion?: string | null }
+export interface UniversalPrCheckRunInput { id?: number | string | null; name: string; appSlug?: string | null; headSha?: string | null; status?: string | null; conclusion?: string | null; startedAt?: string | null; completedAt?: string | null }
 export interface UniversalPrReviewInput { author: ReviewerActorIdentity; state: string; body?: string | null; submittedAt?: string | null; commitId?: string | null }
 export interface UniversalPrCommentInput { author: ReviewerActorIdentity; body?: string | null; createdAt?: string | null; updatedAt?: string | null }
 export interface UniversalPrReviewThreadInput { id: string; path?: string | null; line?: number | null; isResolved: boolean; isOutdated?: boolean; author: ReviewerActorIdentity; body: string }
@@ -146,11 +146,34 @@ export function classifyReviewerFindingSeverity(
 function matchesProviderCheckRun(provider: ActiveReviewerProvider, check: UniversalPrCheckRunInput): boolean {
   const slug = REVIEWER_GITHUB_APP_SLUGS[provider].toLowerCase()
   const checkSlug = String(check.appSlug ?? '').trim().toLowerCase()
-  if (checkSlug && checkSlug === slug) return true
+  if (checkSlug) return checkSlug === slug
   const checkName = String(check.name ?? '').trim().toLowerCase()
   return provider === 'cursor'
     ? checkName.includes('bugbot') || checkName.includes('cursor')
     : checkName.includes(provider)
+}
+
+function isCompletedBotCommentBody(body: string | null | undefined): boolean {
+  const visible = stripLinearDelimiters(String(body ?? '').slice(0, 8192), '<!--', '-->').trim()
+  if (!visible) return false
+  if (/\b(?:review in progress|currently reviewing|summarizing(?:\s+changes)?|please wait|starting review|review is queued)\b/i.test(visible)) {
+    return false
+  }
+  return /\b(?:walkthrough|summary|reviewed|review\s+complete|no\s+(?:issues|bugs)\s+found|actionable\s+comments|potential\s+issue|findings?)\b|🔴|🟠|🟡|!\[(?:security-)?(?:critical|high|medium|low)\]|\[(?:P[0-3]|CRITICAL|HIGH|MAJOR|MINOR|LOW)\]/i.test(visible)
+}
+
+function detectExplicitBodyBlockingSeverity(body: string | null | undefined): 'critical' | 'major' | null {
+  const raw = String(body ?? '').slice(0, 8192)
+  if (/cr-review-severities:v1:critical|review-comment-icons-v1\/critical-/i.test(raw)) return 'critical'
+  if (/cr-review-severities:v1:major|review-comment-icons-v1\/major-/i.test(raw)) return 'major'
+  const visible = stripLinearDelimiters(raw, '<!--', '-->')
+  if (/🔴\s*Critical|!\[(?:security-)?critical\]|\b(?:severity|priority)\s*[:=]\s*critical\b|\[(?:P0|CRITICAL)\]/i.test(visible)) {
+    return 'critical'
+  }
+  if (/🟠\s*Major|!\[(?:security-)?high\]|\b(?:severity|priority)\s*[:=]\s*(?:major|high)\b|\[(?:P1|HIGH|MAJOR|SECURITY)\]/i.test(visible)) {
+    return 'major'
+  }
+  return null
 }
 
 function isAfterThreshold(iso: string | null | undefined, thresholdMs: number | null): boolean {
@@ -158,6 +181,25 @@ function isAfterThreshold(iso: string | null | undefined, thresholdMs: number | 
   if (!iso) return false
   const parsed = Date.parse(iso)
   return Number.isFinite(parsed) && parsed >= thresholdMs
+}
+
+function checkRunConservativeRank(chk: UniversalPrCheckRunInput): number {
+  const st = String(chk.status ?? '').toLowerCase()
+  const conc = String(chk.conclusion ?? '').toLowerCase()
+  if (st && st !== 'completed') return 3
+  if (conc === 'failure' || conc === 'action_required' || conc === 'timed_out') return 2
+  if (conc === 'success' || conc === 'neutral' || conc === 'skipped') return 1
+  return 0
+}
+
+function shouldReplaceDedupedCheckRun(prev: UniversalPrCheckRunInput, next: UniversalPrCheckRunInput): boolean {
+  const prevTs = Date.parse(String(prev.startedAt ?? prev.completedAt ?? ''))
+  const nextTs = Date.parse(String(next.startedAt ?? next.completedAt ?? ''))
+  if (Number.isFinite(prevTs) && Number.isFinite(nextTs) && prevTs !== nextTs) return nextTs > prevTs
+  const prevId = typeof prev.id === 'number' ? prev.id : typeof prev.id === 'string' && /^\d+$/.test(prev.id) ? Number(prev.id) : NaN
+  const nextId = typeof next.id === 'number' ? next.id : typeof next.id === 'string' && /^\d+$/.test(next.id) ? Number(next.id) : NaN
+  if (Number.isFinite(prevId) && Number.isFinite(nextId) && prevId !== nextId) return nextId > prevId
+  return checkRunConservativeRank(next) >= checkRunConservativeRank(prev)
 }
 
 export function evaluateUniversalPrReviewGate(input: UniversalPrReviewGateInput): UniversalPrReviewGateEvaluation {
@@ -219,7 +261,15 @@ export function evaluateUniversalPrReviewGate(input: UniversalPrReviewGateInput)
   for (const provider of activeProviders) {
     let checkCompleted = false
     let checkPending = false
-    for (const chk of (input.checkRuns ?? []).filter((c) => matchesProviderCheckRun(provider, c))) {
+    const dedupedChecks = new Map<string, UniversalPrCheckRunInput>()
+    for (const chk of input.checkRuns ?? []) {
+      if (headSha && chk.headSha && chk.headSha.trim() !== headSha) continue
+      if (!matchesProviderCheckRun(provider, chk)) continue
+      const key = `${String(chk.appSlug ?? '').trim().toLowerCase()}::${String(chk.name ?? '').trim().toLowerCase()}`
+      const prevChk = dedupedChecks.get(key)
+      if (!prevChk || shouldReplaceDedupedCheckRun(prevChk, chk)) dedupedChecks.set(key, chk)
+    }
+    for (const chk of dedupedChecks.values()) {
       const status = String(chk.status ?? '').toLowerCase()
       const conclusion = String(chk.conclusion ?? '').toLowerCase()
       if (status && status !== 'completed') checkPending = true
@@ -230,17 +280,31 @@ export function evaluateUniversalPrReviewGate(input: UniversalPrReviewGateInput)
         checkCompleted = true
       }
     }
-    const hasFreshReview = (input.reviews ?? []).some(
-      (rev) =>
-        matchVerifiedReviewerBotProvider(rev.author, [provider]) === provider &&
-        (!headSha || !rev.commitId || rev.commitId === headSha) &&
-        isAfterThreshold(rev.submittedAt, thresholdMs)
-    )
-    const hasFreshComment = (input.comments ?? []).some(
-      (c) =>
-        matchVerifiedReviewerBotProvider(c.author, [provider]) === provider &&
-        isAfterThreshold(c.updatedAt ?? c.createdAt, thresholdMs)
-    )
+    let hasFreshReview = false
+    for (const [idx, rev] of (input.reviews ?? []).entries()) {
+      if (matchVerifiedReviewerBotProvider(rev.author, [provider]) !== provider) continue
+      const st = String(rev.state ?? '').trim().toUpperCase()
+      if (st !== 'APPROVED' && st !== 'CHANGES_REQUESTED' && st !== 'COMMENTED') continue
+      if (rev.submittedAt === null) continue
+      if (headSha && rev.commitId && rev.commitId !== headSha) continue
+      if (!isAfterThreshold(rev.submittedAt, thresholdMs)) continue
+      hasFreshReview = true
+      const bodySev = st === 'COMMENTED' ? detectExplicitBodyBlockingSeverity(rev.body) : null
+      if (bodySev) {
+        blockingFindings.push({ threadId: `review-body:${provider}:${idx}`, provider, authorLogin: String(rev.author?.login ?? provider), severity: bodySev, path: null, line: null, summary: summarizeFindingBody(rev.body ?? '') })
+      }
+    }
+    let hasFreshComment = false
+    for (const [idx, c] of (input.comments ?? []).entries()) {
+      if (matchVerifiedReviewerBotProvider(c.author, [provider]) !== provider) continue
+      if (!isAfterThreshold(c.updatedAt ?? c.createdAt, thresholdMs)) continue
+      if (!isCompletedBotCommentBody(c.body)) continue
+      hasFreshComment = true
+      const bodySev = detectExplicitBodyBlockingSeverity(c.body)
+      if (bodySev) {
+        blockingFindings.push({ threadId: `comment-body:${provider}:${idx}`, provider, authorLogin: String(c.author?.login ?? provider), severity: bodySev, path: null, line: null, summary: summarizeFindingBody(c.body ?? '') })
+      }
+    }
     if (!checkPending && (checkCompleted || hasFreshReview || hasFreshComment)) completedProviders.push(provider)
     else pendingProviders.push(provider)
   }
