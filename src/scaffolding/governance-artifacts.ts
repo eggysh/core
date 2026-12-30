@@ -56,14 +56,21 @@ import {
   AUTH_OAUTH_FIELD_BY_PROVIDER,
   AUTH_OAUTH_PROVIDERS,
   buildCodecovYamlContent,
+  buildCodeInvariantsMarkdown,
   buildCodeRabbitYamlContent,
+  buildCursorBugbotMarkdownContent,
   buildFeaturesEnvLines,
   buildFeaturesGuideMarkdown,
+  buildGeminiConfigYamlContent,
+  buildGeminiStyleguideMarkdownContent,
+  buildGreptileJsonContent,
   buildMergifyYamlContent,
   createDefaultAuthFeatureConfiguration,
   createDefaultEmailFeatureConfiguration,
   createDefaultMonitoringFeatureConfiguration,
   createDefaultStackFeatureConfiguration,
+  resolveConfiguredActiveReviewers,
+  resolveReviewerProviderFromInput,
   validateAuthFeatureConfiguration,
   validateEmailFeatureConfiguration,
   validateMergerFeatureConfiguration,
@@ -249,9 +256,14 @@ export function buildEggyCreateCliCommand(
     parts.push('--account-type organization')
   }
   const resolvedReviewer = validateReviewerFeatureConfiguration(cfg.reviewer)
-  if (resolvedReviewer.provider !== 'coderabbit') {
-    parts.push(`--reviewer ${resolvedReviewer.provider}`)
-  } else {
+  const reviewerFlagValue =
+    resolvedReviewer.providers && resolvedReviewer.providers.length > 1
+      ? resolvedReviewer.providers.join(',')
+      : resolvedReviewer.provider
+  if (reviewerFlagValue !== 'coderabbit') {
+    parts.push(`--reviewer ${reviewerFlagValue}`)
+  }
+  if (resolvedReviewer.provider !== 'none') {
     if (resolvedReviewer.plan !== 'free') {
       parts.push(`--reviewer-plan ${resolvedReviewer.plan}`)
     }
@@ -887,29 +899,48 @@ changelog:
 
   const validReviewer = validateReviewerFeatureConfiguration(
     cfg.reviewer ?? {
-      provider:
-        cfg.botReviewer.trim().toLowerCase() === 'none' || !cfg.botReviewer.trim()
-          ? 'none'
-          : 'coderabbit'
+      provider: resolveReviewerProviderFromInput(cfg.botReviewer)
     }
   )
+  const activeReviewers = resolveConfiguredActiveReviewers(validReviewer)
   const validTester = validateTesterFeatureConfiguration(cfg.tester)
   const validMerger = validateMergerFeatureConfiguration(cfg.merger)
 
-  if (validReviewer.provider === 'coderabbit') {
-    out.push({
-      path: '.coderabbit.yaml',
-      category: 'governance',
-      description: `CodeRabbit AI Pull Request auto-reviewer configuration (${validReviewer.plan} plan).`,
-      content: buildCodeRabbitYamlContent({
-        reviewer: validReviewer,
-        mainBranch,
-        devBranch,
-        releaseBranch: cfg.releaseBranch,
-        hotfixBranch,
-        isPublic: cfg.visibility !== 'private'
-      })
-    })
+  if (activeReviewers.includes('coderabbit')) {
+    out.push(
+      {
+        path: '.coderabbit.yaml',
+        category: 'governance',
+        description: `CodeRabbit AI Pull Request auto-reviewer configuration (${validReviewer.plan} plan).`,
+        content: buildCodeRabbitYamlContent({
+          reviewer: validReviewer,
+          mainBranch,
+          devBranch,
+          releaseBranch: cfg.releaseBranch,
+          hotfixBranch,
+          isPublic: cfg.visibility !== 'private'
+        })
+      },
+      {
+        path: '.coderabbit/CODE_INVARIANTS.md',
+        category: 'governance',
+        description: 'Architectural and zero-ping-pong code review invariants loaded by CodeRabbit.',
+        content: buildCodeInvariantsMarkdown(safeRepoName)
+      }
+    )
+  }
+
+  if (activeReviewers.includes('greptile')) {
+    out.push({ path: 'greptile.json', category: 'governance', description: 'Greptile AI PR reviewer configuration.', content: buildGreptileJsonContent(validReviewer) })
+  }
+  if (activeReviewers.includes('cursor')) {
+    out.push({ path: '.cursor/BUGBOT.md', category: 'governance', description: 'Cursor Bugbot defect-only review rules.', content: buildCursorBugbotMarkdownContent(safeRepoName) })
+  }
+  if (activeReviewers.includes('gemini')) {
+    out.push(
+      { path: '.gemini/config.yaml', category: 'governance', description: 'Gemini Code Assist HIGH-severity PR review config.', content: buildGeminiConfigYamlContent(validReviewer) },
+      { path: '.gemini/styleguide.md', category: 'governance', description: 'Gemini Code Assist defect-only review styleguide.', content: buildGeminiStyleguideMarkdownContent(safeRepoName) }
+    )
   }
 
   if (validTester.provider === 'codecov') {

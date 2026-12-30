@@ -27,6 +27,7 @@ import {
   createDefaultStackFeatureConfiguration,
   createDefaultTesterFeatureConfiguration,
   resolveReviewerGitHubAppSlug,
+  resolveReviewerProviderFromInput,
   validateAuthFeatureConfiguration,
   validateEmailFeatureConfiguration,
   validateMergerFeatureConfiguration,
@@ -886,10 +887,7 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   }
   const validReviewer = validateReviewerFeatureConfiguration(
     cfg.reviewer ?? {
-      provider:
-        cfg.botReviewer.trim().toLowerCase() === 'none' || !cfg.botReviewer.trim()
-          ? 'none'
-          : 'coderabbit'
+      provider: resolveReviewerProviderFromInput(cfg.botReviewer)
     }
   )
   const resolvedBotSlug =

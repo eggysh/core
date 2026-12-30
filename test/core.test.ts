@@ -6618,3 +6618,39 @@ test('Micro-PR 12B: sanitizeRelativeCallbackPath, non-destructive in-place PATCH
     rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Micro-PR 13A1: popular multi-reviewer configs, preset-token reviewerProvider round-trip, and 10-bit payload overflow guard', async () => {
+  const { DEFAULT_COMMIT_AI_MODELS, REVIEWER_PROVIDERS, resolveReviewerGitHubAppSlug, resolveReviewerProviderFromInput, validateReviewerFeatureConfiguration } =
+    await import('../src/features-preset.ts')
+  const { createDefaultEggyCreatePresetState, getRegisteredEggyPresetTokenPayload } = await import('../src/presets/index.ts')
+
+  assert.deepEqual(REVIEWER_PROVIDERS, ['coderabbit', 'greptile', 'cursor', 'copilot', 'gemini', 'claude', 'none'])
+  assert.equal(DEFAULT_COMMIT_AI_MODELS.gemini, 'gemini-3.5-flash-lite')
+  assert.equal(resolveReviewerGitHubAppSlug('greptile'), 'greptile-apps')
+  assert.equal(resolveReviewerGitHubAppSlug('copilot'), 'copilot-pull-request-reviewer')
+  assert.equal(resolveReviewerProviderFromInput('gemini-code-assist[bot]'), 'gemini')
+  assert.throws(() => validateReviewerFeatureConfiguration({ provider: 'coderabbit', providers: ['coderabbit', 'none'] }), /cannot be combined/)
+
+  const baseCfg = createDefaultUserConfiguration('cli')
+  const greptileOut = generateAllConfigurationArtifacts({ ...baseCfg, reviewer: { provider: 'greptile', plan: 'free', reviewDrafts: false } })
+  assert.equal(greptileOut.some((f) => f.path === 'greptile.json'), true)
+  assert.equal(greptileOut.some((f) => f.path === '.coderabbit.yaml'), false)
+
+  const multiOut = generateAllConfigurationArtifacts({ ...baseCfg, reviewer: { provider: 'cursor', providers: ['cursor', 'gemini'], plan: 'free', reviewDrafts: false } })
+  assert.equal(multiOut.some((f) => f.path === '.cursor/BUGBOT.md'), true)
+  assert.equal(multiOut.some((f) => f.path === '.gemini/config.yaml'), true)
+
+  for (const prov of ['greptile', 'cursor', 'copilot', 'gemini', 'claude'] as const) {
+    const st = createDefaultEggyCreatePresetState()
+    st.thirdParties = { ...st.thirdParties!, coderabbit: false, reviewerProvider: prov }
+    const tok = encodeEggyCreatePresetToken(st)
+    assert.equal(decodeEggyCreatePresetToken(tok).thirdParties?.reviewerProvider, prov)
+    assert.equal(encodeEggyCreatePresetToken(decodeEggyCreatePresetToken(getRegisteredEggyPresetTokenPayload(tok)!)), tok)
+  }
+
+  const huge = createDefaultEggyCreatePresetState()
+  huge.governance = { ...huge.governance!, commitMessage: `feat: ${'a'.repeat(130)}`, commitDescription: 'x'.repeat(500), mainBranch: `prod-${'m'.repeat(45)}`, devBranch: `dev-${'d'.repeat(45)}`, releaseBranch: `rel-${'r'.repeat(40)}/v*`, hotfixBranch: `hot-${'h'.repeat(40)}/v*` }
+  huge.customLayers = { ...huge.customLayers, customProgrammingLanguages: Array.from({ length: 8 }, (_, i) => `Lang${i}_${'L'.repeat(20)}`) }
+  huge.domainConfig = { ...huge.domainConfig, additionalSubdomains: Array.from({ length: 8 }, (_, i) => `sub${i}-${'s'.repeat(20)}`) }
+  assert.throws(() => encodeEggyCreatePresetToken(huge), /exceeds maximum 1023-byte payload/)
+})
