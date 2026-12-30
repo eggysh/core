@@ -5884,3 +5884,48 @@ test('STEP-W9.2: extracted native Backoffice templates (<1600L), CGNAT roaming A
     rmTmp(tmpRepo, { recursive: true, force: true })
   }
 })
+
+test('STEP-W9.3: preset-token-legacy-decoders decodes legacy v1/v2/v3 tokens and rejects corrupted checksums', async () => {
+  const { decodeEggyCreatePresetToken } = await import('../src/presets/preset-token-codec.ts')
+  const {
+    computeLegacyPresetFnv1a12,
+    computeLegacyPresetFnv1a16,
+    computeLegacyPresetFnv1aHex8,
+    decodeLegacyEggyV1PresetToken,
+  } = await import('../src/presets/preset-token-legacy-decoders.ts')
+
+  // 1. Legacy v1 token (`eggy1_<base64url>_<fnv1a8>`)
+  const v1PayloadB64 = Buffer.from(
+    JSON.stringify({ v: 1, a: 'backend', dp: ['coolify', 'hetzner', '', 1] }),
+    'utf8'
+  ).toString('base64url')
+  const v1Checksum = computeLegacyPresetFnv1aHex8(`eggy1:${v1PayloadB64}`)
+  const v1Token = `eggy1_${v1PayloadB64}_${v1Checksum}`
+  const v1State = decodeLegacyEggyV1PresetToken(v1Token)
+  assert.equal(v1State.architecture, 'backend')
+  assert.equal(v1State.deployment.target, 'coolify')
+  assert.equal(v1State.deployment.coolifyProvider, 'hetzner')
+  assert.equal(decodeEggyCreatePresetToken(v1Token).architecture, 'backend')
+  assert.throws(() => decodeLegacyEggyV1PresetToken(`eggy1_${v1PayloadB64}_deadbeef`), /checksum/)
+
+  // 2. Legacy v2 and v3 tokens via decodeEggyCreatePresetToken
+  const alpha = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+  const toB62 = (n: bigint, min = 1): string => {
+    let x = n, out = ''
+    while (x > 0n) { out = alpha[Number(x % 62n)]! + out; x /= 62n }
+    return (out || '0').padStart(min, '0')
+  }
+  const v2Payload = 5n
+  const v2Combined = (v2Payload << 16n) | BigInt(computeLegacyPresetFnv1a16(`e2:${v2Payload.toString(36)}`))
+  const v2Token = `e${toB62(v2Combined, 10)}`
+  const v2State = decodeEggyCreatePresetToken(v2Token)
+  assert.equal(v2State.surfaces.backoffice, false)
+
+  // v3 all-default payload: bit0=1 + sentinel bit1=1 => 0b11 = 3n
+  const v3Payload = 3n
+  const v3Combined = (v3Payload << 12n) | BigInt(computeLegacyPresetFnv1a12(`e3:${v3Payload.toString(36)}`))
+  const v3Token = `e${toB62(v3Combined, 6)}`
+  const v3State = decodeEggyCreatePresetToken(v3Token)
+  assert.equal(v3State.architecture, 'fullstack')
+  assert.equal(v3State.surfaces.backoffice, false)
+})
