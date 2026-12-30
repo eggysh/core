@@ -1176,22 +1176,38 @@ elseif op == 'remove_passkey' then
   local encodedWa = encodeCleanArray(nextList, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__')
   redis.call('HSET', webauthnKey, staffId, encodedWa)
   local rawAcc = redis.call('HGET', accountsKey, staffId)
+  local liveRec = nil
   if rawAcc and rawAcc ~= '' then
-    local okAcc, liveRec = pcall(cjson.decode, rawAcc)
-    if okAcc and type(liveRec) == 'table' and type(liveRec['passkeys']) == 'table' then
-      local nextLegacy = {}
-      local removedLegacy = false
-      for _, pk in ipairs(liveRec['passkeys']) do
-        if type(pk) == 'table' and (pk['id'] == targetId or pk['credentialId'] == targetId) then
-          removedLegacy = true
-        else
-          table.insert(nextLegacy, pk)
-        end
+    local okAcc, parsedAcc = pcall(cjson.decode, rawAcc)
+    if not okAcc or type(parsedAcc) ~= 'table' then
+      return redis.error_reply('ERR_STAFF_RECORD_CORRUPT')
+    end
+    liveRec = parsedAcc
+  else
+    local bootId = ARGV[6] or ''
+    local bootEmail = ARGV[7] or ''
+    if bootId == '' or staffId ~= bootId or not payload or payload == '' then
+      return redis.error_reply('ERR_STAFF_NOT_FOUND')
+    end
+    local okBoot, parsedBoot = pcall(cjson.decode, payload)
+    if not okBoot or type(parsedBoot) ~= 'table' or parsedBoot['id'] ~= bootId or type(parsedBoot['email']) ~= 'string' or string.lower(parsedBoot['email']) ~= bootEmail or type(parsedBoot['passwordHash']) ~= 'string' or parsedBoot['passwordHash'] == '' then
+      return redis.error_reply('ERR_STAFF_NOT_FOUND')
+    end
+    liveRec = parsedBoot
+  end
+  if type(liveRec['passkeys']) == 'table' then
+    local nextLegacy = {}
+    local removedLegacy = false
+    for _, pk in ipairs(liveRec['passkeys']) do
+      if type(pk) == 'table' and (pk['id'] == targetId or pk['credentialId'] == targetId) then
+        removedLegacy = true
+      else
+        table.insert(nextLegacy, pk)
       end
-      if removedLegacy then
-        liveRec['passkeys'] = nextLegacy
-        redis.call('HSET', accountsKey, staffId, encodeCleanStaffRecord(liveRec, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__'))
-      end
+    end
+    if removedLegacy then
+      liveRec['passkeys'] = nextLegacy
+      redis.call('HSET', accountsKey, staffId, encodeCleanStaffRecord(liveRec, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__'))
     end
   end
   return encodedWa
@@ -6241,10 +6257,11 @@ export async function removeStaffPasskey(params: {
     if (!liveAccount || removedStaffIds.has(liveAccount.id)) return null
     const prevList = [...(staffWebauthnPasskeys.get(liveAccount.id) ?? [])]
     const prevLegacyPasskeys = [...liveAccount.passkeys]
+    const envBoot = resolveConfiguredEnvBootstrapOwner()
     let redisWebauthn: StaffWebAuthnPasskeyRecord[] | null = null
     try {
       await commitDurableStaffMutation(
-        ['remove_passkey', liveAccount.id, JSON.stringify(liveAccount), '', targetId],
+        ['remove_passkey', liveAccount.id, JSON.stringify(liveAccount), '', targetId, envBoot?.id ?? '', envBoot?.email ?? ''],
         () => {
           const nextWa =
             redisWebauthn ??

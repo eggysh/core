@@ -2932,8 +2932,11 @@ export function getIntegrationProviderSpec(providerId: string): IntegrationProvi
 const SAFE_PLAINTEXT_URL_QUERY_KEYS = new Set(['sslmode', 'ssl', 'tls', 'pgbouncer', 'schema'])
 
 function maskUrlQueryParameters(rawRest: string, isHttpScheme = false): { maskedRest: string; redactedAny: boolean } {
-  const qIdx = rawRest.indexOf('?')
-  const hIdx = rawRest.indexOf('#', qIdx === -1 ? 0 : qIdx + 1)
+  const hIdx = isHttpScheme
+    ? rawRest.indexOf('#')
+    : rawRest.indexOf('#', Math.max(0, rawRest.indexOf('?')))
+  const preHash = hIdx === -1 ? rawRest : rawRest.slice(0, hIdx)
+  const qIdx = preHash.indexOf('?')
   if (qIdx === -1 && hIdx === -1) return { maskedRest: rawRest, redactedAny: false }
   let redactedAny = false
   let maskedHash = ''
@@ -2947,10 +2950,10 @@ function maskUrlQueryParameters(rawRest: string, isHttpScheme = false): { masked
     }
   }
   if (qIdx === -1) {
-    return { maskedRest: `${rawRest.slice(0, hIdx)}${maskedHash}`, redactedAny }
+    return { maskedRest: `${preHash}${maskedHash}`, redactedAny }
   }
-  const pathPart = rawRest.slice(0, qIdx)
-  const queryPart = rawRest.slice(qIdx + 1, hIdx === -1 ? rawRest.length : hIdx)
+  const pathPart = preHash.slice(0, qIdx)
+  const queryPart = preHash.slice(qIdx + 1)
   if (!queryPart) {
     return { maskedRest: `${pathPart}?${maskedHash}`, redactedAny }
   }
@@ -2965,7 +2968,6 @@ function maskUrlQueryParameters(rawRest: string, isHttpScheme = false): { masked
     }
     const rawKey = pair.slice(0, eqIdx)
     const rawVal = pair.slice(eqIdx + 1)
-    if (!rawVal) return pair
     let cleanKey = rawKey.toLowerCase()
     try {
       cleanKey = decodeURIComponent(rawKey).trim().toLowerCase()
@@ -2973,6 +2975,13 @@ function maskUrlQueryParameters(rawRest: string, isHttpScheme = false): { masked
       // Preserve raw lowercase key on malformed percent encoding
     }
     if (SAFE_PLAINTEXT_URL_QUERY_KEYS.has(cleanKey)) return pair
+    if (!rawVal || (isHttpScheme && /^=+$/.test(rawVal))) {
+      if (isHttpScheme && rawKey.length > 0) {
+        redactedAny = true
+        return '••••••••'
+      }
+      return pair
+    }
     redactedAny = true
     return `${rawKey}=••••••••`
   })
