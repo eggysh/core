@@ -156,7 +156,12 @@ declare module '@workspace/core' {
   export function generateTotpSecretHex(byteLength?: number): string
   export function renderQrCodeSvg(
     text: string,
-    options?: { sizePx?: number; marginModules?: number }
+    options?: {
+      marginModules?: number
+      darkColor?: string
+      lightColor?: string
+      pixelSize?: number
+    }
   ): string
   export function hashPasswordScrypt(password: string): string
   export function hashRecoveryCode(code: string, secret?: string): string

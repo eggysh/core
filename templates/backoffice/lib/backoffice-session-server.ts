@@ -487,6 +487,12 @@ function loadOrInitStaffAccounts(): StaffAccountRecord[] {
       // Fallback to isolated in-memory bootstrap account when file is unreadable
     }
   }
+  const envBootstrapOwner = resolveConfiguredEnvBootstrapOwner()
+  if (envBootstrapOwner) return [envBootstrapOwner]
+  return [normalizeStaffRecord({})]
+}
+
+function resolveConfiguredEnvBootstrapOwner(): StaffAccountRecord | null {
   const envOwnerEmail = (
     process.env.BACKOFFICE_OWNER_EMAIL ||
     String(process.env.BACKOFFICE_SUPERADMIN_EMAILS ?? '').split(',')[0] ||
@@ -499,15 +505,13 @@ function loadOrInitStaffAccounts(): StaffAccountRecord[] {
     .replace(/\\\$/g, '$')
   const envTotpSecret = String(process.env.BACKOFFICE_OWNER_TOTP_SECRET_HEX ?? '').trim()
   if (envOwnerEmail || envPasswordHash.startsWith('scrypt$')) {
-    return [
-      normalizeStaffRecord({
-        email: envOwnerEmail || 'ops@acme.example',
-        ...(envPasswordHash.startsWith('scrypt$') ? { passwordHash: envPasswordHash } : {}),
-        ...(envTotpSecret ? { totpSecretHex: envTotpSecret } : {}),
-      }),
-    ]
+    return normalizeStaffRecord({
+      email: envOwnerEmail || 'ops@acme.example',
+      ...(envPasswordHash.startsWith('scrypt$') ? { passwordHash: envPasswordHash } : {}),
+      ...(envTotpSecret ? { totpSecretHex: envTotpSecret } : {}),
+    })
   }
-  return [normalizeStaffRecord({})]
+  return null
 }
 
 const revokedStaffBeforeMs = new Map<string, number>()
@@ -1171,6 +1175,25 @@ elseif op == 'remove_passkey' then
   end
   local encodedWa = encodeCleanArray(nextList, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__')
   redis.call('HSET', webauthnKey, staffId, encodedWa)
+  local rawAcc = redis.call('HGET', accountsKey, staffId)
+  if rawAcc and rawAcc ~= '' then
+    local okAcc, liveRec = pcall(cjson.decode, rawAcc)
+    if okAcc and type(liveRec) == 'table' and type(liveRec['passkeys']) == 'table' then
+      local nextLegacy = {}
+      local removedLegacy = false
+      for _, pk in ipairs(liveRec['passkeys']) do
+        if type(pk) == 'table' and (pk['id'] == targetId or pk['credentialId'] == targetId) then
+          removedLegacy = true
+        else
+          table.insert(nextLegacy, pk)
+        end
+      end
+      if removedLegacy then
+        liveRec['passkeys'] = nextLegacy
+        redis.call('HSET', accountsKey, staffId, encodeCleanStaffRecord(liveRec, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__'))
+      end
+    end
+  end
   return encodedWa
 elseif op == 'update_passkey_sign_count' then
   if redis.call('SISMEMBER', removedKey, staffId) == 1 then
@@ -2123,7 +2146,19 @@ export async function ensureStaffStateHydrated(): Promise<void> {
     }
   }
   if (hydratedFromRedis.length > 0) {
-    staffAccounts.splice(0, staffAccounts.length, ...hydratedFromRedis)
+    const envOwner = resolveConfiguredEnvBootstrapOwner()
+    const shouldPreserveEnvOwner =
+      envOwner !== null &&
+      !removedStaffIds.has(envOwner.id) &&
+      !hydratedFromRedis.some((s) => s.id === envOwner.id || s.email === envOwner.email)
+    const preservedEnvOwner = shouldPreserveEnvOwner
+      ? (staffAccounts.find((s) => s.id === envOwner.id && s.email === envOwner.email) ?? envOwner)
+      : null
+    staffAccounts.splice(
+      0,
+      staffAccounts.length,
+      ...(preservedEnvOwner ? [preservedEnvOwner, ...hydratedFromRedis] : hydratedFromRedis)
+    )
   }
   if (removedStaffIds.size > 0 && staffAccounts.length > 1) {
     const filtered = staffAccounts.filter((s) => !removedStaffIds.has(s.id))
@@ -6204,28 +6239,49 @@ export async function removeStaffPasskey(params: {
     await ensureStaffStateHydrated()
     const liveAccount = staffAccounts.find((s) => s.id === params.staffId)
     if (!liveAccount || removedStaffIds.has(liveAccount.id)) return null
-    const prevList = staffWebauthnPasskeys.get(liveAccount.id) ?? []
-    let finalWebauthn = prevList.filter((pk) => pk.id !== targetId && pk.credentialId !== targetId)
+    const prevList = [...(staffWebauthnPasskeys.get(liveAccount.id) ?? [])]
+    const prevLegacyPasskeys = [...liveAccount.passkeys]
+    let redisWebauthn: StaffWebAuthnPasskeyRecord[] | null = null
     try {
       await commitDurableStaffMutation(
         ['remove_passkey', liveAccount.id, JSON.stringify(liveAccount), '', targetId],
-        () => { staffWebauthnPasskeys.set(liveAccount.id, finalWebauthn) },
+        () => {
+          const nextWa =
+            redisWebauthn ??
+            (staffWebauthnPasskeys.get(liveAccount.id) ?? []).filter(
+              (pk) => pk.id !== targetId && pk.credentialId !== targetId
+            )
+          staffWebauthnPasskeys.set(liveAccount.id, nextWa)
+          const currentStaff = staffAccounts.find((s) => s.id === liveAccount.id)
+          if (currentStaff) {
+            currentStaff.passkeys = currentStaff.passkeys.filter(
+              (pk) => pk.id !== targetId && pk.credentialId !== targetId
+            )
+          }
+        },
         {
           strict: true,
           extraKeys: ['bo:staff:webauthn_passkeys'],
           localStore: 'webauthn',
           onRedisResult: (raw) => {
             if (typeof raw === 'string') {
-              try { finalWebauthn = normalizeWebauthnPasskeyList(JSON.parse(raw)) } catch { /* keep filtered */ }
+              try {
+                redisWebauthn = normalizeWebauthnPasskeyList(JSON.parse(raw))
+              } catch {
+                /* keep filtered */
+              }
             }
           },
         }
       )
     } catch (err) {
       staffWebauthnPasskeys.set(liveAccount.id, prevList)
+      const rollbackStaff = staffAccounts.find((s) => s.id === liveAccount.id)
+      if (rollbackStaff) rollbackStaff.passkeys = prevLegacyPasskeys
       throw err
     }
-    return listVerifiedStaffWebAuthnPasskeys(liveAccount).map((pk) => ({
+    const updatedAccount = staffAccounts.find((s) => s.id === liveAccount.id) ?? liveAccount
+    return listVerifiedStaffWebAuthnPasskeys(updatedAccount).map((pk) => ({
       id: pk.id, label: pk.label, createdAt: pk.createdAt, credentialId: pk.credentialId,
     }))
   })

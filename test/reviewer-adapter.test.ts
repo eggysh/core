@@ -52,7 +52,7 @@ test('3-signal UniversalReviewerAdapter evaluates COMMENTED bots, anti-spoofing,
   const claudeCommentDone = evaluateUniversalPrReviewGate({
     providers: ['claude'],
     readyAfterIso: '2026-12-31T00:00:00Z',
-    comments: [{ author: { login: 'claude', typename: 'Bot' }, createdAt: '2026-12-31T00:04:00Z', body: 'Reviewed.' }],
+    comments: [{ author: { login: 'claude', typename: 'Bot' }, createdAt: '2026-12-31T00:04:00Z', body: 'Review summary: No issues found.' }],
     threads: [
       { id: 't_out', path: 'src/a.ts', isResolved: false, isOutdated: true, author: { login: 'claude[bot]', type: 'Bot' }, body: '[P0] outdated' },
       { id: 't_bot_skip', path: 'src/a.ts', isResolved: false, author: { login: 'codecov[bot]', type: 'Bot' }, body: 'coverage' },
@@ -62,6 +62,38 @@ test('3-signal UniversalReviewerAdapter evaluates COMMENTED bots, anti-spoofing,
   })
   assert.equal(claudeCommentDone.outcome, 'passed')
   assert.equal(claudeCommentDone.ignoredMinorCount, 1)
+
+  // Reject different appSlug, stale headSha/attempt check runs, PENDING reviews (submittedAt: null), and "Review in progress" comments
+  const rerunAndGuards = evaluateUniversalPrReviewGate({
+    providers: ['coderabbit'],
+    headSha: 'head2',
+    checkRuns: [
+      { name: 'CodeRabbit', appSlug: 'github-actions', headSha: 'head2', status: 'completed', conclusion: 'success' },
+      { name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'head1', status: 'completed', conclusion: 'failure' },
+    ],
+    reviews: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, state: 'PENDING', commitId: 'head2', submittedAt: null }],
+    comments: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:05:00Z', body: 'Review in progress. Please wait.' }],
+  })
+  assert.equal(rerunAndGuards.outcome, 'pending')
+
+  const rerunPassed = evaluateUniversalPrReviewGate({
+    providers: ['coderabbit'],
+    headSha: 'head2',
+    checkRuns: [
+      { name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'head2', status: 'completed', conclusion: 'failure' },
+      { name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'head2', status: 'completed', conclusion: 'success' },
+    ],
+  })
+  assert.equal(rerunPassed.outcome, 'passed')
+
+  // Actionable Major finding inside a COMMENTED review body blocks the gate
+  const bodyMajorBlocked = evaluateUniversalPrReviewGate({
+    providers: ['coderabbit'],
+    headSha: 'head2',
+    reviews: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, state: 'COMMENTED', commitId: 'head2', submittedAt: '2026-12-31T00:06:00Z', body: '🟠 Major: Incorrect return value outside diff' }],
+  })
+  assert.equal(bodyMajorBlocked.outcome, 'changes_requested')
+  assert.equal(bodyMajorBlocked.blockingFindings[0]?.severity, 'major')
 
   const failedCheckAndCrit = evaluateUniversalPrReviewGate({
     providers: ['coderabbit'],
