@@ -1145,6 +1145,7 @@ import {
   extractCookieConsentFromCookieHeader,
   generateTotpCode,
   hashPhoneOtpHmac,
+  isGlobalPrivacyControlEnabled,
   isPrivateOrLoopbackWebhookHost,
   maskPhoneE164Compact,
   parseCookieConsentValue,
@@ -1255,6 +1256,18 @@ test("Unit Test: Optional bottom-right Cookie Confirmation compact serializer (<
     parseCookieConsentValue(JSON.stringify({ version: 1, confirmed: false, preferences: true, analytics: true })),
     null
   )
+
+  const defaultPlanet49 = createCookieConsentPreferences()
+  assert.equal(defaultPlanet49.preferences, false)
+  assert.equal(defaultPlanet49.analytics, false)
+  assert.equal(isGlobalPrivacyControlEnabled({ "sec-gpc": "1" }), true)
+  const gpcConsent = createCookieConsentPreferences({
+    preferences: true,
+    analytics: true,
+    headers: { "sec-gpc": "1" },
+  })
+  assert.equal(gpcConsent.preferences, true)
+  assert.equal(gpcConsent.analytics, false)
 
   const accepted = createCookieConsentPreferences({
     preferences: true,
