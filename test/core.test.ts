@@ -5669,3 +5669,30 @@ test('STEP-015 unified SSoT helpers: CliError inheritance, validateProjectTypeIn
   assert.equal(parseSurfacesCsv('landing,backoffice').backoffice, true)
   assert.equal(parseSurfacesCsv('landing,backoffice').dashboard, false)
 })
+
+test('strict system sync branch namespace: rejects non-main chore/sync-* branches and pins gitops v0.5.5', async () => {
+  const { isSystemMainToDevSyncBranch, validatePullRequest } = await import('../src/gitops.ts')
+  const { PUBLISHED_ACTION_REFS } = await import('../src/scaffolding/action-pins-and-config.ts')
+
+  assert.equal(
+    PUBLISHED_ACTION_REFS.eggyshGitops,
+    'eggysh/gitops@c7a28513035d93109d00357f83d6977b7dd30aa8 # v0.5.5'
+  )
+  assert.equal(isSystemMainToDevSyncBranch('chore/sync-main-v0-7-2', 'main'), true)
+  assert.equal(isSystemMainToDevSyncBranch('chore/sync-trunk-v1-0-0', 'trunk'), true)
+  assert.equal(isSystemMainToDevSyncBranch('chore/sync-core-v0-7-2', 'main'), false)
+  assert.equal(isSystemMainToDevSyncBranch('chore/sync-main-', 'main'), false)
+
+  const nonSystemSyncPr = validatePullRequest({
+    prTitle: 'chore: update core templates',
+    prBody: 'issues:\n- chore: update core templates (#186)',
+    baseRef: 'dev',
+    headRef: 'chore/sync-core-v0-7-2',
+    isSameRepo: true,
+    linkedIssues: [
+      { number: 186, title: 'chore: update core templates', state: 'open', isPullRequest: false },
+    ],
+  })
+  assert.equal(nonSystemSyncPr.ok, false)
+  assert.match(nonSystemSyncPr.errors.join('\n'), /must match Issue\/Pull Request title .* 1:1/)
+})
