@@ -493,25 +493,15 @@ function loadOrInitStaffAccounts(): StaffAccountRecord[] {
 }
 
 function resolveConfiguredEnvBootstrapOwner(): StaffAccountRecord | null {
-  const envOwnerEmail = (
-    process.env.BACKOFFICE_OWNER_EMAIL ||
-    String(process.env.BACKOFFICE_SUPERADMIN_EMAILS ?? '').split(',')[0] ||
-    ''
-  )
-    .trim()
-    .toLowerCase()
-  const envPasswordHash = String(process.env.BACKOFFICE_OWNER_PASSWORD_HASH ?? '')
-    .trim()
-    .replace(/\\\$/g, '$')
+  const envOwnerEmail = (process.env.BACKOFFICE_OWNER_EMAIL || String(process.env.BACKOFFICE_SUPERADMIN_EMAILS ?? '').split(',')[0] || '').trim().toLowerCase()
+  const envPasswordHash = String(process.env.BACKOFFICE_OWNER_PASSWORD_HASH ?? '').trim().replace(/\\\$/g, '$')
   const envTotpSecret = String(process.env.BACKOFFICE_OWNER_TOTP_SECRET_HEX ?? '').trim()
-  if (envOwnerEmail || envPasswordHash.startsWith('scrypt$')) {
-    return normalizeStaffRecord({
-      email: envOwnerEmail || 'ops@acme.example',
-      ...(envPasswordHash.startsWith('scrypt$') ? { passwordHash: envPasswordHash } : {}),
-      ...(envTotpSecret ? { totpSecretHex: envTotpSecret } : {}),
-    })
-  }
-  return null
+  if (!envOwnerEmail && !envPasswordHash.startsWith('scrypt$')) return null
+  return normalizeStaffRecord({
+    email: envOwnerEmail || 'ops@acme.example',
+    ...(envPasswordHash.startsWith('scrypt$') ? { passwordHash: envPasswordHash } : {}),
+    ...(envTotpSecret ? { totpSecretHex: envTotpSecret } : {}),
+  })
 }
 
 const revokedStaffBeforeMs = new Map<string, number>()
@@ -848,6 +838,25 @@ local payload = ARGV[3]
 local cutoffMs = ARGV[4]
 local emailCheck = ARGV[5]
 
+local function isBootstrapOwnerTombstoned(bootId, bootEmailOrJson)
+  if not bootId or bootId == '' or redis.call('SISMEMBER', removedKey, bootId) == 1 then return true end
+  local bootEmail = bootEmailOrJson or ''
+  if string.sub(bootEmail, 1, 1) == '{' then
+    local okB, bRec = pcall(cjson.decode, bootEmail)
+    bootEmail = (okB and type(bRec) == 'table' and type(bRec['email']) == 'string') and bRec['email'] or ''
+  end
+  if bootEmail ~= '' and redis.call('SISMEMBER', removedKey, 'email:' .. string.lower(bootEmail)) == 1 then return true end
+  local members, attributed = redis.call('SMEMBERS', removedKey), {}
+  for _, m in ipairs(members) do
+    local slot = string.match(m, '^id_email:(bo_owner_%d+):')
+    if slot then attributed[slot] = true end
+  end
+  for _, m in ipairs(members) do
+    if string.match(m, '^bo_owner_%d+$') and not attributed[m] then return true end
+  end
+  return false
+end
+
 local function verifyActorAndResolveRole(fallbackRole, actorId, actorHash, actorStoredRole, actorAllowSuper, actorSid, actorIssuedRaw, bootstrapOwnerId, bootstrapBaselineRaw)
   if not actorId or actorId == '' then
     return true, (fallbackRole ~= '' and fallbackRole or 'superadmin')
@@ -882,7 +891,7 @@ local function verifyActorAndResolveRole(fallbackRole, actorId, actorHash, actor
   elseif bootstrapOwnerId ~= '' and actorId == bootstrapOwnerId then
     if bootstrapBaselineRaw and bootstrapBaselineRaw ~= '' then
       local okBase, baseRec = pcall(cjson.decode, bootstrapBaselineRaw)
-      if not okBase or type(baseRec) ~= 'table' then
+      if not okBase or type(baseRec) ~= 'table' or isBootstrapOwnerTombstoned(bootstrapOwnerId, type(baseRec['email']) == 'string' and baseRec['email'] or '') then
         return false, 'ERR_AUTH_STALE'
       end
       if actorHash ~= '' and baseRec['passwordHash'] ~= actorHash then
@@ -942,6 +951,7 @@ if op == 'invite' then
   end
   redis.call('HSET', accountsKey, staffId, payload)
   redis.call('SREM', removedKey, staffId)
+  if emailCheck and emailCheck ~= '' then redis.call('SREM', removedKey, 'email:' .. string.lower(emailCheck)) end
 elseif op == 'upsert_account' then
   if redis.call('SISMEMBER', removedKey, staffId) == 1 then
     return redis.error_reply('ERR_STAFF_NOT_FOUND')
@@ -965,7 +975,7 @@ elseif op == 'upsert_account' then
       return redis.error_reply('ERR_STAFF_RECORD_CORRUPT')
     end
     liveRec = parsedLive
-  elseif bootstrapId ~= '' and staffId == bootstrapId and bootstrapBaselineJson ~= '' then
+  elseif bootstrapId ~= '' and staffId == bootstrapId and bootstrapBaselineJson ~= '' and not isBootstrapOwnerTombstoned(bootstrapId, bootstrapBaselineJson) then
     local okBase, parsedBase = pcall(cjson.decode, bootstrapBaselineJson)
     if not okBase or type(parsedBase) ~= 'table' then
       return redis.error_reply('ERR_STAFF_RECORD_CORRUPT')
@@ -1026,7 +1036,7 @@ elseif op == 'upsert_account' then
           end
         end
       end
-      if bootstrapId ~= '' and not bootstrapInHash and bootstrapId ~= staffId and redis.call('SISMEMBER', removedKey, bootstrapId) == 0 then
+      if bootstrapId ~= '' and not bootstrapInHash and bootstrapId ~= staffId and not isBootstrapOwnerTombstoned(bootstrapId, bootstrapBaselineJson) then
         remainingAdmins = remainingAdmins + 1
       end
       if remainingAdmins < 1 then
@@ -1186,7 +1196,7 @@ elseif op == 'remove_passkey' then
   else
     local bootId = ARGV[6] or ''
     local bootEmail = ARGV[7] or ''
-    if bootId == '' or staffId ~= bootId or not payload or payload == '' then
+    if bootId == '' or staffId ~= bootId or not payload or payload == '' or isBootstrapOwnerTombstoned(bootId, bootEmail) then
       return redis.error_reply('ERR_STAFF_NOT_FOUND')
     end
     local okBoot, parsedBoot = pcall(cjson.decode, payload)
@@ -1457,7 +1467,7 @@ elseif op == 'remove_account' then
   local targetInHash = targetRaw and targetRaw ~= ''
   local bootstrapActiveOutsideHash = false
   if bootstrapId and bootstrapId ~= '' then
-    if redis.call('HEXISTS', accountsKey, bootstrapId) == 0 and redis.call('SISMEMBER', removedKey, bootstrapId) == 0 then
+    if redis.call('HEXISTS', accountsKey, bootstrapId) == 0 and not isBootstrapOwnerTombstoned(bootstrapId, ARGV[13] or '') then
       bootstrapActiveOutsideHash = true
       activeCount = activeCount + 1
     end
@@ -1466,14 +1476,19 @@ elseif op == 'remove_account' then
   if not targetActive then
     return redis.error_reply('ERR_STAFF_NOT_FOUND')
   end
-  local targetRole = ''
+  local targetRole, targetEmail = '', ''
   if targetInHash then
     local okT, tRec = pcall(cjson.decode, targetRaw)
-    if okT and type(tRec) == 'table' and type(tRec['role']) == 'string' then
-      targetRole = tRec['role']
+    if okT and type(tRec) == 'table' then
+      if type(tRec['role']) == 'string' then targetRole = tRec['role'] end
+      if type(tRec['email']) == 'string' then targetEmail = string.lower(tRec['email']) end
     end
   elseif bootstrapActiveOutsideHash and staffId == bootstrapId then
     targetRole = 'superadmin'
+    if ARGV[13] and ARGV[13] ~= '' then
+      local okB, bRec = pcall(cjson.decode, ARGV[13])
+      if okB and type(bRec) == 'table' and type(bRec['email']) == 'string' then targetEmail = string.lower(bRec['email']) end
+    end
   end
   if effActorRole ~= 'superadmin' and targetRole == 'superadmin' then
     return redis.error_reply('ERR_SUPERADMIN_REQUIRED')
@@ -1504,6 +1519,7 @@ elseif op == 'remove_account' then
     redis.call('HDEL', KEYS[5], staffId)
   end
   redis.call('SADD', removedKey, staffId)
+  if targetEmail ~= '' then redis.call('SADD', removedKey, 'email:' .. targetEmail, 'id_email:' .. staffId .. ':' .. targetEmail) end
   if cutoffMs and cutoffMs ~= '' then
     redis.call('HSET', revokedBeforeKey, staffId, cutoffMs)
   end
@@ -2161,20 +2177,19 @@ export async function ensureStaffStateHydrated(): Promise<void> {
       // Ignore malformed Redis staff entry
     }
   }
+  // Fail closed when env-owner ID/email was removed or an unattributed legacy bo_owner_* tombstone exists;
+  // operator recovery: run `pnpm backoffice:bootstrap --email <owner-email>` to provision a durable Redis owner record.
   if (hydratedFromRedis.length > 0) {
     const envOwner = resolveConfiguredEnvBootstrapOwner()
-    const shouldPreserveEnvOwner =
-      envOwner !== null &&
-      !removedStaffIds.has(envOwner.id) &&
-      !hydratedFromRedis.some((s) => s.id === envOwner.id || s.email === envOwner.email)
-    const preservedEnvOwner = shouldPreserveEnvOwner
-      ? (staffAccounts.find((s) => s.id === envOwner.id && s.email === envOwner.email) ?? envOwner)
-      : null
-    staffAccounts.splice(
-      0,
-      staffAccounts.length,
-      ...(preservedEnvOwner ? [preservedEnvOwner, ...hydratedFromRedis] : hydratedFromRedis)
-    )
+    let ownerTombstoned = envOwner !== null && (removedStaffIds.has(envOwner.id) || removedStaffIds.has(`email:${envOwner.email}`))
+    if (envOwner && !ownerTombstoned) {
+      const attributedSlots = new Set<string>()
+      for (const entry of removedStaffIds) { const m = /^id_email:(bo_owner_\d+):/.exec(entry); if (m?.[1]) attributedSlots.add(m[1]) }
+      for (const entry of removedStaffIds) { if (/^bo_owner_\d+$/.test(entry) && !attributedSlots.has(entry)) { ownerTombstoned = true; break } }
+    }
+    const shouldPreserveEnvOwner = envOwner !== null && !ownerTombstoned && !hydratedFromRedis.some((s) => s.id === envOwner.id || s.email === envOwner.email)
+    const preservedEnvOwner = shouldPreserveEnvOwner ? (staffAccounts.find((s) => s.id === envOwner.id && s.email === envOwner.email) ?? envOwner) : null
+    staffAccounts.splice(0, staffAccounts.length, ...(preservedEnvOwner ? [preservedEnvOwner, ...hydratedFromRedis] : hydratedFromRedis))
   }
   if (removedStaffIds.size > 0 && staffAccounts.length > 1) {
     const filtered = staffAccounts.filter((s) => !removedStaffIds.has(s.id))
@@ -3136,6 +3151,7 @@ export async function inviteStaffMember(
           if (existingIdx >= 0) staffAccounts[existingIdx] = nextRecord
           else staffAccounts.push(nextRecord)
           removedStaffIds.delete(nextRecord.id)
+          removedStaffIds.delete(`email:${cleanEmail}`)
           didMutateInvite = true
         },
         { strict: true }
@@ -3476,9 +3492,11 @@ export async function removeStaffMember(
           prevTarget = current
           prevWebauthn = staffWebauthnPasskeys.get(staffId)
           prevCutoff = revokedStaffBeforeMs.get(staffId)
+          const cleanRemEmail = current.email.trim().toLowerCase()
           staffAccounts.splice(liveIdx, 1)
           staffWebauthnPasskeys.delete(staffId)
           removedStaffIds.add(staffId)
+          if (cleanRemEmail) { removedStaffIds.add(`email:${cleanRemEmail}`); removedStaffIds.add(`id_email:${staffId}:${cleanRemEmail}`) }
           revokedStaffBeforeMs.set(staffId, cutoffMs)
           for (const [sid] of revokedLocal) {
             activeSessions.delete(sid)
@@ -3503,6 +3521,8 @@ export async function removeStaffMember(
         }
         if (prevWebauthn) staffWebauthnPasskeys.set(staffId, prevWebauthn)
         removedStaffIds.delete(staffId)
+        const rollbackEmail = prevTarget.email.trim().toLowerCase()
+        if (rollbackEmail) { removedStaffIds.delete(`email:${rollbackEmail}`); removedStaffIds.delete(`id_email:${staffId}:${rollbackEmail}`) }
         if (prevCutoff === undefined) revokedStaffBeforeMs.delete(staffId)
         else revokedStaffBeforeMs.set(staffId, prevCutoff)
         for (const [sid, meta] of revokedLocal) {
@@ -6263,32 +6283,14 @@ export async function removeStaffPasskey(params: {
       await commitDurableStaffMutation(
         ['remove_passkey', liveAccount.id, JSON.stringify(liveAccount), '', targetId, envBoot?.id ?? '', envBoot?.email ?? ''],
         () => {
-          const nextWa =
-            redisWebauthn ??
-            (staffWebauthnPasskeys.get(liveAccount.id) ?? []).filter(
-              (pk) => pk.id !== targetId && pk.credentialId !== targetId
-            )
+          const nextWa = redisWebauthn ?? (staffWebauthnPasskeys.get(liveAccount.id) ?? []).filter((pk) => pk.id !== targetId && pk.credentialId !== targetId)
           staffWebauthnPasskeys.set(liveAccount.id, nextWa)
           const currentStaff = staffAccounts.find((s) => s.id === liveAccount.id)
-          if (currentStaff) {
-            currentStaff.passkeys = currentStaff.passkeys.filter(
-              (pk) => pk.id !== targetId && pk.credentialId !== targetId
-            )
-          }
+          if (currentStaff) currentStaff.passkeys = currentStaff.passkeys.filter((pk) => pk.id !== targetId && pk.credentialId !== targetId)
         },
         {
-          strict: true,
-          extraKeys: ['bo:staff:webauthn_passkeys'],
-          localStore: 'webauthn',
-          onRedisResult: (raw) => {
-            if (typeof raw === 'string') {
-              try {
-                redisWebauthn = normalizeWebauthnPasskeyList(JSON.parse(raw))
-              } catch {
-                /* keep filtered */
-              }
-            }
-          },
+          strict: true, extraKeys: ['bo:staff:webauthn_passkeys'], localStore: 'webauthn',
+          onRedisResult: (raw) => { if (typeof raw === 'string') { try { redisWebauthn = normalizeWebauthnPasskeyList(JSON.parse(raw)) } catch { /* keep filtered */ } } },
         }
       )
     } catch (err) {

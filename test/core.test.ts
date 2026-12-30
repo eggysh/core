@@ -5360,10 +5360,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               actorEmail: string,
               actorRole?: string
             ) => Promise<{ staff: { id: string; email: string } }>
-            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>
-            removeStaffPasskey: (p: { staffId: string; passkeyId: string }) => Promise<unknown[] | null>
-            ensureStaffStateHydrated: () => Promise<void>
-            listStaffRoster: () => Array<{ id: string; email: string; passkeysCount: number }>
+            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>; removeStaffPasskey: (p: { staffId: string; passkeyId: string }) => Promise<unknown[] | null>; ensureStaffStateHydrated: () => Promise<void>; listStaffRoster: () => Array<{ id: string; email: string; passkeysCount: number }>
           }
           const inviteRes = await sessMod.inviteStaffMember(
             {
@@ -5402,7 +5399,6 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           assert.ok(afterRemove.removedStaffIds.includes('bo_staff_02'))
           assert.equal(Object.prototype.hasOwnProperty.call(afterRemove.webauthnPasskeys, 'bo_staff_02'), false)
 
-          // Legacy account.passkeys deletion + env-only bootstrap owner preservation during Redis hydration
           const snapLegacyPk = JSON.parse(readFileSync(customStorePath, 'utf8')) as { staff: Array<{ id: string; passkeys: unknown[] }> }
           snapLegacyPk.staff[0]!.passkeys = [{ id: 'pk_legacy_1', label: 'Legacy', createdAt: '2026-01-01T00:00:00.000Z', credentialId: 'cred_leg_1', publicKeySpkiBase64: 'abc', signCount: 1 }]
           writeFileSync(customStorePath, JSON.stringify(snapLegacyPk), 'utf8')
@@ -5411,35 +5407,22 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           assert.deepEqual(await sessMod.removeStaffPasskey({ staffId: 'bo_owner_01', passkeyId: 'pk_legacy_1' }), [])
           assert.equal(sessMod.listStaffRoster().find((s) => s.id === 'bo_owner_01')?.passkeysCount, 0)
           assert.deepEqual(JSON.parse(readFileSync(customStorePath, 'utf8')).staff[0].passkeys, [])
-
-          const prevFetch = globalThis.fetch
-          const prevRedisUrl = process.env.UPSTASH_REDIS_REST_URL
-          const prevRedisTok = process.env.UPSTASH_REDIS_REST_TOKEN
+          const [prevFetch, prevRedisUrl, prevRedisTok, evalCalls] = [globalThis.fetch, process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN, [] as string[][]]
           let mockRemovedIds: string[] = []
-          const evalCalls: string[][] = []
           try {
-            process.env.UPSTASH_REDIS_REST_URL = 'https://unit-test.upstash.io'
-            process.env.UPSTASH_REDIS_REST_TOKEN = 'tok_unit_test'
-            globalThis.fetch = (async (input, init) => {
-              if (!String(input).endsWith('/pipeline')) {
-                evalCalls.push(JSON.parse(String(init?.body ?? '[]')) as string[])
-                return new Response(JSON.stringify({ result: '[]' }), { status: 200, headers: { 'content-type': 'application/json' } })
-              }
-              return new Response(JSON.stringify([{ result: ['bo_staff_9', JSON.stringify({ ...seedSupport, id: 'bo_staff_9', email: 'redis-staff@acme.example' })] }, { result: mockRemovedIds }, { result: [] }, { result: [] }, { result: null }, { result: [] }]), { status: 200, headers: { 'content-type': 'application/json' } })
-            }) as typeof fetch
-            await sessMod.ensureStaffStateHydrated()
-            assert.deepEqual(sessMod.listStaffRoster().map((s) => s.email), ['owner@acme.example', 'redis-staff@acme.example'])
-            await sessMod.removeStaffPasskey({ staffId: 'bo_owner_01', passkeyId: 'pk_legacy_1' })
-            assert.equal(evalCalls[0]?.includes('bo_owner_01') && evalCalls[0]?.includes('owner@acme.example'), true)
-            mockRemovedIds = ['bo_owner_01']
-            await sessMod.ensureStaffStateHydrated()
-            assert.deepEqual(sessMod.listStaffRoster().map((s) => s.email), ['redis-staff@acme.example'])
+            process.env.UPSTASH_REDIS_REST_URL = 'https://unit-test.upstash.io'; process.env.UPSTASH_REDIS_REST_TOKEN = 'tok_unit_test'
+            globalThis.fetch = (async (input, init) => !String(input).endsWith('/pipeline')
+              ? (evalCalls.push(JSON.parse(String(init?.body ?? '[]')) as string[]), new Response(JSON.stringify({ result: '[]' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+              : new Response(JSON.stringify([{ result: ['bo_staff_9', JSON.stringify({ ...seedSupport, id: 'bo_staff_9', email: 'redis-staff@acme.example' })] }, { result: mockRemovedIds }, { result: [] }, { result: [] }, { result: null }, { result: [] }]), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch
+            for (const [rem, exp] of [[[], ['owner@acme.example', 'redis-staff@acme.example']], [['bo_owner_02', 'id_email:bo_owner_02:former@acme.example', 'email:former@acme.example'], ['owner@acme.example', 'redis-staff@acme.example']], [['bo_owner_02', 'id_email:bo_owner_02:owner@acme.example', 'email:owner@acme.example'], ['redis-staff@acme.example']], [['bo_owner_02'], ['redis-staff@acme.example']]] as const) {
+              mockRemovedIds = [...rem]; await sessMod.ensureStaffStateHydrated()
+              assert.deepEqual(sessMod.listStaffRoster().map((s) => s.email), [...exp])
+              if (rem.length === 0) { await sessMod.removeStaffPasskey({ staffId: 'bo_owner_01', passkeyId: 'pk_legacy_1' }); assert.equal(evalCalls[0]?.includes('bo_owner_01') && evalCalls[0]?.includes('owner@acme.example'), true) }
+            }
           } finally {
             globalThis.fetch = prevFetch
-            if (prevRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL
-            else process.env.UPSTASH_REDIS_REST_URL = prevRedisUrl
-            if (prevRedisTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN
-            else process.env.UPSTASH_REDIS_REST_TOKEN = prevRedisTok
+            if (prevRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = prevRedisUrl
+            if (prevRedisTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = prevRedisTok
           }
         } finally {
           if (prevStoreEnv === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
