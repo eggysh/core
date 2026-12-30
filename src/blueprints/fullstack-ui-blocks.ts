@@ -216,7 +216,7 @@ export function FarRightThemeToggle() {
 
 export function StickyPageHeader({
   brandName = ${JSON.stringify(brandTitle)},
-  landingHref = "/surface?to=landing",
+  landingHref = "/",
   rightSlot,
   onBrandToLanding,
 }: {
@@ -476,24 +476,23 @@ function RightActivitySidebarInner({
         )}
       </SidebarContent>
 
-      <SidebarFooter className="border-t border-sidebar-border/60 group-data-[collapsible=icon]:border-transparent">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              isActive={isExpanded && activePanel === "ai-chat"}
-              tooltip={{ children: \`\${brandName} AI Chat (Coming Soon)\`, side: "left" }}
-              aria-label={\`\${brandName} AI Chat (Coming Soon)\`}
-              onClick={() => handleToggle("ai-chat")}
-            >
-              <BotIcon className="size-4 text-primary" />
-              <span className="font-medium">AI Chat</span>
-              <Badge variant="outline" className="ml-auto group-data-[collapsible=icon]:hidden">
-                Soon
-              </Badge>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarFooter>
+      {chatboxSlot ? (
+        <SidebarFooter className="border-t border-sidebar-border/60 group-data-[collapsible=icon]:border-transparent">
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                isActive={isExpanded && activePanel === "ai-chat"}
+                tooltip={{ children: \`\${brandName} AI Chat\`, side: "left" }}
+                aria-label={\`\${brandName} AI Chat\`}
+                onClick={() => handleToggle("ai-chat")}
+              >
+                <BotIcon className="size-4 text-primary" />
+                <span className="font-medium">AI Chat</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+      ) : null}
     </Sidebar>
   )
 }
@@ -910,10 +909,10 @@ export function SiteLegalFooter({
   stage,
   currentSurface = "web",
   backofficeRole = null,
-  backofficeUrl,
-  docsUrl,
-  supportUrl,
-  statusUrl,
+  backofficeUrl = null,
+  docsUrl = null,
+  supportUrl = null,
+  statusUrl = null,
   defaultEmail = "",
   surface,
   showFeedback = true,

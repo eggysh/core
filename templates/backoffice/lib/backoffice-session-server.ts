@@ -1148,6 +1148,30 @@ elseif op == 'append_passkey' then
   local encodedWa = encodeCleanArray(liveWebauthn, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__')
   redis.call('HSET', webauthnKey, staffId, encodedWa)
   return encodedWa
+elseif op == 'remove_passkey' then
+  if redis.call('SISMEMBER', removedKey, staffId) == 1 then
+    return redis.error_reply('ERR_STAFF_NOT_FOUND')
+  end
+  local webauthnKey = KEYS[5]
+  if not webauthnKey or webauthnKey == '' or not checkType(webauthnKey, 'hash') then
+    return redis.error_reply('ERR_STAFF_STORE_KEY_TYPE_MISMATCH')
+  end
+  local targetId = ARGV[5] or ''
+  local rawWa = redis.call('HGET', webauthnKey, staffId)
+  local nextList = {}
+  if rawWa and rawWa ~= '' then
+    local okWa, list = pcall(cjson.decode, rawWa)
+    if okWa and type(list) == 'table' then
+      for _, pk in ipairs(list) do
+        if type(pk) == 'table' and pk['id'] ~= targetId and pk['credentialId'] ~= targetId then
+          table.insert(nextList, pk)
+        end
+      end
+    end
+  end
+  local encodedWa = encodeCleanArray(nextList, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__')
+  redis.call('HSET', webauthnKey, staffId, encodedWa)
+  return encodedWa
 elseif op == 'update_passkey_sign_count' then
   if redis.call('SISMEMBER', removedKey, staffId) == 1 then
     return redis.error_reply('ERR_STAFF_NOT_FOUND')
@@ -6168,6 +6192,43 @@ function coseMapToSpkiDerBase64Url(coseMap: Map<number | string, MinimalCborValu
     }
   }
   throw new Error('Unsupported WebAuthn COSE algorithm.')
+}
+
+export async function removeStaffPasskey(params: {
+  staffId: string
+  passkeyId: string
+}): Promise<Array<{ id: string; label: string; createdAt: string; credentialId: string }> | null> {
+  const targetId = params.passkeyId.trim()
+  if (!targetId) return null
+  return runSerializedStaffMutation(async () => {
+    await ensureStaffStateHydrated()
+    const liveAccount = staffAccounts.find((s) => s.id === params.staffId)
+    if (!liveAccount || removedStaffIds.has(liveAccount.id)) return null
+    const prevList = staffWebauthnPasskeys.get(liveAccount.id) ?? []
+    let finalWebauthn = prevList.filter((pk) => pk.id !== targetId && pk.credentialId !== targetId)
+    try {
+      await commitDurableStaffMutation(
+        ['remove_passkey', liveAccount.id, JSON.stringify(liveAccount), '', targetId],
+        () => { staffWebauthnPasskeys.set(liveAccount.id, finalWebauthn) },
+        {
+          strict: true,
+          extraKeys: ['bo:staff:webauthn_passkeys'],
+          localStore: 'webauthn',
+          onRedisResult: (raw) => {
+            if (typeof raw === 'string') {
+              try { finalWebauthn = normalizeWebauthnPasskeyList(JSON.parse(raw)) } catch { /* keep filtered */ }
+            }
+          },
+        }
+      )
+    } catch (err) {
+      staffWebauthnPasskeys.set(liveAccount.id, prevList)
+      throw err
+    }
+    return listVerifiedStaffWebAuthnPasskeys(liveAccount).map((pk) => ({
+      id: pk.id, label: pk.label, createdAt: pk.createdAt, credentialId: pk.credentialId,
+    }))
+  })
 }
 
 export async function registerStaffPasskey(params: {

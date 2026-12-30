@@ -39,6 +39,7 @@ import {
   recordBackofficePasswordLoginOutcome,
   registerStaffPasskey,
   removeBackofficePhoneChannel,
+  removeStaffPasskey,
   reserveBackofficePasswordResetSend,
   resetStaffPasswordWithToken,
   resolveBackofficeSecret,
@@ -278,6 +279,31 @@ export async function POST(
       }
       return NextResponse.json({ ok: false, error: msg }, { status: 503 })
     }
+  }
+
+  if (action === 'passkey-delete') {
+    const viewer = await getServerBackofficeViewer()
+    if (!viewer.authenticated || !viewer.authorized || !viewer.user) {
+      return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
+    }
+    const targetStaff = getStaffAccountRecord(viewer.user.id)
+    const authSession = await getServerAuthorizingSessionMeta()
+    if (!targetStaff || !authSession) {
+      return NextResponse.json({ ok: false, error: 'Unauthorized.' }, { status: 401 })
+    }
+    const verifyStepUp = await authorizeStaffPhoneFactorMutation({
+      account: targetStaff,
+      sessionIssuedAtMs: authSession.issuedAtMs,
+      currentPassword: body.currentPassword,
+      stepUpCode: body.totpCode ?? body.stepUpCode,
+      clientIp: vpn.clientIp,
+    })
+    if (!verifyStepUp.ok) {
+      return NextResponse.json({ ok: false, error: verifyStepUp.error }, { status: verifyStepUp.status })
+    }
+    const remaining = await removeStaffPasskey({ staffId: targetStaff.id, passkeyId: String(body.passkeyId ?? '') })
+    if (!remaining) return NextResponse.json({ ok: false, error: 'Passkey not found.' }, { status: 404 })
+    return NextResponse.json({ ok: true, passkeys: remaining })
   }
 
   if (action === 'passkey') {
