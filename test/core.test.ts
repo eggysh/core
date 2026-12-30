@@ -4825,7 +4825,7 @@ test('bootstrap-backoffice-owner.mjs enforces anti-SSRF Upstash validation, exec
         },
       }
     )
-    const escapedOverrideHash = `'${explicitOverrideHash.replace(/\$/g, '\\$')}'`
+    const escapedOverrideHash = "'scrypt\\$16384\\$8\\$1\\$explicitsalt01\\$explicithash01'"
     assert.ok(
       readFileSync(join(bootDir, '.env'), 'utf8').includes(
         `BACKOFFICE_OWNER_PASSWORD_HASH=${escapedOverrideHash}`

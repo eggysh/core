@@ -57,10 +57,16 @@ function decodeEscapedDollar(raw) {
 }
 
 function formatEnvFileValue(raw) {
-  const val = String(raw ?? '')
-  if (!/[$#'"\s]/.test(val)) return val
-  const escaped = val.replace(/\$/g, '\\$').replace(/'/g, "'\\''")
-  return `'${escaped}'`
+  const val = String(raw ?? '').replace(/[\r\n\0]+/g, '')
+  if (!/[$#'"\s\\]/.test(val)) return val
+  let out = "'"
+  for (let i = 0; i < val.length; i += 1) {
+    const ch = val[i]
+    if (ch === '$') out += '\\$'
+    else if (ch === "'") out += "'\\''"
+    else out += ch
+  }
+  return `${out}'`
 }
 
 function isLoopbackUrl(rawUrl) {
