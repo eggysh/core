@@ -71,7 +71,8 @@ test('scaffolding emits eggy/CODE_REVIEW_ZERO_PING_PONG.md and escapes Marketpla
   )
 
   const agentsMd = files.find((f) => f.path === 'AGENTS.md')?.content ?? ''
-  assert.ok(agentsMd.includes('@eggy/CODE_REVIEW_ZERO_PING_PONG.md'))
+  assert.ok(agentsMd.includes('eggy/CODE_REVIEW_ZERO_PING_PONG.md'))
+  assert.equal(agentsMd.includes('@eggy/'), false)
 
   const mpYaml = buildFourStageGitHubMarketplaceReleaseWorkflowYaml({
     hasGitHubApp: false,

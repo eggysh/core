@@ -51,8 +51,40 @@ const CODE_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs",
 const FORBIDDEN_SECRET_PATH_RE =
   /(?:^|\/)(\.env[^/]*|[^/]+\.env|\.dev\.vars|master\.key|\.netrc|\.pypirc|\.git-credentials|\.htpasswd|kubeconfig|(?:credentials|auth)\.json|[^/]*(?:service-account|firebase-adminsdk)[^/]*\.json|[^/]*\.(?:pem|key|p8|p12|pfx|keystore|jks|kdbx|ovpn|ppk|tfstate)|id_(?:rsa|dsa|ed25519|ed25519_sk|ecdsa|ecdsa_sk))$/i;
 const FORBIDDEN_DEEPSEC_PATH_RE = /(?:^|\/)\.deepsec(?:\/|$)/i;
+const FORBIDDEN_TRACKED_RUNTIME_STORE_RE =
+  /(?:^|\/)(\.eggy-local-session\.enc|\.eggy-backoffice-staff\.json(?:\.[^/]+)?|\.eggy-platform-telemetry\.json)$/i;
 const ALLOWED_ENV_TEMPLATE_RE =
   /(?:^|\/)(?:\.env(?:[._-][A-Za-z0-9._-]+)?|[^/]+\.env)\.(?:example|sample|template)$/i;
+
+function collectConfiguredStaffStoreRelPaths() {
+  const out = new Set();
+  const addCandidate = (raw) => {
+    const clean = String(raw || "").trim().replace(/^['"]|['"]$/g, "").trim();
+    if (!clean) return;
+    if (/[`$\r\n\0]/.test(clean)) {
+      fail(`BACKOFFICE_STAFF_STORE_PATH ('${clean}') must not contain shell expansion or control characters.`);
+      return;
+    }
+    const abs = resolve(ROOT_DIR, clean);
+    const prefix = `${ROOT_DIR}/`;
+    if (abs === ROOT_DIR) {
+      fail("BACKOFFICE_STAFF_STORE_PATH must not resolve to the repository root.");
+      return;
+    }
+    if (abs.startsWith(prefix)) out.add(abs.slice(prefix.length).replace(/\\/g, "/"));
+  };
+  addCandidate(process.env.BACKOFFICE_STAFF_STORE_PATH);
+  for (const name of [".env", ".env.local", ".env.production", ".env.production.local"]) {
+    const envPath = join(ROOT_DIR, name);
+    if (!existsSync(envPath)) continue;
+    for (const line of readFileSync(envPath, "utf8").split(/\r?\n/)) {
+      const m = /^\s*(?:export\s+)?BACKOFFICE_STAFF_STORE_PATH\s*=\s*(.+)$/.exec(line);
+      if (m) addCandidate(m[1]);
+    }
+  }
+  return out;
+}
+const configuredStaffStores = collectConfiguredStaffStoreRelPaths();
 
 const HARDCODED_SECRET_RE =
   /(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----\s+[A-Za-z0-9+/=]{24,}|"private_key"\s*:\s*"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:\\n|\r?\n)[A-Za-z0-9+/=]{24,}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|eggy_cli_[A-Za-z0-9_-]{20,}|tskey-(?:auth|client)-[A-Za-z0-9_-]{10,}|AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{8,}\/B[A-Z0-9]{8,}\/[A-Za-z0-9]{16,}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|\bre_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|sk-(?:proj|svcacct)-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}\b|\bsbp_[a-f0-9]{40}\b)/;
@@ -81,6 +113,13 @@ try {
     const norm = rel.replace(/\\/g, "/");
     if (FORBIDDEN_DEEPSEC_PATH_RE.test(norm)) {
       fail(`${norm}: local .deepsec/ audit workspace (vulnerability findings & AI Gateway credentials) must never be tracked in Git; add '.deepsec/' to .gitignore.`);
+      continue;
+    }
+    if (
+      FORBIDDEN_TRACKED_RUNTIME_STORE_RE.test(norm) ||
+      [...configuredStaffStores].some((p) => norm === p || norm.startsWith(`${p}.`))
+    ) {
+      fail(`${norm}: runtime Backoffice staff or local session store must never be tracked in Git.`);
       continue;
     }
     if (FORBIDDEN_SECRET_PATH_RE.test(norm) && !ALLOWED_ENV_TEMPLATE_RE.test(norm)) {

@@ -11,7 +11,6 @@ import {
   createStaffSessionId,
   ensureStaffStateHydrated,
   getStaffAccountByEmail,
-  getStaffAccountRecord,
   isStaffMfaAccountLocked,
   resolveBackofficeSecret,
   resolveTrustedBackofficeRequestOrigin,
