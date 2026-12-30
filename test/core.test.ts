@@ -5929,3 +5929,375 @@ test('STEP-W9.3: preset-token-legacy-decoders decodes legacy v1/v2/v3 tokens and
   assert.equal(v3State.architecture, 'fullstack')
   assert.equal(v3State.surfaces.backoffice, false)
 })
+
+test('Release v0.8.0 comprehensive behavioral coverage: vpn-access IPv4/IPv6/OAuth/BGP, full v3 dirtyMask decoder, staff store parser, & test runner', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync, writeFileSync: writeTmp, existsSync: existsTmp, rmSync: rmTmp } =
+    await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { pathToFileURL } = await import('node:url')
+  const vpnMod = await import('../templates/backoffice/lib/vpn-access.ts')
+  const {
+    computeLegacyPresetFnv1a12,
+    decodeLegacyEggyV1PresetToken,
+    decodeLegacyEggyV2OrV3Token,
+  } = await import('../src/presets/preset-token-legacy-decoders.ts')
+  const { collectConfiguredStaffStoreRelPaths } = await import('../src/backend-preset.ts')
+
+  // 1. Exhaustive vpn-access IPv4/IPv6/CIDR/Proxy/Sync/Async behavioral checks
+  assert.equal(vpnMod.normalizeClientIp('[2001:db8::1]:8443'), '2001:db8::1')
+  assert.equal(vpnMod.normalizeClientIp('::ffff:192.0.2.10'), '192.0.2.10')
+  assert.equal(vpnMod.normalizeClientIp('fe80::1%en0'), 'fe80::1%en0')
+  assert.equal(vpnMod.normalizeClientIp('2001:db8::ffff:192.0.2.5'), '2001:db8::ffff:192.0.2.5')
+  assert.equal(vpnMod.normalizeClientIp('999.0.0.1'), null)
+  assert.equal(vpnMod.normalizeClientIp('2001::db8::1'), null)
+  assert.equal(vpnMod.normalizeClientIp(''), null)
+  assert.equal(vpnMod.isLoopbackIp('127.0.0.1'), true)
+  assert.equal(vpnMod.isLoopbackIp('::1'), true)
+  assert.equal(vpnMod.isLoopbackIp('8.8.8.8'), false)
+  assert.equal(vpnMod.isValidCidrSpec('10.0.0.0/8'), true)
+  assert.equal(vpnMod.isValidCidrSpec('10.0.0.1'), true)
+  assert.equal(vpnMod.isValidCidrSpec('10.0.0.0/33'), false)
+  assert.equal(vpnMod.isValidCidrSpec('2001:db8::/32'), true)
+  assert.equal(vpnMod.isValidCidrSpec('2001:db8::1'), true)
+  assert.equal(vpnMod.isValidCidrSpec('2001:db8::/129'), false)
+  assert.equal(vpnMod.ipMatchesCidr('10.20.30.40', '0.0.0.0/0'), true)
+  assert.equal(vpnMod.ipMatchesCidr('2001:db8::9', '::/0'), true)
+  assert.equal(vpnMod.ipMatchesCidr('2001:db8::9', '2001:db8::/32'), true)
+  assert.equal(vpnMod.maskBackofficeClientIp('203.0.113.42'), '203.0.113.x')
+  assert.equal(vpnMod.maskBackofficeClientIp('2001:db8:85a3::8a2e'), '2001:db8:85a3:xxxx')
+
+  assert.equal(
+    vpnMod.extractTrustedBackofficeClientIp({ 'cf-connecting-ip': '198.51.100.7' }, { TRUST_CLOUDFLARE_PROXY: '1' }),
+    '198.51.100.7'
+  )
+  assert.equal(
+    vpnMod.extractTrustedBackofficeClientIp({ 'fly-client-ip': ['198.51.100.8'] }, { TRUST_FLY_PROXY: '1' }),
+    '198.51.100.8'
+  )
+  assert.equal(
+    vpnMod.extractTrustedBackofficeClientIp({ 'x-real-ip': '198.51.100.9' }, { TRUST_PROXY: '1' }),
+    '198.51.100.9'
+  )
+  assert.equal(
+    vpnMod.extractTrustedBackofficeClientIp(
+      { 'x-forwarded-for': '203.0.113.1, 203.0.113.2, 203.0.113.3' },
+      { TRUST_PROXY: '1', TRUSTED_PROXY_HOPS: '2' }
+    ),
+    '203.0.113.2'
+  )
+  assert.equal(typeof vpnMod.hasActiveLocalVpnTunnelInterface(['10.99.0.0/16']), 'boolean')
+
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess({ headers: {} }, { BACKOFFICE_REQUIRE_VPN: '0' }).reason,
+    'vpn_disabled'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { host: 'localhost:3005', 'x-backoffice-vpn-token': 'super-secret-vpn-header-token-32ch' } },
+      { BACKOFFICE_REQUIRE_VPN: '1', BACKOFFICE_VPN_HEADER_SECRET: 'super-secret-vpn-header-token-32ch' }
+    ).reason,
+    'trusted_vpn_header'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess({ headers: {} }, { BACKOFFICE_REQUIRE_VPN: '1' }).reason,
+    'missing_client_ip'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { 'x-vercel-forwarded-for': '198.51.100.22' } },
+      { VERCEL: '1', BACKOFFICE_REQUIRE_VPN: '1', BACKOFFICE_VPN_ALLOWED_IPS: '198.51.100.22' }
+    ).reason,
+    'allowed_ip_exact'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { 'x-vercel-forwarded-for': '198.51.100.22' } },
+      { VERCEL: '1', BACKOFFICE_REQUIRE_VPN: '1', BACKOFFICE_VPN_ALLOWED_CIDRS: '198.51.100.0/24' }
+    ).reason,
+    'allowed_cidr'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { 'x-vercel-forwarded-for': '203.0.113.5' } },
+      { VERCEL: '1', BACKOFFICE_REQUIRE_VPN: '1', BACKOFFICE_VPN_ALLOWED_CIDRS: '198.51.100.0/24' }
+    ).reason,
+    'public_ip_denied'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { 'x-vercel-forwarded-for': '100.100.20.5' } },
+      { VERCEL: '1', BACKOFFICE_REQUIRE_VPN: '1' }
+    ).reason,
+    'tailscale_cgnat'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { 'x-vercel-forwarded-for': 'fd7a:115c:a1e0::7' } },
+      { VERCEL: '1', BACKOFFICE_REQUIRE_VPN: '1' }
+    ).reason,
+    'tailscale_ula'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { 'x-vercel-forwarded-for': '172.16.5.4' } },
+      { VERCEL: '1', BACKOFFICE_REQUIRE_VPN: '1' }
+    ).reason,
+    'private_vpn_cidr'
+  )
+
+  vpnMod.clearTailscaleControlPlaneCacheForTests()
+  const oauthEnv = {
+    VERCEL: '1',
+    BACKOFFICE_REQUIRE_VPN: '1',
+    BACKOFFICE_TAILSCALE_ALLOW_PUBLIC_ENDPOINTS: '1',
+    BACKOFFICE_TAILSCALE_ALLOW_CGNAT_ASN: '1',
+    BACKOFFICE_TAILSCALE_OAUTH_CLIENT_SECRET: ['tskey', 'client', 'k99abc', 'fixture123'].join('-'),
+    BACKOFFICE_TAILSCALE_ALLOWED_TAGS: 'tag:ops',
+  }
+  const ipv6Verdict = await vpnMod.evaluateBackofficeVpnAccessAsync(
+    {
+      url: 'https://ops.nova.example/login',
+      headers: {
+        'x-vercel-forwarded-for': '2606:4700:4700::1111',
+        'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)',
+      },
+    },
+    oauthEnv,
+    {
+      nowMs: 1_700_000_000_000,
+      fetchImpl: (async (url: string | URL) => {
+        if (String(url).includes('/oauth/token')) {
+          return new Response(JSON.stringify({ access_token: 'ts-oauth-tok', expires_in: 3600 }), { status: 200 })
+        }
+        return new Response(
+          JSON.stringify({
+            devices: [
+              { authorized: false, connectedToControl: true, tags: ['tag:ops'], os: 'macOS' },
+              { authorized: true, isExternal: true, connectedToControl: true, tags: ['tag:ops'], os: 'macOS' },
+              {
+                authorized: true,
+                lastSeen: new Date(1_700_000_000_000 - 10_000).toISOString(),
+                tags: ['tag:ops'],
+                os: 'darwin',
+                clientConnectivity: { endpoints: ['[2606:4700:4701::2222]:41641', '8.8.4.4:41641'] },
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      }) as typeof fetch,
+      resolveTxtImpl: async () => [['13335 | 2606:4700::/32 | US | arin | 2015-01-01']],
+    }
+  )
+  assert.equal(ipv6Verdict.allowed, true)
+  assert.equal(ipv6Verdict.reason, 'tailscale_control_plane_cgnat_asn')
+
+  // Cache hit within 4s TTL + exact endpoint match
+  const cachedExact = await vpnMod.evaluateBackofficeVpnAccessAsync(
+    {
+      url: 'https://ops.nova.example/login',
+      headers: {
+        'x-vercel-forwarded-for': '8.8.4.4',
+        'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)',
+      },
+    },
+    oauthEnv,
+    { nowMs: 1_700_000_001_000, fetchImpl: (async () => new Response('{}', { status: 500 })) as typeof fetch }
+  )
+  assert.equal(cachedExact.allowed, true)
+  assert.equal(cachedExact.reason, 'tailscale_control_plane_endpoint')
+
+  // 2. Full 13-bit dirtyMask v3 legacy token decoding + v1 edge cases
+  assert.throws(() => decodeLegacyEggyV1PresetToken('not_a_v1_token'), /Invalid Eggy preset token format/)
+  const badVerB64 = Buffer.from(JSON.stringify({ v: 99 }), 'utf8').toString('base64url')
+  const { computeLegacyPresetFnv1aHex8 } = await import('../src/presets/preset-token-legacy-decoders.ts')
+  assert.throws(
+    () => decodeLegacyEggyV1PresetToken(`eggy1_${badVerB64}_${computeLegacyPresetFnv1aHex8(`eggy1:${badVerB64}`)}`),
+    /Unsupported Eggy preset token version/
+  )
+
+  let bitBuf = 0n
+  let bitPos = 0n
+  const pushBits = (val: number | bigint, width: number): void => {
+    const mask = (1n << BigInt(width)) - 1n
+    bitBuf |= (BigInt(val) & mask) << bitPos
+    bitPos += BigInt(width)
+  }
+  pushBits(0, 1) // isAllDefault = false
+  pushBits(0x1fff, 13) // all 13 dirtyMask bits enabled!
+  // bit 0: arch + hasClDiff=1
+  pushBits(2, 3) // backend
+  pushBits(1, 1) // hasClDiff
+  pushBits(0b101100011, 9)
+  pushBits(0, 3); pushBits(0, 2); pushBits(0, 2); pushBits(0, 2); pushBits(0, 2)
+  pushBits(0b101, 12) // CREATE_PROGRAMMING_LANGUAGES.length = 12
+  // bit 1: shadcn + hasPresetDiff=1 (encode '44FiwNyC' -> b44FiwNyC)
+  let presetCodeVal = 0n
+  for (const ch of '44FiwNyC') {
+    presetCodeVal = presetCodeVal * 62n + BigInt('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'.indexOf(ch))
+  }
+  pushBits(1, 1); pushBits(0, 1); pushBits(8, 4); pushBits(presetCodeVal, 62)
+  pushBits(0, 2); pushBits(0, 3); pushBits(0b1011, 4)
+  // bit 2: deployment (target:2, coolifyProvider:3, dpBits:4)
+  pushBits(1, 2); pushBits(1, 3); pushBits(0b0101, 4)
+  // bit 3: database (engine:3, prov:4, orm:3, dbBits:2)
+  pushBits(0, 3); pushBits(0, 4); pushBits(0, 3); pushBits(3, 2)
+  // bit 4: additionalDatabases (count=1:3, engine:3, prov:4, orm:3)
+  pushBits(1, 3); pushBits(1, 3); pushBits(3, 4); pushBits(4, 3)
+  // bit 5: domainConfig (dmBits:5, stdMask:6)
+  pushBits(0b11111, 5); pushBits(0b000101, 6)
+  // bit 6: phoneChannels (3)
+  pushBits(0b111, 3)
+  // bit 7: socialProviders (14)
+  pushBits(0b111, 14)
+  // bit 8: additionalAuth (4)
+  pushBits(0b1111, 4)
+  // bit 9: surfaces (6)
+  pushBits(0b111111, 6)
+  // bit 10: thirdParties (1+1+2+1+2+1+2+2+1+2+2+2+1 = 20 bits)
+  pushBits(1, 1); pushBits(1, 1); pushBits(0, 2); pushBits(1, 1); pushBits(0, 2)
+  pushBits(1, 1); pushBits(0, 2); pushBits(0, 2); pushBits(1, 1); pushBits(0, 2)
+  pushBits(0, 2); pushBits(0, 2); pushBits(1, 1)
+  // bit 11: notifications (4 + 2)
+  pushBits(0b1111, 4); pushBits(0, 2)
+  // bit 12: JSON extension
+  const extJson = Buffer.from(
+    JSON.stringify({
+      langs: ['zig'],
+      subs: ['portal'],
+      stg: 'stage',
+      dev: 'develop',
+      api: 'gateway',
+      bof: 'ops',
+      cfy: 'paas',
+      pm: 'custom',
+      pc: 'console',
+    }),
+    'utf8'
+  )
+  pushBits(extJson.length, 10)
+  for (const b of extJson) pushBits(b, 8)
+  const v3FullPayload = bitBuf | (1n << bitPos) // sentinel bit
+  const v3FullCombined =
+    (v3FullPayload << 12n) | BigInt(computeLegacyPresetFnv1a12(`e3:${v3FullPayload.toString(36)}`))
+  const mkReader = (withSentinel: bigint) => {
+    let msb = 0
+    for (let t = withSentinel; t > 1n; t >>= 1n) msb += 1
+    let v = msb > 0 ? withSentinel & ((1n << BigInt(msb)) - 1n) : 0n
+    let rem = msb
+    return {
+      read(w: number): number {
+        const out = Number(v & ((1n << BigInt(w)) - 1n))
+        v >>= BigInt(w); rem -= w
+        return out
+      },
+      readBigInt(w: number): bigint {
+        const out = v & ((1n << BigInt(w)) - 1n)
+        v >>= BigInt(w); rem -= w
+        return out
+      },
+      readEnum<T>(arr: readonly T[], fb: T): T {
+        let bits = 1
+        while ((1 << bits) < arr.length) bits += 1
+        const idx = this.read(bits)
+        return rem >= -bits ? (arr[idx] ?? fb) : fb
+      },
+    }
+  }
+  const v3FullState = decodeLegacyEggyV2OrV3Token({
+    trimmed: 'eFullV3Token',
+    combined: v3FullCombined,
+    createReader: mkReader,
+  })
+  assert.equal(v3FullState.defaultTheme, 'light')
+  assert.equal(v3FullState.deployment.target, 'coolify')
+  assert.equal(v3FullState.domainConfig.stagingSubdomain, 'stage')
+  assert.equal(v3FullState.domainConfig.prodCustomSubdomain, 'console')
+  assert.deepEqual(v3FullState.customLayers.customProgrammingLanguages, ['zig'])
+  assert.throws(
+    () => decodeLegacyEggyV2OrV3Token({ trimmed: 'eBad', combined: 12345n, createReader: mkReader }),
+    /checksum/
+  )
+
+  // 3. Staff store parser single-quote, unquoted comment, backtick, newline escape, and symlink rejection
+  const tmpStaff = mkdtempSync(join(tmpdir(), 'eggy-staff-cov-'))
+  try {
+    writeTmp(join(tmpStaff, '.env'), "BACKOFFICE_STAFF_STORE_PATH='var/staff.json' # comment\n", 'utf8')
+    writeTmp(join(tmpStaff, '.env.local'), 'BACKOFFICE_STAFF_STORE_PATH=var/staff2.json # comment\n', 'utf8')
+    assert.deepEqual(collectConfiguredStaffStoreRelPaths(tmpStaff, { BACKOFFICE_STAFF_STORE_PATH: 'var/s\\$3.json' }).sort(), [
+      'var/s$3.json',
+      'var/s/$3.json',
+      'var/staff.json',
+      'var/staff2.json',
+    ])
+    writeTmp(join(tmpStaff, '.env'), 'BACKOFFICE_STAFF_STORE_PATH=`bad.json`\n', 'utf8')
+    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpStaff, {}), /single-line/)
+    writeTmp(join(tmpStaff, '.env'), 'BACKOFFICE_STAFF_STORE_PATH="bad\\nline.json"\n', 'utf8')
+    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpStaff, {}), /newline escape/)
+    rmTmp(join(tmpStaff, '.env'), { force: true })
+    symlinkSync(join(tmpStaff, '.env.local'), join(tmpStaff, '.env'))
+    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpStaff, {}), /non-symlink/)
+  } finally {
+    rmTmp(tmpStaff, { recursive: true, force: true })
+  }
+
+  // 4. scripts/run-compiled-tests.mjs behavioral coverage (parseRunnerOptions, pruneStaleCompiledTestArtifacts, runCompiledTests)
+  const runnerMod = (await import(pathToFileURL(join(process.cwd(), 'scripts', 'run-compiled-tests.mjs')).href)) as {
+    parseRunnerOptions: (argv: string[]) => { project: string; emitOverride: boolean; clean: boolean; defaults: string[] }
+    pruneStaleCompiledTestArtifacts: (outDirFull: string, pkgDir: string) => void
+    cleanOwnedTestBuildDir: (outDirFull: string) => void
+    runCompiledTests: (opts: { cwd: string; argv: string[]; runExec: (...args: unknown[]) => void }) => void
+  }
+  const parsedOpts = runnerMod.parseRunnerOptions([
+    '--project',
+    'tsconfig.test.json',
+    '--emit-override',
+    '--clean',
+    '--default',
+    '.test-build/test/*.test.js',
+    '--',
+    'ignored',
+  ])
+  assert.equal(parsedOpts.clean, true)
+  assert.equal(parsedOpts.emitOverride, true)
+
+  const tmpRunner = mkdtempSync(join(process.cwd(), '.tmp-runner-cov-'))
+  try {
+    mkdirSync(join(tmpRunner, 'src'), { recursive: true })
+    writeTmp(join(tmpRunner, 'src', 'keep.ts'), 'export const x = 1\n', 'utf8')
+    const outDir = join(tmpRunner, '.test-build')
+    mkdirSync(join(outDir, 'src'), { recursive: true })
+    mkdirSync(join(outDir, 'orphan-dir'), { recursive: true })
+    writeTmp(join(outDir, 'tsconfig.tsbuildinfo'), '{}', 'utf8')
+    writeTmp(join(outDir, 'src', 'keep.js'), 'export const x = 1\n', 'utf8')
+    writeTmp(join(outDir, 'src', 'stale.js'), 'export const y = 2\n', 'utf8')
+    writeTmp(join(outDir, 'orphan-dir', 'gone.js'), '', 'utf8')
+
+    runnerMod.pruneStaleCompiledTestArtifacts(outDir, tmpRunner)
+    assert.equal(existsTmp(join(outDir, 'src', 'keep.js')), true)
+    assert.equal(existsTmp(join(outDir, 'tsconfig.tsbuildinfo')), true)
+    assert.equal(existsTmp(join(outDir, 'src', 'stale.js')), false)
+    assert.equal(existsTmp(join(outDir, 'orphan-dir')), false)
+
+    const execCalls: unknown[][] = []
+    runnerMod.runCompiledTests({
+      cwd: tmpRunner,
+      argv: [
+        '--default',
+        '.test-build/test/*.test.js',
+        '--test-reporter=lcov',
+        '--test-reporter-destination',
+        'coverage/sub/lcov.info',
+      ],
+      runExec: (...callArgs: unknown[]) => {
+        execCalls.push(callArgs)
+      },
+    })
+    assert.equal(execCalls.length, 2)
+    assert.equal(existsTmp(join(tmpRunner, 'coverage', 'sub')), true)
+    runnerMod.cleanOwnedTestBuildDir(outDir)
+    assert.equal(existsTmp(outDir), false)
+  } finally {
+    rmTmp(tmpRunner, { recursive: true, force: true })
+  }
+})
