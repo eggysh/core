@@ -149,28 +149,6 @@ declare module 'lucide-react' {
   export const Users: typeof Icon
 }
 
-declare module '@/lib/vpn-access' {
-  export interface BackofficeVpnEvaluation {
-    allowed: boolean
-    reason: string
-    clientIp: string | null
-    maskedClientIp?: string | null
-  }
-  export function extractTrustedBackofficeClientIp(
-    headers: Headers | Record<string, string | string[] | undefined>
-  ): string | null
-  export function maskBackofficeClientIp(ip: string | null | undefined): string
-  export function evaluateBackofficeVpnAccess(
-    request: { url?: string; headers: Headers | Record<string, string | string[] | undefined> },
-    env?: Record<string, string | undefined>
-  ): BackofficeVpnEvaluation
-  export function evaluateBackofficeVpnAccessAsync(
-    request: { url?: string; headers: Headers | Record<string, string | string[] | undefined> },
-    env?: Record<string, string | undefined>,
-    options?: Record<string, unknown>
-  ): Promise<BackofficeVpnEvaluation>
-}
-
 declare module '@workspace/core' {
   export function generateNumericOtpCode(digits?: number): string
   export function generateRecoveryCodes(count?: number): string[]
