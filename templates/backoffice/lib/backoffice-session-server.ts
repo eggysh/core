@@ -58,7 +58,9 @@ import {
   type PhoneOtpChannel,
   type StaffRole,
 } from './backoffice-types'
-import { resolveBackofficeOrigin, SITE_NAME } from './site-config'
+import { resolveBackofficeOrigin, sanitizeRelativeCallbackPath, SITE_NAME } from './site-config'
+
+export { sanitizeRelativeCallbackPath }
 
 export const BACKOFFICE_SESSION_COOKIE = 'bo_session'
 export const BACKOFFICE_MFA_COOKIE = 'bo_mfa_pending'
@@ -178,8 +180,84 @@ const STAFF_STORE_PATH = resolve(
 )
 const TELEMETRY_STORE_PATH = join(WORKSPACE_ROOT, '.eggy-platform-telemetry.json')
 
-export function resolveWebAuthnPublicUrl(requestUrl: string): { origin: string; rpId: string } {
-  const reqParsed = new URL(requestUrl)
+function readRequestHeaderFirstToken(
+  headers: Headers | Record<string, string | string[] | undefined> | undefined,
+  name: string
+): string {
+  if (!headers) return ''
+  let raw = ''
+  if (typeof (headers as Headers).get === 'function') {
+    raw = (headers as Headers).get(name) ?? ''
+  } else {
+    const rec = headers as Record<string, string | string[] | undefined>
+    for (const [k, v] of Object.entries(rec)) {
+      if (k.toLowerCase() !== name.toLowerCase()) continue
+      raw = Array.isArray(v) ? v[0] ?? '' : v ?? ''
+      break
+    }
+  }
+  return raw.split(',')[0]?.trim() ?? ''
+}
+
+function isTrustedReverseProxyEnv(): boolean {
+  return (
+    process.env.TRUST_PROXY === '1' ||
+    process.env.VERCEL === '1' ||
+    process.env.TRUST_CLOUDFLARE_PROXY === '1' ||
+    process.env.TRUST_FLY_PROXY === '1' ||
+    Boolean(process.env.FLY_APP_NAME)
+  )
+}
+
+export function resolveTrustedBackofficeRequestOrigin(
+  requestOrUrl:
+    | Request
+    | { url: string; headers?: Headers | Record<string, string | string[] | undefined> }
+    | string
+): string {
+  const canonicalOrigin = new URL(resolveBackofficeOrigin()).origin
+  if (process.env.NODE_ENV === 'production') {
+    return canonicalOrigin
+  }
+  const rawUrl = typeof requestOrUrl === 'string' ? requestOrUrl : requestOrUrl.url
+  try {
+    const parsed = new URL(rawUrl)
+    const h = parsed.hostname.toLowerCase()
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') {
+      return parsed.origin
+    }
+  } catch {
+    // Fall back to configured canonical Backoffice origin
+  }
+  return canonicalOrigin
+}
+
+export function resolveWebAuthnPublicUrl(
+  requestOrUrl:
+    | Request
+    | { url: string; headers?: Headers | Record<string, string | string[] | undefined> }
+    | string
+): { origin: string; rpId: string } {
+  const rawUrl = typeof requestOrUrl === 'string' ? requestOrUrl : requestOrUrl.url
+  const headers = typeof requestOrUrl === 'string' ? undefined : requestOrUrl.headers
+  let reqParsed = new URL(rawUrl)
+  if (headers && isTrustedReverseProxyEnv()) {
+    const fwdProto = readRequestHeaderFirstToken(headers, 'x-forwarded-proto').toLowerCase()
+    const fwdHost =
+      readRequestHeaderFirstToken(headers, 'x-forwarded-host') ||
+      readRequestHeaderFirstToken(headers, 'host')
+    if (
+      (fwdProto === 'https' || fwdProto === 'http') &&
+      fwdHost &&
+      /^[A-Za-z0-9._:[\]-]+$/.test(fwdHost)
+    ) {
+      try {
+        reqParsed = new URL(`${fwdProto}://${fwdHost}`)
+      } catch {
+        // Keep parsed request URL on malformed forwarded header
+      }
+    }
+  }
   const reqHost = reqParsed.hostname.toLowerCase()
   const isLocalHost =
     reqHost === 'localhost' ||
@@ -191,10 +269,7 @@ export function resolveWebAuthnPublicUrl(requestUrl: string): { origin: string; 
   }
   const canonicalParsed = new URL(resolveBackofficeOrigin())
   const canonicalHost = canonicalParsed.hostname.toLowerCase()
-  if (
-    reqParsed.protocol !== 'https:' ||
-    (reqHost !== canonicalHost && !reqHost.endsWith(`.${canonicalHost}`))
-  ) {
+  if (reqParsed.protocol !== 'https:' || reqHost !== canonicalHost) {
     throw new Error('WebAuthn origin does not match configured Backoffice RP domain.')
   }
   return { origin: reqParsed.origin, rpId: canonicalHost }
@@ -419,7 +494,9 @@ function loadOrInitStaffAccounts(): StaffAccountRecord[] {
   )
     .trim()
     .toLowerCase()
-  const envPasswordHash = String(process.env.BACKOFFICE_OWNER_PASSWORD_HASH ?? '').trim()
+  const envPasswordHash = String(process.env.BACKOFFICE_OWNER_PASSWORD_HASH ?? '')
+    .trim()
+    .replace(/\\\$/g, '$')
   const envTotpSecret = String(process.env.BACKOFFICE_OWNER_TOTP_SECRET_HEX ?? '').trim()
   if (envOwnerEmail || envPasswordHash.startsWith('scrypt$')) {
     return [
@@ -621,7 +698,17 @@ function hasUpstashStaffStore(): boolean {
   return Boolean(resolveValidatedUpstashRestUrl())
 }
 
+export function isEphemeralVercelProductionStaffStore(): boolean {
+  return (
+    process.env.NODE_ENV === 'production' &&
+    process.env.VERCEL === '1' &&
+    !hasUpstashStaffStore() &&
+    process.env.BACKOFFICE_ALLOW_EPHEMERAL_VERCEL_STORE !== '1'
+  )
+}
+
 function hasDurableStaffStore(): boolean {
+  if (isEphemeralVercelProductionStaffStore()) return false
   return hasUpstashStaffStore() || staffStoreWritable || existsSync(STAFF_STORE_PATH)
 }
 
@@ -1997,18 +2084,22 @@ export async function ensureStaffStateHydrated(): Promise<void> {
 
   for (const id of removedList) removedStaffIds.add(id)
 
+  const hydratedFromRedis: StaffAccountRecord[] = []
   for (const [id, rawJson] of Object.entries(accountsMap)) {
     if (removedStaffIds.has(id)) continue
     try {
       const parsed = JSON.parse(rawJson) as Partial<StaffAccountRecord>
       if (!parsed?.email || !parsed?.passwordHash) continue
-      const normalized = normalizeStaffRecord({ ...parsed, id })
-      const idx = staffAccounts.findIndex((s) => s.id === normalized.id)
-      if (idx >= 0) staffAccounts[idx] = normalized
-      else staffAccounts.push(normalized)
+      const normalized = normalizeStaffRecord({ ...parsed, id }, id)
+      const existingIdx = hydratedFromRedis.findIndex((s) => s.id === normalized.id)
+      if (existingIdx >= 0) hydratedFromRedis[existingIdx] = normalized
+      else hydratedFromRedis.push(normalized)
     } catch {
       // Ignore malformed Redis staff entry
     }
+  }
+  if (hydratedFromRedis.length > 0) {
+    staffAccounts.splice(0, staffAccounts.length, ...hydratedFromRedis)
   }
   if (removedStaffIds.size > 0 && staffAccounts.length > 1) {
     const filtered = staffAccounts.filter((s) => !removedStaffIds.has(s.id))
@@ -3048,8 +3139,13 @@ export async function updateStaffMemberRole(
       throw new Error('ERR_SUPERADMIN_REQUIRED')
     }
     let prevRole: StaffRole = target.role
+    let prevSessionVersion: number = target.sessionVersion ?? 1
     let didMutateRole = false
-    const nextRecord: StaffAccountRecord = { ...target, role }
+    const nextRecord: StaffAccountRecord = {
+      ...target,
+      role,
+      sessionVersion: (target.sessionVersion ?? 1) + 1,
+    }
     try {
       await commitDurableStaffMutation(
         [
@@ -3099,7 +3195,12 @@ export async function updateStaffMemberRole(
             }
           }
           prevRole = current.role
-          staffAccounts[liveIdx] = { ...current, role }
+          prevSessionVersion = current.sessionVersion ?? 1
+          staffAccounts[liveIdx] = {
+            ...current,
+            role,
+            sessionVersion: (current.sessionVersion ?? 1) + 1,
+          }
           didMutateRole = true
         },
         { strict: true }
@@ -3107,7 +3208,10 @@ export async function updateStaffMemberRole(
     } catch (err) {
       if (!hasUpstashStaffStore() && didMutateRole) {
         const live = staffAccounts.find((s) => s.id === staffId)
-        if (live) live.role = prevRole
+        if (live) {
+          live.role = prevRole
+          live.sessionVersion = prevSessionVersion
+        }
       }
       throw err
     }
@@ -3492,7 +3596,7 @@ export function getBackofficeSnapshot(): BackofficeSnapshot {
       const owner = staffAccounts.find((st) => st.id === s.staffId)
       if (!owner) return []
       return [{
-        id: s.sid,
+        id: `bo_sess_${createHash('sha256').update(s.sid).digest('hex').slice(0, 16)}`,
         cookieName: 'bo_session' as const,
         realm: 'backoffice' as const,
         actorName: owner.name,
@@ -3562,8 +3666,177 @@ export function getStaffAccountByEmail(email: string): StaffAccountRecord | null
   )
 }
 
+const DUMMY_STAFF_PASSWORD_HASH = hashPasswordScrypt(EPHEMERAL_SECRET)
+const LOGIN_BRUTE_FORCE_LIMIT = 8
+const LOGIN_BRUTE_FORCE_WINDOW_MS = 15 * 60 * 1000
+const localLoginFailures = new Map<string, { count: number; expiresAtMs: number }>()
+
 export function verifyStaffPassword(password: string, account = staffAccounts[0]!): boolean {
   return verifyPasswordScrypt(password, account.passwordHash)
+}
+
+export function verifyStaffPasswordConstantTime(
+  password: string,
+  account: StaffAccountRecord | null | undefined
+): boolean {
+  if (!account) {
+    verifyPasswordScrypt(password, DUMMY_STAFF_PASSWORD_HASH)
+    return false
+  }
+  return verifyPasswordScrypt(password, account.passwordHash)
+}
+
+function normalizeLoginThrottleKey(identifier: string, clientIp?: string | null): string {
+  const raw = `${identifier.trim().toLowerCase()}|${(clientIp ?? '').trim().toLowerCase()}`
+  return createHash('sha256').update(raw).digest('hex').slice(0, 32)
+}
+
+export async function isBackofficePasswordLoginLocked(
+  identifier: string,
+  clientIp?: string | null
+): Promise<boolean> {
+  const key = normalizeLoginThrottleKey(identifier, clientIp)
+  if (hasUpstashStaffStore()) {
+    const pipe = await runUpstashPipeline([['GET', `bo:staff:pw_login_fail:${key}`]])
+    if (pipe.ok) {
+      const cnt = Number(pipe.results[0]?.result ?? 0)
+      return Number.isFinite(cnt) && cnt >= LOGIN_BRUTE_FORCE_LIMIT
+    }
+  }
+  const nowMs = Date.now()
+  const entry = localLoginFailures.get(key)
+  if (!entry) return false
+  if (entry.expiresAtMs <= nowMs) {
+    localLoginFailures.delete(key)
+    return false
+  }
+  return entry.count >= LOGIN_BRUTE_FORCE_LIMIT
+}
+
+export async function recordBackofficePasswordLoginOutcome(
+  identifier: string,
+  succeeded: boolean,
+  clientIp?: string | null
+): Promise<boolean> {
+  const key = normalizeLoginThrottleKey(identifier, clientIp)
+  if (succeeded) {
+    localLoginFailures.delete(key)
+    if (hasUpstashStaffStore()) {
+      await runUpstashPipeline([['DEL', `bo:staff:pw_login_fail:${key}`]]).catch(() => null)
+    }
+    return false
+  }
+  if (hasUpstashStaffStore()) {
+    const ttlSec = Math.floor(LOGIN_BRUTE_FORCE_WINDOW_MS / 1000)
+    const pipe = await runUpstashPipeline([
+      ['INCR', `bo:staff:pw_login_fail:${key}`],
+      ['EXPIRE', `bo:staff:pw_login_fail:${key}`, String(ttlSec), 'NX'],
+    ]).catch(() => null)
+    if (pipe?.ok) {
+      const cnt = Number(pipe.results[0]?.result ?? 0)
+      return Number.isFinite(cnt) && cnt >= LOGIN_BRUTE_FORCE_LIMIT
+    }
+  }
+  const nowMs = Date.now()
+  if (localLoginFailures.size > 2048) {
+    for (const [k, v] of localLoginFailures.entries()) {
+      if (v.expiresAtMs <= nowMs) localLoginFailures.delete(k)
+    }
+  }
+  const existing = localLoginFailures.get(key)
+  const nextCount = existing && existing.expiresAtMs > nowMs ? existing.count + 1 : 1
+  localLoginFailures.set(key, {
+    count: nextCount,
+    expiresAtMs:
+      existing && existing.expiresAtMs > nowMs
+        ? existing.expiresAtMs
+        : nowMs + LOGIN_BRUTE_FORCE_WINDOW_MS,
+  })
+  return nextCount >= LOGIN_BRUTE_FORCE_LIMIT
+}
+
+const PHONE_STEP_UP_FRESH_SESSION_WINDOW_MS = 5 * 60 * 1000
+
+export async function authorizeStaffPhoneFactorMutation(params: {
+  account: StaffAccountRecord
+  sessionIssuedAtMs: number
+  currentPassword?: unknown
+  stepUpCode?: unknown
+  clientIp?: string | null
+  nowMs?: number
+}): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const nowMs = params.nowMs ?? Date.now()
+  if (
+    Number.isFinite(params.sessionIssuedAtMs) &&
+    params.sessionIssuedAtMs > 0 &&
+    nowMs - params.sessionIssuedAtMs <= PHONE_STEP_UP_FRESH_SESSION_WINDOW_MS
+  ) {
+    return { ok: true }
+  }
+  const rawPassword = typeof params.currentPassword === 'string' ? params.currentPassword : ''
+  if (rawPassword.length > 0) {
+    if (await isBackofficePasswordLoginLocked(params.account.email, params.clientIp)) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'Too many failed password attempts. Temporarily locked for 15 minutes.',
+      }
+    }
+    const ok = verifyStaffPassword(rawPassword, params.account)
+    const nowLocked = await recordBackofficePasswordLoginOutcome(
+      params.account.email,
+      ok,
+      params.clientIp
+    )
+    if (ok) return { ok: true }
+    return {
+      ok: false,
+      status: nowLocked ? 429 : 401,
+      error: nowLocked
+        ? 'Too many failed password attempts. Temporarily locked for 15 minutes.'
+        : 'Invalid current password for step-up verification.',
+    }
+  }
+  const rawCode = typeof params.stepUpCode === 'string' ? params.stepUpCode.trim() : ''
+  if (rawCode.length > 0 && params.account.totpEnabled) {
+    let base32Secret: string
+    try {
+      base32Secret = deriveStaffTotpBase32Secret(params.account.totpSecretHex)
+    } catch {
+      return { ok: false, status: 400, error: 'Backoffice authenticator secret is invalid.' }
+    }
+    const reservation = await runMfaAttemptOp('reserve', params.account.id)
+    if (reservation === 'LOCKED') {
+      return {
+        ok: false,
+        status: 429,
+        error: 'Too many failed MFA attempts. Temporarily locked for 15 minutes.',
+      }
+    }
+    const totpCheck = verifyTotpCode({
+      secret: base32Secret,
+      code: rawCode,
+      lastUsedStep: params.account.lastUsedTotpStep ?? null,
+    })
+    if (!totpCheck.valid) {
+      return {
+        ok: false,
+        status: reservation === 'RESERVED_LAST' ? 429 : 401,
+        error:
+          reservation === 'RESERVED_LAST'
+            ? 'Too many failed MFA attempts. Temporarily locked for 15 minutes.'
+            : 'Invalid 6-digit authenticator code for step-up verification.',
+      }
+    }
+    await runMfaAttemptOp('release', params.account.id).catch(() => undefined)
+    return { ok: true }
+  }
+  return {
+    ok: false,
+    status: 403,
+    error:
+      'Step-up verification required: sign in again within 5 minutes or provide your current password or 6-digit authenticator code to modify phone/Telegram MFA factors.',
+  }
 }
 
 export async function updateStaffPassword(
@@ -3582,6 +3855,7 @@ export async function updateStaffPassword(
     assertLocalAuthGuardValid(liveAccount, authGuard)
     let prevHash = liveAccount.passwordHash
     let prevMustChange = liveAccount.mustChangePassword
+    let prevSessionVersion = liveAccount.sessionVersion ?? 1
     let prevCutoff = revokedStaffBeforeMs.get(liveAccount.id)
     let didMutatePassword = false
     const nextHash = hashPasswordScrypt(nextPassword)
@@ -3647,6 +3921,7 @@ export async function updateStaffPassword(
         if (live) {
           live.passwordHash = prevHash
           live.mustChangePassword = prevMustChange
+          live.sessionVersion = prevSessionVersion
         }
         if (prevCutoff === undefined) revokedStaffBeforeMs.delete(liveAccount.id)
         else revokedStaffBeforeMs.set(liveAccount.id, prevCutoff)
@@ -4347,6 +4622,7 @@ export async function resetStaffPasswordWithToken(
 
     let prevHash = liveAccount.passwordHash
     let prevMustChange = liveAccount.mustChangePassword
+    let prevSessionVersion = liveAccount.sessionVersion ?? 1
     let prevCutoff = revokedStaffBeforeMs.get(liveAccount.id)
     let didMutateReset = false
     const nextHash = hashPasswordScrypt(nextPassword)
@@ -4398,14 +4674,17 @@ export async function resetStaffPasswordWithToken(
             }
             prevHash = current.passwordHash
             prevMustChange = current.mustChangePassword
+            prevSessionVersion = current.sessionVersion ?? 1
             prevCutoff = revokedStaffBeforeMs.get(current.id)
             didMutateReset = true
           }
           if (liveIdx >= 0) {
+            const cur = staffAccounts[liveIdx]!
             staffAccounts[liveIdx] = {
-              ...staffAccounts[liveIdx]!,
+              ...cur,
               passwordHash: nextHash,
               mustChangePassword: false,
+              sessionVersion: (cur.sessionVersion ?? 1) + 1,
             }
           }
           revokedStaffBeforeMs.set(liveAccount.id, cutoffMs)
@@ -4424,6 +4703,7 @@ export async function resetStaffPasswordWithToken(
         if (live) {
           live.passwordHash = prevHash
           live.mustChangePassword = prevMustChange
+          live.sessionVersion = prevSessionVersion
         }
         if (prevCutoff === undefined) revokedStaffBeforeMs.delete(liveAccount.id)
         else revokedStaffBeforeMs.set(liveAccount.id, prevCutoff)
