@@ -60,6 +60,16 @@ export function BackofficeLoginShell({
     if (params.get('mfa') === '1') {
       setMfaRequired(true)
     }
+    const oauthErr = params.get('error')
+    if (oauthErr) {
+      setErrorMessage(
+        oauthErr === 'oauth_unlisted_staff'
+          ? 'This Google account is not enrolled as authorized Backoffice staff.'
+          : oauthErr === 'oauth_locked'
+            ? 'This Backoffice staff account is temporarily locked due to failed MFA attempts.'
+            : `Google sign-in could not be completed (${oauthErr.replace(/_/g, ' ')}).`
+      )
+    }
     return () => window.removeEventListener('pageshow', resetRedirect)
   }, [])
 

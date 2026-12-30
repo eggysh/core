@@ -15,6 +15,31 @@ function generateHandoffId(now: number): string {
   return `bo_${now}`
 }
 
+function encodeTabScopedOnboardingSecret(handoffId: string, secret: string): string {
+  const keyBytes = new TextEncoder().encode(`eggy_bo_setup:${handoffId}`)
+  const plainBytes = new TextEncoder().encode(secret)
+  const masked = new Uint8Array(plainBytes.length)
+  for (let i = 0; i < plainBytes.length; i += 1) masked[i] = plainBytes[i]! ^ keyBytes[i % keyBytes.length]!
+  let binary = ''
+  for (const byte of masked) binary += String.fromCharCode(byte)
+  return typeof globalThis.btoa === 'function' ? globalThis.btoa(binary) : Buffer.from(masked).toString('base64')
+}
+
+function decodeTabScopedOnboardingSecret(handoffId: string, encoded: string): string {
+  try {
+    const rawBytes =
+      typeof globalThis.atob === 'function'
+        ? Uint8Array.from(globalThis.atob(encoded), (c) => c.charCodeAt(0))
+        : new Uint8Array(Buffer.from(encoded, 'base64'))
+    const keyBytes = new TextEncoder().encode(`eggy_bo_setup:${handoffId}`)
+    const out = new Uint8Array(rawBytes.length)
+    for (let i = 0; i < rawBytes.length; i += 1) out[i] = rawBytes[i]! ^ keyBytes[i % keyBytes.length]!
+    return new TextDecoder().decode(out)
+  } catch {
+    return ''
+  }
+}
+
 export interface OwnerOnboardingSetupPayload {
   email: string
   tempPassword: string
@@ -51,12 +76,14 @@ export function consumeOwnerSetupFromWindow(): OwnerOnboardingSetupPayload | nul
     }
     const handoffId = generateHandoffId(now)
     ephemeralOnboardingSecrets.set(handoffId, parsedFromHash.tempPassword)
+    const handoffSecret = encodeTabScopedOnboardingSecret(handoffId, parsedFromHash.tempPassword)
     try {
       window.sessionStorage.setItem(
         OWNER_SETUP_SESSION_STORAGE_KEY,
         JSON.stringify({
           email: parsedFromHash.email,
           handoffId,
+          handoffSecret,
           capturedAt: now,
         })
       )
@@ -76,11 +103,16 @@ export function consumeOwnerSetupFromWindow(): OwnerOnboardingSetupPayload | nul
     const parsed = JSON.parse(raw) as {
       email?: unknown
       handoffId?: unknown
+      handoffSecret?: unknown
       capturedAt?: unknown
     }
     const email = typeof parsed.email === 'string' ? parsed.email.trim() : ''
     const handoffId = typeof parsed.handoffId === 'string' ? parsed.handoffId.trim() : ''
-    const tempPassword = handoffId ? (ephemeralOnboardingSecrets.get(handoffId) ?? '') : ''
+    const handoffSecret = typeof parsed.handoffSecret === 'string' ? parsed.handoffSecret.trim() : ''
+    const tempPassword = handoffId
+      ? ephemeralOnboardingSecrets.get(handoffId) ||
+        (handoffSecret ? decodeTabScopedOnboardingSecret(handoffId, handoffSecret) : '')
+      : ''
     const capturedAt = typeof parsed.capturedAt === 'number' ? parsed.capturedAt : 0
     if (
       !email ||

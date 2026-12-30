@@ -2496,7 +2496,7 @@ test('scaffolding specs and verifiers enforce universal scrollability, top-left 
   assert.match(designSystem, /<CardAction>/)
   assert.match(nextJsSpec, /Thin RSC Shell \+ Client-Side First Interactive UI/)
   assert.match(nextJsSpec, /React\.useDeferredValue/)
-  assert.match(uiBlocks, /landingHref = "\/surface\?to=landing"/)
+  assert.match(uiBlocks, /landingHref = "\/"/)
   assert.match(uiBlocks, /<CardAction>/)
   assert.match(verifyUi, /SidebarGroupLabel/)
   assert.match(verifyUi, /label\|table/)
@@ -2640,7 +2640,9 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   assert.match(secTsx, /variant=\{item\.done \? 'secondary' : 'outline'\}/)
   assert.match(secTsx, /variant=\{active \? 'outline' : 'default'\}/)
   assert.match(secTsx, /\/ 4 Complete/)
-  assert.match(secTsx, /Active \(10\/10 codes\)/)
+  assert.match(secTsx, /Active \(\$\{recoveryCodesCount\}\/10 codes\)/)
+  assert.match(secTsx, /renderQrCodeSvg/)
+  assert.match(secTsx, /passkey-delete/)
   assert.match(secTsx, /Registered/)
   assert.equal(secTsx.includes('ch.toUpperCase()'), false)
   assert.equal(bootstrapScript.includes('text-transform:uppercase'), false)
@@ -6671,4 +6673,40 @@ test('Micro-PR 13A1: popular multi-reviewer configs, preset-token reviewerProvid
   huge.customLayers = { ...huge.customLayers, customProgrammingLanguages: Array.from({ length: 8 }, (_, i) => `Lang${i}_${'L'.repeat(20)}`) }
   huge.domainConfig = { ...huge.domainConfig, additionalSubdomains: Array.from({ length: 8 }, (_, i) => `sub${i}-${'s'.repeat(20)}`) }
   assert.throws(() => encodeEggyCreatePresetToken(huge), /exceeds maximum 1023-byte payload/)
+})
+
+test('Micro-PR 13C: customer backend/UI brand-neutrality, PSL bare-suffix rejection, desktop download fallback, and Backoffice sessionStorage handoff', async () => {
+  const { buildBackendVercelJsonContent, buildBackendCoolifyDockerfile, createDefaultBackendConfiguration } = await import('../src/backend-preset.ts')
+  const { deriveRegistrableRootDomain } = await import('../src/presets/index.ts')
+  const { buildDesktopDownloadRouteTsContent } = await import('../src/distribution/github-marketplace-workflows.ts')
+  const handoffMod = await import('../templates/backoffice/lib/owner-onboarding-handoff.ts')
+
+  const monoVercel = buildBackendVercelJsonContent({ ...createDefaultBackendConfiguration(), monorepo: true })
+  assert.match(monoVercel, /"src\/serverless\.ts"/)
+  assert.doesNotMatch(monoVercel, /turbo/)
+  assert.doesNotMatch(monoVercel, /api\/index\.ts/)
+
+  const singleDocker = buildBackendCoolifyDockerfile({ ...createDefaultBackendConfiguration(), monorepo: false })
+  assert.doesNotMatch(singleDocker, /COPY packages/)
+  assert.match(singleDocker, /\["pnpm", "start"\]/)
+
+  assert.equal(deriveRegistrableRootDomain('co.uk'), '')
+  assert.equal(deriveRegistrableRootDomain('k12.ca.us'), '')
+  assert.equal(deriveRegistrableRootDomain('app.acme.co.uk'), 'acme.co.uk')
+
+  const dlRoute = buildDesktopDownloadRouteTsContent({ repoUrl: 'https://github.com/acme/desktop', desktopAppId: 'com.acme.desktop', targetOs: 'all', stableDownloadUrl: '' })
+  assert.match(dlRoute, /if \(!rawStable\) return GITHUB_RELEASES_LATEST_URL/)
+
+  const fsCfg = createDefaultUserConfiguration('fullstack')
+  const fsFiles = generateAllConfigurationArtifacts(fsCfg)
+  const fsEnv = fsFiles.find((f) => f.path === '.env.example')?.content ?? ''
+  assert.doesNotMatch(fsEnv, /OIDC_AUDIENCE=/)
+  assert.match(generateAllConfigurationArtifacts({ ...fsCfg, projectType: 'github-app' }).find((f) => f.path === '.env.example')?.content ?? '', /OIDC_AUDIENCE=/)
+  const fsUi = fsFiles.find((f) => f.path === 'eggy/scaffolding/fullstack-ui-blocks.tsx')?.content ?? ''
+  assert.match(fsUi, /landingHref = "\/"/)
+  assert.doesNotMatch(fsUi, /landingHref = "\/surface\?to=landing"/)
+  assert.match(fsUi, /docsUrl = null/)
+
+  const parsedHash = handoffMod.parseOwnerSetupLocationHash('#bo_setup=1&email=owner%40acme.example&pw=TempPass1234!')
+  assert.deepEqual(parsedHash, { email: 'owner@acme.example', tempPassword: 'TempPass1234!' })
 })

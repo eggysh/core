@@ -171,29 +171,36 @@ export function buildServerEnvTemplate(cfg: EggyUserConfiguration): string {
   )
   const featureLines = featureEnv.length > 0 ? [...featureEnv, ''] : []
 
+  const includeBrokerEnv = projectPublishesGitHubApp(projectType) || isLegacyStandaloneTokenBroker(cfg.brokerUrl)
+  const brokerEnvLines = includeBrokerEnv
+    ? [
+        `GITHUB_APP_ID=${safeAppId}`,
+        "# Encode locally: base64 -i private-key.pem | tr -d '\\n'",
+        'GITHUB_PRIVATE_KEY_BASE64=',
+        'GITHUB_WEBHOOK_SECRET=',
+        `OIDC_AUDIENCE=${audience}`,
+        '',
+        'UPSTASH_REDIS_REST_URL=',
+        'UPSTASH_REDIS_REST_TOKEN=',
+        '',
+        `ALLOWED_OWNER_IDS=${sanitizeNumericCsvEnv(cfg.allowedOwnerIds)}`,
+        `ALLOWED_REPO_IDS=${sanitizeNumericCsvEnv(cfg.allowedRepoIds)}`,
+        `BLOCKED_OWNER_IDS=${sanitizeNumericCsvEnv(cfg.blockedOwnerIds)}`,
+        `BLOCKED_REPO_IDS=${sanitizeNumericCsvEnv(cfg.blockedRepoIds)}`,
+        `RATE_LIMIT_PER_MINUTE=${repoLimit}`,
+        `OWNER_RATE_LIMIT_PER_MINUTE=${ownerLimit}`,
+        `GLOBAL_RATE_LIMIT_PER_MINUTE=${globalLimit}`,
+        ''
+      ]
+    : []
+
   return [
     '# Eggy Secret & Environment Policy (eggy/SECRET_ENV_POLICY.md):',
     '# ALWAYS store server secrets as Private/Sensitive (Vercel type: "sensitive", gh secret set, Coolify is_shown_once); NEVER put secrets in NEXT_PUBLIC_* / VITE_* / EXPO_PUBLIC_*.',
     '',
     ...dbLines,
     ...featureLines,
-    `GITHUB_APP_ID=${safeAppId}`,
-    "# Encode locally: base64 -i private-key.pem | tr -d '\\n'",
-    'GITHUB_PRIVATE_KEY_BASE64=',
-    'GITHUB_WEBHOOK_SECRET=',
-    `OIDC_AUDIENCE=${audience}`,
-    '',
-    'UPSTASH_REDIS_REST_URL=',
-    'UPSTASH_REDIS_REST_TOKEN=',
-    '',
-    `ALLOWED_OWNER_IDS=${sanitizeNumericCsvEnv(cfg.allowedOwnerIds)}`,
-    `ALLOWED_REPO_IDS=${sanitizeNumericCsvEnv(cfg.allowedRepoIds)}`,
-    `BLOCKED_OWNER_IDS=${sanitizeNumericCsvEnv(cfg.blockedOwnerIds)}`,
-    `BLOCKED_REPO_IDS=${sanitizeNumericCsvEnv(cfg.blockedRepoIds)}`,
-    `RATE_LIMIT_PER_MINUTE=${repoLimit}`,
-    `OWNER_RATE_LIMIT_PER_MINUTE=${ownerLimit}`,
-    `GLOBAL_RATE_LIMIT_PER_MINUTE=${globalLimit}`,
-    ''
+    ...brokerEnvLines
   ].join('\n')
 }
 

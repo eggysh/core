@@ -648,7 +648,7 @@ export function buildBackendVercelJsonContent(
 ): string {
   const cfg = validateBackendConfiguration(rawCfg)
   const buildCommand = cfg.monorepo
-    ? 'cd ../.. && pnpm turbo run build --filter=api'
+    ? 'pnpm --dir ../.. --filter api build'
     : 'pnpm run build'
 
   return `${JSON.stringify(
@@ -661,14 +661,14 @@ export function buildBackendVercelJsonContent(
         deploymentEnabled: buildStandardVercelGitDeploymentEnabled(options)
       },
       functions: {
-        'api/index.ts': {
+        'src/serverless.ts': {
           maxDuration: 60
         }
       },
       rewrites: [
         {
           source: '/(.*)',
-          destination: '/api'
+          destination: '/src/serverless.ts'
         }
       ]
     },
@@ -684,11 +684,11 @@ export function buildBackendCoolifyDockerfile(rawCfg: BackendConfiguration): str
       ? '\nRUN pnpm --filter api db:generate 2>/dev/null || npx prisma generate 2>/dev/null || true'
       : ''
   const copyBlock = cfg.monorepo
-    ? 'COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./\nCOPY apps ./apps\nCOPY packages ./packages'
+    ? 'COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* ./\nCOPY . .'
     : 'COPY package.json pnpm-lock.yaml* ./\nCOPY . .'
   const startCmd = cfg.monorepo
-    ? '["pnpm", "start"]'
-    : '["node", "dist/main.js"]'
+    ? '["pnpm", "--filter", "api", "start"]'
+    : '["pnpm", "start"]'
 
   return `# syntax=docker/dockerfile:1.7
 # Hardened Multi-Stage Production Dockerfile for Coolify v4 (Node 24 Alpine, non-root, pnpm)
