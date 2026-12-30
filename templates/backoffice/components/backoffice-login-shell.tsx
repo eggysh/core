@@ -23,7 +23,7 @@ import {
   consumeOwnerSetupFromWindow,
   copyTextToClipboard,
 } from '@/lib/owner-onboarding-handoff'
-import { SITE_NAME } from '@/lib/site-config'
+import { sanitizeRelativeCallbackPath, SITE_NAME } from '@/lib/site-config'
 
 function GoogleBrandIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
@@ -43,6 +43,7 @@ export function BackofficeLoginShell({
   nextPath?: string
   passwordResetSuccess?: boolean
 }) {
+  const safeNextPath = sanitizeRelativeCallbackPath(nextPath)
   const router = useRouter()
   const [identifier, setIdentifier] = React.useState('')
   const [password, setPassword] = React.useState('')
@@ -182,7 +183,7 @@ export function BackofficeLoginShell({
         setErrorMessage(data.error || 'Passkey sign-in failed.')
         return
       }
-      router.replace(nextPath)
+      router.replace(safeNextPath)
       router.refresh()
     } catch {
       setErrorMessage(
@@ -217,7 +218,7 @@ export function BackofficeLoginShell({
         setMfaRequired(true)
         return
       }
-      router.replace(nextPath)
+      router.replace(safeNextPath)
       router.refresh()
     } finally {
       setSubmitting(false)
@@ -272,7 +273,7 @@ export function BackofficeLoginShell({
         setErrorMessage(data.error || 'Invalid verification code.')
         return
       }
-      router.replace(nextPath)
+      router.replace(safeNextPath)
       router.refresh()
     } finally {
       setSubmitting(false)

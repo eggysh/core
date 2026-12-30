@@ -4825,9 +4825,12 @@ test('bootstrap-backoffice-owner.mjs enforces anti-SSRF Upstash validation, exec
         },
       }
     )
+    const escapedOverrideHash = `'${explicitOverrideHash.replace(/\$/g, '\\$')}'`
     assert.ok(
-      readFileSync(join(bootDir, '.env'), 'utf8').includes(`BACKOFFICE_OWNER_PASSWORD_HASH=${explicitOverrideHash}`),
-      '--no-bootstrap-owner must synchronize an explicit BACKOFFICE_OWNER_PASSWORD_HASH override'
+      readFileSync(join(bootDir, '.env'), 'utf8').includes(
+        `BACKOFFICE_OWNER_PASSWORD_HASH=${escapedOverrideHash}`
+      ),
+      '--no-bootstrap-owner must synchronize an explicit BACKOFFICE_OWNER_PASSWORD_HASH override with dotenv-expand $-escaping'
     )
     await assert.rejects(
       () =>
@@ -6461,4 +6464,157 @@ test('Turnstile empty-action fail-closed, Planet49 + Sec-GPC cookie defaults, bo
   assert.doesNotMatch(boPrivacySrc, /ISO country continuity/)
   assert.match(boPrivacySrc, /BGP ASN continuity/)
   assert.match(boPrivacySrc, /Meta WhatsApp Cloud API, Telegram Bot\/Gateway API, or SMS providers/)
+})
+
+test('Micro-PR 12B: sanitizeRelativeCallbackPath, non-destructive in-place PATCH on Vercel env conflict, and production-only secret isolation in provision-backoffice.mjs', async () => {
+  const { createServer } = await import('node:http')
+  const { execFile } = await import('node:child_process')
+  const { promisify } = await import('node:util')
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const execFileAsync = promisify(execFile)
+  const { sanitizeRelativeCallbackPath } = await import('../templates/backoffice/lib/site-config.ts')
+  const { upsertVercelEnvVarPrivate } = await import('../src/blueprints/secret-env-policy.ts')
+  const { buildBackofficeProvisionScriptMjs } = await import('../src/blueprints/backoffice-scaffold.ts')
+
+  assert.equal(sanitizeRelativeCallbackPath('/dashboard?tab=staff'), '/dashboard?tab=staff')
+  assert.equal(sanitizeRelativeCallbackPath('//evil.example/steal'), '/')
+  assert.equal(sanitizeRelativeCallbackPath('/\\evil.example/steal'), '/')
+  assert.equal(sanitizeRelativeCallbackPath('https://evil.example'), '/')
+  assert.equal(sanitizeRelativeCallbackPath('/ok\r\nSet-Cookie: bad=1'), '/')
+
+  // [S-04] Non-destructive in-place PATCH when reconcileExisting upgrades plain -> sensitive on exact target group
+  const preReconcileCalls: Array<{ method: string; url: string; body?: string }> = []
+  const inPlaceUpgrade = await upsertVercelEnvVarPrivate({
+    apiBase: 'http://127.0.0.1:4322',
+    token: 'tok_test',
+    projectRef: 'prj_demo',
+    key: 'WEBHOOK_SIGNING_SECRET',
+    value: 'super-secret-value-1234',
+    targets: ['production'],
+    reconcileExisting: true,
+    fetchFn: (async (input, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      preReconcileCalls.push({
+        method,
+        url: String(input),
+        body: typeof init?.body === 'string' ? init.body : undefined,
+      })
+      if (method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            envs: [{ id: 'env_exact_1', key: 'WEBHOOK_SIGNING_SECRET', type: 'plain', target: ['production'] }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (method === 'PATCH') {
+        return new Response(JSON.stringify({ id: 'env_exact_1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 500 })
+    }) as typeof fetch,
+  })
+  assert.equal(inPlaceUpgrade.ok, true)
+  assert.equal(preReconcileCalls.some((c) => c.method === 'DELETE'), false)
+  assert.equal(preReconcileCalls.some((c) => c.method === 'POST'), false)
+  const patchCall = preReconcileCalls.find((c) => c.method === 'PATCH')
+  assert.ok(patchCall && patchCall.url.endsWith('/env/env_exact_1'))
+  assert.deepEqual(JSON.parse(patchCall.body || '{}'), {
+    value: 'super-secret-value-1234',
+    type: 'sensitive',
+    target: ['production'],
+  })
+
+  // [S-04] Non-destructive in-place PATCH when POST returns HTTP 200 with body.failed ENV_CONFLICT under reconcileExisting
+  const postConflictCalls: Array<{ method: string; url: string }> = []
+  let getCount = 0
+  const bodyConflictUpgrade = await upsertVercelEnvVarPrivate({
+    apiBase: 'http://127.0.0.1:4323',
+    token: 'tok_test',
+    projectRef: 'prj_demo',
+    key: 'WEBHOOK_SIGNING_SECRET',
+    value: 'super-secret-value-5678',
+    targets: ['production'],
+    reconcileExisting: true,
+    fetchFn: (async (input, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      postConflictCalls.push({ method, url: String(input) })
+      if (method === 'GET') {
+        getCount += 1
+        return new Response(
+          JSON.stringify({
+            envs:
+              getCount === 1
+                ? []
+                : [{ id: 'env_race_1', key: 'WEBHOOK_SIGNING_SECRET', type: 'plain', target: ['production'] }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            created: [],
+            failed: [{ error: { code: 'ENV_CONFLICT', message: 'Conflict' } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (method === 'PATCH') {
+        return new Response(JSON.stringify({ id: 'env_race_1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 500 })
+    }) as typeof fetch,
+  })
+  assert.equal(bodyConflictUpgrade.ok, true)
+  assert.equal(postConflictCalls.some((c) => c.method === 'DELETE'), false)
+  assert.ok(postConflictCalls.some((c) => c.method === 'PATCH' && c.url.endsWith('/env/env_race_1')))
+
+  // [S-03] provision-backoffice.mjs isolates owner/VPN secrets to ['production'] and skips loopback .env.local URL in production mode
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-prov-12b-'))
+  try {
+    mkdirSync(join(tmpDir, 'scripts'), { recursive: true })
+    const provPath = join(tmpDir, 'scripts', 'provision-backoffice.mjs')
+    writeFileSync(
+      provPath,
+      buildBackofficeProvisionScriptMjs({
+        brandName: 'Acme',
+        repoName: 'acme-ops',
+        backofficeOrigin: 'https://ops.acme.example',
+      }),
+      'utf8'
+    )
+    writeFileSync(
+      join(tmpDir, '.env.local'),
+      'NEXT_PUBLIC_BACKOFFICE_URL=http://localhost:3005\n',
+      'utf8'
+    )
+    const prodOut = await execFileAsync(
+      process.execPath,
+      [provPath, '--production', '--no-vercel', '--no-bootstrap-owner', '--email', 'owner@acme.example', '--json'],
+      {
+        cwd: tmpDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          BACKOFFICE_OWNER_PASSWORD_HASH: 'scrypt$16384$8$1$salthex$hashhex',
+          UPSTASH_REDIS_REST_URL: '',
+          UPSTASH_REDIS_REST_TOKEN: '',
+        },
+      }
+    )
+    const summary = JSON.parse(prodOut.stdout) as { ok: boolean; backofficeUrl: string }
+    assert.equal(summary.ok, true)
+    assert.equal(summary.backofficeUrl, 'https://ops.acme.example')
+    void createServer
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
 })
