@@ -24,6 +24,9 @@ yarn-error.log*
 .env*
 !.env.example
 .deepsec/
+.eggy-local-session.enc
+.eggy-backoffice-staff.json*
+.eggy-platform-telemetry.json
 
 # Editor & IDE Directories
 .idea/

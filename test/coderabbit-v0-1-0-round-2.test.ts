@@ -145,6 +145,7 @@ test('Vercel preview comment creation re-runs the marker lookup instead of blind
   }
 
   // The first POST reaches GitHub but its response is lost: the retry must find and PATCH it.
+  const trustedBotUser = { login: 'github-actions[bot]', type: 'Bot' }
   let created = false
   const lost = await runScript(update, env, async (_url, init) => {
     if (init.method === 'POST') {
@@ -155,7 +156,8 @@ test('Vercel preview comment creation re-runs the marker lookup instead of blind
     return {
       ok: true,
       status: 200,
-      json: async () => (created ? [{ id: 11, body: '<!-- eggy-vercel-preview:pr-7 -->' }] : []),
+      json: async () =>
+        created ? [{ id: 11, user: trustedBotUser, body: '<!-- eggy-vercel-preview:pr-7 -->' }] : [],
     }
   })
   assert.equal(lost.exitCode, null)
@@ -195,7 +197,10 @@ test('Vercel preview comment creation re-runs the marker lookup instead of blind
       return {
         ok: true,
         status: 200,
-        json: async () => (page2Created ? [{ id: 101, body: '<!-- eggy-vercel-preview:pr-7 -->' }] : []),
+        json: async () =>
+          page2Created
+            ? [{ id: 101, user: trustedBotUser, body: '<!-- eggy-vercel-preview:pr-7 -->' }]
+            : [],
       }
     }
     return { ok: true, status: 200, json: async () => [] }

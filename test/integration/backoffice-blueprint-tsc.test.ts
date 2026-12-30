@@ -304,16 +304,148 @@ ${dynamicModDecls}
     )
 
     const prevStore = process.env.BACKOFFICE_STAFF_STORE_PATH
+    const prevTrustProxy = process.env.TRUST_PROXY
     process.env.BACKOFFICE_STAFF_STORE_PATH = storeFile
     try {
       const sessMod = (await import(pathToFileURL(harnessPath).href)) as {
         registerStaffPasskey: (params: Record<string, unknown>) => Promise<{ credentialId: string } | null>
-        resolveWebAuthnPublicUrl: (url: string) => { origin: string; rpId: string }
+        resolveWebAuthnPublicUrl: (
+          reqOrUrl: string | { url: string; headers?: Record<string, string> }
+        ) => { origin: string; rpId: string }
+        resolveTrustedBackofficeRequestOrigin: (
+          reqOrUrl: string | { url: string; headers?: Record<string, string> }
+        ) => string
+        authorizeStaffPhoneFactorMutation: (params: Record<string, unknown>) => Promise<{
+          ok: boolean
+          status?: number
+        }>
+        getStaffAccountRecord: (id: string) => Record<string, unknown> | null
+        isBackofficePasswordLoginLocked: (id: string, ip?: string | null) => Promise<boolean>
+        recordBackofficePasswordLoginOutcome: (
+          id: string,
+          ok: boolean,
+          ip?: string | null
+        ) => Promise<boolean>
+        verifyStaffPasswordConstantTime: (pw: string, acc: Record<string, unknown> | null) => boolean
       }
       assert.throws(
         () => sessMod.resolveWebAuthnPublicUrl('https://evil.attacker.example/api/auth/passkey'),
         /does not match configured Backoffice RP domain/
       )
+      assert.throws(
+        () => sessMod.resolveWebAuthnPublicUrl('https://sub.backoffice.acme.example/api/auth/passkey'),
+        /does not match configured Backoffice RP domain/
+      )
+      process.env.TRUST_PROXY = '1'
+      assert.deepEqual(
+        sessMod.resolveWebAuthnPublicUrl({
+          url: 'http://0.0.0.0:3002/api/auth/passkey',
+          headers: {
+            'x-forwarded-proto': 'https',
+            'x-forwarded-host': 'backoffice.acme.example',
+          },
+        }),
+        { origin: 'https://backoffice.acme.example', rpId: 'backoffice.acme.example' }
+      )
+      assert.equal(
+        sessMod.resolveTrustedBackofficeRequestOrigin('https://poisoned.attacker.example/api/auth/forgot'),
+        'https://backoffice.acme.example'
+      )
+
+      const ownerRec = sessMod.getStaffAccountRecord('bo_owner_01')
+      assert.ok(ownerRec)
+      const staleDenied = await sessMod.authorizeStaffPhoneFactorMutation({
+        account: ownerRec,
+        sessionIssuedAtMs: 1_000,
+        nowMs: 1_000 + 10 * 60 * 1000,
+      })
+      assert.equal(staleDenied.ok, false)
+      assert.equal(staleDenied.status, 403)
+      const freshAllowed = await sessMod.authorizeStaffPhoneFactorMutation({
+        account: ownerRec,
+        sessionIssuedAtMs: 50_000,
+        nowMs: 50_000 + 60_000,
+      })
+      assert.equal(freshAllowed.ok, true)
+      const passwordStepUpAllowed = await sessMod.authorizeStaffPhoneFactorMutation({
+        account: ownerRec,
+        sessionIssuedAtMs: 1_000,
+        nowMs: 1_000 + 10 * 60 * 1000,
+        currentPassword: 'valid-password',
+      })
+      assert.equal(passwordStepUpAllowed.ok, true)
+
+      assert.equal(sessMod.verifyStaffPasswordConstantTime('any', null), false)
+      for (let i = 0; i < 8; i += 1) {
+        await sessMod.recordBackofficePasswordLoginOutcome('brute@acme.example', false, '203.0.113.99')
+      }
+      assert.equal(
+        await sessMod.isBackofficePasswordLoginLocked('brute@acme.example', '203.0.113.99'),
+        true
+      )
+      await sessMod.recordBackofficePasswordLoginOutcome('brute@acme.example', true, '203.0.113.99')
+      assert.equal(
+        await sessMod.isBackofficePasswordLoginLocked('brute@acme.example', '203.0.113.99'),
+        false
+      )
+
+      const extraMod = sessMod as unknown as {
+        createStaffSessionId: (staffId: string) => string
+        getBackofficeSnapshot: () => { cookieSessions: Array<{ id: string; realm: string }> }
+        inviteStaffMember: (
+          input: { name: string; email: string; role: string },
+          actorEmail: string,
+          actorRole?: string
+        ) => Promise<{ staff: { id: string } }>
+        updateStaffMemberRole: (
+          staffId: string,
+          role: string,
+          actorEmail: string,
+          actorRole?: string
+        ) => Promise<unknown>
+        createBackofficePasswordResetToken: (acc: Record<string, unknown>) => string
+        resetStaffPasswordWithToken: (tok: string, pw: string) => Promise<string>
+        isEphemeralVercelProductionStaffStore: () => boolean
+      }
+      const rawSid = extraMod.createStaffSessionId('bo_owner_01')
+      const snap = extraMod.getBackofficeSnapshot()
+      const boSessRows = snap.cookieSessions.filter((r) => r.realm === 'backoffice')
+      assert.ok(boSessRows.length >= 1)
+      for (const row of boSessRows) {
+        assert.notEqual(row.id, rawSid)
+        assert.match(row.id, /^bo_sess_[0-9a-f]{16}$/)
+      }
+
+      const invited = await extraMod.inviteStaffMember(
+        { name: 'Ops Member', email: 'ops2@acme.example', role: 'support' },
+        'owner@acme.example',
+        'superadmin'
+      )
+      const beforeVer = Number(sessMod.getStaffAccountRecord(invited.staff.id)?.sessionVersion ?? 1)
+      await extraMod.updateStaffMemberRole(invited.staff.id, 'admin', 'owner@acme.example', 'superadmin')
+      const afterRoleVer = Number(sessMod.getStaffAccountRecord(invited.staff.id)?.sessionVersion ?? 1)
+      assert.equal(afterRoleVer, beforeVer + 1)
+
+      const resetTok = extraMod.createBackofficePasswordResetToken(
+        sessMod.getStaffAccountRecord(invited.staff.id)!
+      )
+      const resetVerdict = await extraMod.resetStaffPasswordWithToken(resetTok, 'NewStrongPass99!')
+      assert.equal(resetVerdict, 'ok')
+      const afterResetVer = Number(sessMod.getStaffAccountRecord(invited.staff.id)?.sessionVersion ?? 1)
+      assert.equal(afterResetVer, afterRoleVer + 1)
+
+      const prevNodeEnv = process.env.NODE_ENV
+      const prevVercel = process.env.VERCEL
+      try {
+        process.env.NODE_ENV = 'production'
+        process.env.VERCEL = '1'
+        assert.equal(extraMod.isEphemeralVercelProductionStaffStore(), true)
+      } finally {
+        if (prevNodeEnv === undefined) delete process.env.NODE_ENV
+        else process.env.NODE_ENV = prevNodeEnv
+        if (prevVercel === undefined) delete process.env.VERCEL
+        else process.env.VERCEL = prevVercel
+      }
 
       const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
       const jwk = publicKey.export({ format: 'jwk' }) as { x: string; y: string }
@@ -375,6 +507,8 @@ ${dynamicModDecls}
     } finally {
       if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY
+      else process.env.TRUST_PROXY = prevTrustProxy
     }
 
     // 3b. Legacy .webauthn.json sidecar one-way migration, sidecar-only TDZ safety, legacy array distinct IDs, & fail-closed corrupted sidecar guard
@@ -389,6 +523,8 @@ ${dynamicModDecls}
     } finally {
       if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY
+      else process.env.TRUST_PROXY = prevTrustProxy
     }
 
     const legacyArrayFile = join(tmpDir, '.eggy-legacy-array-staff.json')
@@ -414,6 +550,8 @@ ${dynamicModDecls}
     } finally {
       if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY
+      else process.env.TRUST_PROXY = prevTrustProxy
     }
 
     const legacyStoreFile = join(tmpDir, '.eggy-legacy-staff.json')
@@ -471,6 +609,8 @@ ${dynamicModDecls}
     } finally {
       if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY
+      else process.env.TRUST_PROXY = prevTrustProxy
     }
 
     const corruptMfaFile = join(tmpDir, '.eggy-corrupt-mfa-staff.json')
@@ -512,6 +652,8 @@ ${dynamicModDecls}
     } finally {
       if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY
+      else process.env.TRUST_PROXY = prevTrustProxy
     }
 
     // Collision-free fallback staff ID allocation across bare legacy array & wrapped { staff } snapshots
@@ -542,6 +684,8 @@ ${dynamicModDecls}
     } finally {
       if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY
+      else process.env.TRUST_PROXY = prevTrustProxy
     }
 
     const collisionWrappedFile = join(tmpDir, '.eggy-collision-wrapped-staff.json')
@@ -580,6 +724,8 @@ ${dynamicModDecls}
     } finally {
       if (prevStore === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
       else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStore
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY
+      else process.env.TRUST_PROXY = prevTrustProxy
     }
 
     // 4. Contract assertions for emails RBAC, 4-color Google SVG, cookie preferences fix + Sec-GPC, and customer-clean UI

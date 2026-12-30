@@ -62,6 +62,7 @@ import * as scaffoldingMod from '../../src/scaffolding.ts'
 import * as actionPinsAndConfig from '../../src/scaffolding/action-pins-and-config.ts'
 import * as governanceArtifacts from '../../src/scaffolding/governance-artifacts.ts'
 import * as scaffoldingIndex from '../../src/scaffolding/index.ts'
+import * as reviewerAdapter from '../../src/scaffolding/reviewer-adapter.ts'
 import * as workflowsAndHooks from '../../src/scaffolding/workflows-and-hooks.ts'
 import * as shadcnPreset from '../../src/shadcn-preset.ts'
 
@@ -119,6 +120,7 @@ const DIRECTLY_TESTED_MODULES: Record<string, unknown> = {
   'scaffolding/action-pins-and-config.ts': actionPinsAndConfig,
   'scaffolding/governance-artifacts.ts': governanceArtifacts,
   'scaffolding/index.ts': scaffoldingIndex,
+  'scaffolding/reviewer-adapter.ts': reviewerAdapter,
   'scaffolding/workflows-and-hooks.ts': workflowsAndHooks,
   'shadcn-preset.ts': shadcnPreset,
 }

@@ -144,6 +144,7 @@ declare module 'lucide-react' {
   export const Smartphone: typeof Icon
   export const Sparkles: typeof Icon
   export const Sun: typeof Icon
+  export const Trash2: typeof Icon
   export const UserCheck: typeof Icon
   export const UserCircle: typeof Icon
   export const Users: typeof Icon
@@ -153,6 +154,15 @@ declare module '@workspace/core' {
   export function generateNumericOtpCode(digits?: number): string
   export function generateRecoveryCodes(count?: number): string[]
   export function generateTotpSecretHex(byteLength?: number): string
+  export function renderQrCodeSvg(
+    text: string,
+    options?: {
+      marginModules?: number
+      darkColor?: string
+      lightColor?: string
+      pixelSize?: number
+    }
+  ): string
   export function hashPasswordScrypt(password: string): string
   export function hashRecoveryCode(code: string, secret?: string): string
   export function isSameOriginRequest(

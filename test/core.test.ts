@@ -1977,7 +1977,7 @@ test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI desi
   assert.match(fullstackMd, /Zero Env Badges in Headers/)
   assert.match(fullstackMd, /Zero Double Naming in Dashboard Header Left/)
   assert.match(fullstackMd, /Mandatory Collapsed-by-Default Right Activity Sidebar/)
-  assert.match(agentsMd, /default-collapsed `defaultOpen=\{false\}` Right Activity Sidebar/)
+  assert.match(agentsMd, /top-left Brand click navigating to `\/`/)
 })
 
 test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP push', async () => {
@@ -2496,7 +2496,7 @@ test('scaffolding specs and verifiers enforce universal scrollability, top-left 
   assert.match(designSystem, /<CardAction>/)
   assert.match(nextJsSpec, /Thin RSC Shell \+ Client-Side First Interactive UI/)
   assert.match(nextJsSpec, /React\.useDeferredValue/)
-  assert.match(uiBlocks, /landingHref = "\/surface\?to=landing"/)
+  assert.match(uiBlocks, /landingHref = "\/"/)
   assert.match(uiBlocks, /<CardAction>/)
   assert.match(verifyUi, /SidebarGroupLabel/)
   assert.match(verifyUi, /label\|table/)
@@ -2640,7 +2640,9 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   assert.match(secTsx, /variant=\{item\.done \? 'secondary' : 'outline'\}/)
   assert.match(secTsx, /variant=\{active \? 'outline' : 'default'\}/)
   assert.match(secTsx, /\/ 4 Complete/)
-  assert.match(secTsx, /Active \(10\/10 codes\)/)
+  assert.match(secTsx, /Active \(\$\{recoveryCodesCount\}\/10 codes\)/)
+  assert.match(secTsx, /renderQrCodeSvg/)
+  assert.match(secTsx, /passkey-delete/)
   assert.match(secTsx, /Registered/)
   assert.equal(secTsx.includes('ch.toUpperCase()'), false)
   assert.equal(bootstrapScript.includes('text-transform:uppercase'), false)
@@ -2693,7 +2695,7 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   }
 })
 
-test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, overflow guard, & scaffolded .md specs', () => {
+test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, overflow guard, & scaffolded .md specs', async () => {
   assert.equal(EGGY_MANDATORY_TASK_RULES.length, 5)
   assert.deepEqual(
     EGGY_MANDATORY_TASK_RULES.map((r) => r.id),
@@ -2773,7 +2775,7 @@ test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, o
     devBranch: 'dev',
     hotfixBranch: 'hotfix/v*',
   })
-  assert.match(standaloneGitflow, /5 Strict Mandatory (?:Eggy )?Task Rules/i)
+  assert.match(standaloneGitflow, /5 (?:Smart Engineering & Security|Strict Mandatory (?:Eggy )?Task) Rules/i)
   const standaloneAutopilot = buildEggyAiAutopilotMarkdown({
     repoName: 'demo-app',
     owner: 'acme',
@@ -2789,7 +2791,7 @@ test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, o
     stack: cfg.stack!,
   })
   assert.match(standaloneAutopilot, /pnpm lint/)
-  assert.match(standaloneAutopilot, /5 Strict Mandatory Task Rules/i)
+  assert.match(standaloneAutopilot, /5 (?:Smart Engineering & Security|Strict Mandatory Task) Rules/i)
   const standaloneReadme = buildEggyDirectoryReadme({
     repoName: 'demo-app',
     owner: 'acme',
@@ -2804,7 +2806,25 @@ test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, o
     monitoring: cfg.monitoring!,
     stack: cfg.stack!,
   })
-  assert.match(standaloneReadme, /5 Strict Mandatory Task Rules/i)
+  assert.match(standaloneReadme, /5 (?:Smart Engineering & Security|Strict Mandatory Task) Rules/i)
+
+  const claudeMd = artifacts.find((f) => f.path === 'CLAUDE.md')?.content ?? ''
+  const geminiMd = artifacts.find((f) => f.path === 'GEMINI.md')?.content ?? ''
+  const prePushHook = artifacts.find((f) => f.path === '.githooks/pre-push')?.content ?? ''
+  assert.equal(claudeMd.includes('@eggy/'), false)
+  assert.equal(geminiMd.includes('@eggy/'), false)
+  assert.match(prePushHook, /refs\/tags\/v\[0-9\]\*\.\[0-9\]\*\|refs\/tags\/v\[0-9\]\*\)/)
+  const { spawnSync } = await import('node:child_process')
+  const floatTagRes = spawnSync('/bin/sh', ['-c', prePushHook], {
+    input: 'refs/tags/v0 1111111111111111111111111111111111111111 refs/tags/v0 0000000000000000000000000000000000000000\n',
+    encoding: 'utf8',
+  })
+  assert.equal(floatTagRes.status, 1)
+  const workBranchRes = spawnSync('/bin/sh', ['-c', prePushHook], {
+    input: 'refs/heads/feat/demo 1111111111111111111111111111111111111111 refs/heads/feat/demo 0000000000000000000000000000000000000000\n',
+    encoding: 'utf8',
+  })
+  assert.equal(workBranchRes.status, 0)
 })
 
 test('@eggysh/core legal scaffolding fidelity: stampEggyGeneratedFileHeader & renderSpdxLicenseContent', async () => {
@@ -3026,6 +3046,36 @@ test('CodeQL linear sanitizers & unbiased cryptographic helpers behave determini
   assert.equal(
     maskIntegrationFieldValue('postgresql://admin:s3cr3tPass@db.internal:5432/app', true),
     'postgresql://admin:••••••••@db.internal:5432/app'
+  )
+  assert.equal(
+    maskIntegrationFieldValue('postgresql://:s3cr3tPass@db.internal:5432/app', true),
+    'postgresql://:••••••••@db.internal:5432/app'
+  )
+  assert.equal(
+    maskIntegrationFieldValue('redis://:s3cr3tPass@cache.internal:6379?tls=true&password=extra', true),
+    'redis://:••••••••@cache.internal:6379?tls=true&password=••••••••'
+  )
+  assert.equal(
+    maskIntegrationFieldValue('amqps://worker:s3cr3tPass@mq.internal:5671/vhost', true),
+    'amqps://worker:••••••••@mq.internal:5671/vhost'
+  )
+  assert.equal(
+    maskIntegrationFieldValue('https://api.example.com/v1/connect?sslmode=require&api_key=s3cr3tKey', true),
+    'https://api.example.com/••••••••?sslmode=require&api_key=••••••••'
+  )
+  assert.equal(maskIntegrationFieldValue('https://username-token:s3cr3tPass@api.example.com/connect', true), 'https://••••••••:••••••••@api.example.com/••••••••')
+  assert.equal(maskIntegrationFieldValue('https://:s3cr3tPass@api.example.com/connect', true), 'https://:••••••••@api.example.com/••••••••')
+  assert.equal(maskIntegrationFieldValue('https://tokenonly@api.example.com/connect', true), 'https://••••••••@api.example.com/••••••••')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?api_key=hidden#access_token=frag-cred', true), 'https://api.example.com/••••••••?api_key=••••••••#••••••••')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect#access_token=SECRET123456?flag', true), 'https://api.example.com/••••••••#••••••••')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?c2VjcmV0dG9rZW4=#status', true), 'https://api.example.com/••••••••?••••••••#••••••••')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?YWJjZA==&sslmode=require', true), 'https://api.example.com/••••••••?••••••••&sslmode=require')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?#frag', true), 'https://api.example.com/••••••••?#••••••••')
+  assert.equal(maskIntegrationFieldValue('postgresql://admin:s3cr3tPass@db.internal:5432/app?bareflag#sect', true), 'postgresql://admin:••••••••@db.internal:5432/app?bareflag#sect')
+  assert.equal(maskIntegrationFieldValue('https://api.example.com/connect?abcdef123456&sslmode=require', true), 'https://api.example.com/••••••••?••••••••&sslmode=require')
+  assert.equal(
+    maskIntegrationFieldValue('https://hooks.slack.com/services/T000/B000/SECRET1234', true),
+    'http••••••••1234'
   )
   assert.equal(normalizeTelegramBotUsername('https://t.me/@EggySecurityBot?start=abc'), 'EggySecurityBot')
   assert.equal(buildOAuthCallbackUrl('https://eggy.sh///', 'google'), 'https://eggy.sh/auth/google/callback')
@@ -4805,9 +4855,12 @@ test('bootstrap-backoffice-owner.mjs enforces anti-SSRF Upstash validation, exec
         },
       }
     )
+    const escapedOverrideHash = "'scrypt\\$16384\\$8\\$1\\$explicitsalt01\\$explicithash01'"
     assert.ok(
-      readFileSync(join(bootDir, '.env'), 'utf8').includes(`BACKOFFICE_OWNER_PASSWORD_HASH=${explicitOverrideHash}`),
-      '--no-bootstrap-owner must synchronize an explicit BACKOFFICE_OWNER_PASSWORD_HASH override'
+      readFileSync(join(bootDir, '.env'), 'utf8').includes(
+        `BACKOFFICE_OWNER_PASSWORD_HASH=${escapedOverrideHash}`
+      ),
+      '--no-bootstrap-owner must synchronize an explicit BACKOFFICE_OWNER_PASSWORD_HASH override with dotenv-expand $-escaping'
     )
     await assert.rejects(
       () =>
@@ -5307,7 +5360,7 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
               actorEmail: string,
               actorRole?: string
             ) => Promise<{ staff: { id: string; email: string } }>
-            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>
+            removeStaffMember: (id: string, actorEmail: string, actorRole?: string) => Promise<void>; removeStaffPasskey: (p: { staffId: string; passkeyId: string }) => Promise<unknown[] | null>; ensureStaffStateHydrated: () => Promise<void>; listStaffRoster: () => Array<{ id: string; email: string; passkeysCount: number }>
           }
           const inviteRes = await sessMod.inviteStaffMember(
             {
@@ -5345,6 +5398,32 @@ test('verify-security.mjs and .githooks/pre-commit protect configured BACKOFFICE
           assert.equal(afterRemove.staff.some((s) => s.id === 'bo_staff_02'), false)
           assert.ok(afterRemove.removedStaffIds.includes('bo_staff_02'))
           assert.equal(Object.prototype.hasOwnProperty.call(afterRemove.webauthnPasskeys, 'bo_staff_02'), false)
+
+          const snapLegacyPk = JSON.parse(readFileSync(customStorePath, 'utf8')) as { staff: Array<{ id: string; passkeys: unknown[] }> }
+          snapLegacyPk.staff[0]!.passkeys = [{ id: 'pk_legacy_1', label: 'Legacy', createdAt: '2026-01-01T00:00:00.000Z', credentialId: 'cred_leg_1', publicKeySpkiBase64: 'abc', signCount: 1 }]
+          writeFileSync(customStorePath, JSON.stringify(snapLegacyPk), 'utf8')
+          await sessMod.ensureStaffStateHydrated()
+          assert.equal(sessMod.listStaffRoster().find((s) => s.id === 'bo_owner_01')?.passkeysCount, 1)
+          assert.deepEqual(await sessMod.removeStaffPasskey({ staffId: 'bo_owner_01', passkeyId: 'pk_legacy_1' }), [])
+          assert.equal(sessMod.listStaffRoster().find((s) => s.id === 'bo_owner_01')?.passkeysCount, 0)
+          assert.deepEqual(JSON.parse(readFileSync(customStorePath, 'utf8')).staff[0].passkeys, [])
+          const [prevFetch, prevRedisUrl, prevRedisTok, evalCalls] = [globalThis.fetch, process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN, [] as string[][]]
+          let mockRemovedIds: string[] = []
+          try {
+            process.env.UPSTASH_REDIS_REST_URL = 'https://unit-test.upstash.io'; process.env.UPSTASH_REDIS_REST_TOKEN = 'tok_unit_test'
+            globalThis.fetch = (async (input, init) => !String(input).endsWith('/pipeline')
+              ? (evalCalls.push(JSON.parse(String(init?.body ?? '[]')) as string[]), new Response(JSON.stringify({ result: '[]' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+              : new Response(JSON.stringify([{ result: ['bo_staff_9', JSON.stringify({ ...seedSupport, id: 'bo_staff_9', email: 'redis-staff@acme.example' })] }, { result: mockRemovedIds }, { result: [] }, { result: [] }, { result: null }, { result: [] }]), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch
+            for (const [rem, exp] of [[[], ['owner@acme.example', 'redis-staff@acme.example']], [['bo_owner_02', 'id_email:bo_owner_02:former@acme.example', 'email:former@acme.example'], ['owner@acme.example', 'redis-staff@acme.example']], [['bo_owner_02', 'id_email:bo_owner_02:owner@acme.example', 'email:owner@acme.example'], ['redis-staff@acme.example']], [['bo_owner_02'], ['redis-staff@acme.example']]] as const) {
+              mockRemovedIds = [...rem]; await sessMod.ensureStaffStateHydrated()
+              assert.deepEqual(sessMod.listStaffRoster().map((s) => s.email), [...exp])
+              if (rem.length === 0) { await sessMod.removeStaffPasskey({ staffId: 'bo_owner_01', passkeyId: 'pk_legacy_1' }); assert.equal(evalCalls[0]?.includes('bo_owner_01') && evalCalls[0]?.includes('owner@acme.example'), true) }
+            }
+          } finally {
+            globalThis.fetch = prevFetch
+            if (prevRedisUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL; else process.env.UPSTASH_REDIS_REST_URL = prevRedisUrl
+            if (prevRedisTok === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN; else process.env.UPSTASH_REDIS_REST_TOKEN = prevRedisTok
+          }
         } finally {
           if (prevStoreEnv === undefined) delete process.env.BACKOFFICE_STAFF_STORE_PATH
           else process.env.BACKOFFICE_STAFF_STORE_PATH = prevStoreEnv
@@ -5985,6 +6064,39 @@ test('Release v0.8.0 comprehensive behavioral coverage: vpn-access IPv4/IPv6/OAu
     ),
     '203.0.113.2'
   )
+  assert.equal(
+    vpnMod.extractTrustedBackofficeClientIp(
+      {
+        'cf-connecting-ip': '100.64.0.9',
+        'x-real-ip': '100.64.0.8',
+        'x-forwarded-for': '203.0.113.1, 203.0.113.44, 198.51.100.10',
+      },
+      { TRUST_CLOUDFLARE_PROXY: '1', TRUST_PROXY: '1', TRUSTED_PROXY_HOPS: '2' }
+    ),
+    '203.0.113.44'
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { host: 'localhost' } },
+      {
+        NODE_ENV: 'production',
+        BACKOFFICE_REQUIRE_VPN: '1',
+        BACKOFFICE_CHECK_LOCAL_VPN_INTERFACES: '1',
+      }
+    ).allowed,
+    false
+  )
+  assert.equal(
+    vpnMod.evaluateBackofficeVpnAccess(
+      { headers: { host: 'localhost.attacker.example' } },
+      {
+        NODE_ENV: 'development',
+        BACKOFFICE_REQUIRE_VPN: '1',
+        BACKOFFICE_CHECK_LOCAL_VPN_INTERFACES: '1',
+      }
+    ).allowed,
+    false
+  )
   assert.equal(typeof vpnMod.hasActiveLocalVpnTunnelInterface(['10.99.0.0/16']), 'boolean')
 
   assert.equal(
@@ -6300,4 +6412,345 @@ test('Release v0.8.0 comprehensive behavioral coverage: vpn-access IPv4/IPv6/OAu
   } finally {
     rmTmp(tmpRunner, { recursive: true, force: true })
   }
+})
+
+test('Turnstile empty-action fail-closed, Planet49 + Sec-GPC cookie defaults, bot-login comment guard, and truthful Backoffice privacy disclosure', async () => {
+  const { mkdtempSync, rmSync, writeFileSync, readFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const { pathToFileURL } = await import('node:url')
+  const { buildIntegrationsBlueprintTs } = await import('../src/blueprints/integrations-runtime.ts')
+  const { buildFullstackUiBlocksTsx } = await import('../src/blueprints/fullstack-ui-blocks.ts')
+  const { createDefaultUserConfiguration } = await import('../src/scaffolding.ts')
+  const { createGitopsGitHubClient } = await import('../src/github-client.ts')
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-core-12a-'))
+  const origFetch = globalThis.fetch
+  try {
+    const bpPath = join(tmpDir, 'integrations-bp.mts')
+    writeFileSync(bpPath, buildIntegrationsBlueprintTs(), 'utf8')
+    const bpMod = (await import(pathToFileURL(bpPath).href)) as {
+      verifyTurnstileChallenge: (
+        token: string | null | undefined,
+        remoteIp?: string,
+        expectedAction?: string,
+        env?: NodeJS.ProcessEnv
+      ) => Promise<boolean>
+      createCookieConsentPreferences: (input?: {
+        preferences?: boolean
+        analytics?: boolean
+        gpc?: boolean
+        headers?: Record<string, string | undefined> | null
+      }) => { preferences: boolean; analytics: boolean }
+      isGlobalPrivacyControlEnabled: (headers?: Record<string, string | undefined> | null) => boolean
+    }
+
+    const defaultConsent = bpMod.createCookieConsentPreferences()
+    assert.equal(defaultConsent.preferences, false)
+    assert.equal(defaultConsent.analytics, false)
+    assert.equal(bpMod.isGlobalPrivacyControlEnabled({ 'Sec-GPC': '1' }), true)
+    const gpcForced = bpMod.createCookieConsentPreferences({
+      preferences: true,
+      analytics: true,
+      headers: { 'Sec-GPC': '1' },
+    })
+    assert.equal(gpcForced.preferences, true)
+    assert.equal(gpcForced.analytics, false)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch
+    const missingActionVerdict = await bpMod.verifyTurnstileChallenge('tok_123', undefined, 'login', {
+      NODE_ENV: 'production',
+      TURNSTILE_SECRET_KEY: 'secret_key_for_unit_test',
+    })
+    assert.equal(missingActionVerdict, false)
+
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true, action: 'login' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch
+    const matchingActionVerdict = await bpMod.verifyTurnstileChallenge('tok_123', undefined, 'login', {
+      NODE_ENV: 'production',
+      TURNSTILE_SECRET_KEY: 'secret_key_for_unit_test',
+    })
+    assert.equal(matchingActionVerdict, true)
+
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify([
+          { id: 51, user: { type: 'Bot', login: '' }, body: '<!-- eggy-gitops:pr-check -->\nspoof' },
+          { id: 52, user: { type: 'Bot', login: 'eggyshbot[bot]' }, body: '<!-- eggy-gitops:pr-check -->\nvalid' },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as typeof fetch
+    const gh = createGitopsGitHubClient({ token: 'ghs_test', repository: 'acme/demo' })
+    const foundComment = await gh.findCommentWithMarker(1, '<!-- eggy-gitops:pr-check -->')
+    assert.equal(foundComment?.id, 52)
+  } finally {
+    globalThis.fetch = origFetch
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  const defaultCfg = createDefaultUserConfiguration('fullstack')
+  const cookieUiSrc = buildFullstackUiBlocksTsx({
+    repoName: 'acme-web',
+    owner: 'acme',
+    mainBranch: 'main',
+    devBranch: 'dev',
+    projectType: 'fullstack',
+    hasShadcn: true,
+    hasNextJs: true,
+    hasBackend: true,
+    auth: defaultCfg.auth!,
+    email: defaultCfg.email!,
+    monitoring: defaultCfg.monitoring!,
+    stack: defaultCfg.stack!,
+  })
+  assert.match(cookieUiSrc, /isBrowserGlobalPrivacyControlEnabled/)
+  assert.match(cookieUiSrc, /Sec-GPC Honored/)
+
+  const boPrivacySrc = readFileSync(
+    join(process.cwd(), 'templates', 'backoffice', 'app', 'privacy', 'page.tsx'),
+    'utf8'
+  )
+  assert.doesNotMatch(boPrivacySrc, /ISO country continuity/)
+  assert.match(boPrivacySrc, /BGP ASN continuity/)
+  assert.match(boPrivacySrc, /Meta WhatsApp Cloud API, Telegram Bot\/Gateway API, or SMS providers/)
+})
+
+test('Micro-PR 12B: sanitizeRelativeCallbackPath, non-destructive in-place PATCH on Vercel env conflict, and production-only secret isolation in provision-backoffice.mjs', async () => {
+  const { createServer } = await import('node:http')
+  const { execFile } = await import('node:child_process')
+  const { promisify } = await import('node:util')
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { tmpdir } = await import('node:os')
+  const execFileAsync = promisify(execFile)
+  const { sanitizeRelativeCallbackPath } = await import('../templates/backoffice/lib/site-config.ts')
+  const { upsertVercelEnvVarPrivate } = await import('../src/blueprints/secret-env-policy.ts')
+  const { buildBackofficeProvisionScriptMjs } = await import('../src/blueprints/backoffice-scaffold.ts')
+
+  assert.equal(sanitizeRelativeCallbackPath('/dashboard?tab=staff'), '/dashboard?tab=staff')
+  assert.equal(sanitizeRelativeCallbackPath('//evil.example/steal'), '/')
+  assert.equal(sanitizeRelativeCallbackPath('/\\evil.example/steal'), '/')
+  assert.equal(sanitizeRelativeCallbackPath('https://evil.example'), '/')
+  assert.equal(sanitizeRelativeCallbackPath('/ok\r\nSet-Cookie: bad=1'), '/')
+
+  // [S-04] Non-destructive in-place PATCH when reconcileExisting upgrades plain -> sensitive on exact target group
+  const preReconcileCalls: Array<{ method: string; url: string; body?: string }> = []
+  const inPlaceUpgrade = await upsertVercelEnvVarPrivate({
+    apiBase: 'http://127.0.0.1:4322',
+    token: 'tok_test',
+    projectRef: 'prj_demo',
+    key: 'WEBHOOK_SIGNING_SECRET',
+    value: 'super-secret-value-1234',
+    targets: ['production'],
+    reconcileExisting: true,
+    fetchFn: (async (input, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      preReconcileCalls.push({
+        method,
+        url: String(input),
+        body: typeof init?.body === 'string' ? init.body : undefined,
+      })
+      if (method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            envs: [{ id: 'env_exact_1', key: 'WEBHOOK_SIGNING_SECRET', type: 'plain', target: ['production'] }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (method === 'PATCH') {
+        return new Response(JSON.stringify({ id: 'env_exact_1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 500 })
+    }) as typeof fetch,
+  })
+  assert.equal(inPlaceUpgrade.ok, true)
+  assert.equal(preReconcileCalls.some((c) => c.method === 'DELETE'), false)
+  assert.equal(preReconcileCalls.some((c) => c.method === 'POST'), false)
+  const patchCall = preReconcileCalls.find((c) => c.method === 'PATCH')
+  assert.ok(patchCall && patchCall.url.endsWith('/env/env_exact_1'))
+  assert.deepEqual(JSON.parse(patchCall.body || '{}'), {
+    value: 'super-secret-value-1234',
+    type: 'sensitive',
+    target: ['production'],
+  })
+
+  // [S-04] Non-destructive in-place PATCH when POST returns HTTP 200 with body.failed ENV_CONFLICT under reconcileExisting
+  const postConflictCalls: Array<{ method: string; url: string }> = []
+  let getCount = 0
+  const bodyConflictUpgrade = await upsertVercelEnvVarPrivate({
+    apiBase: 'http://127.0.0.1:4323',
+    token: 'tok_test',
+    projectRef: 'prj_demo',
+    key: 'WEBHOOK_SIGNING_SECRET',
+    value: 'super-secret-value-5678',
+    targets: ['production'],
+    reconcileExisting: true,
+    fetchFn: (async (input, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      postConflictCalls.push({ method, url: String(input) })
+      if (method === 'GET') {
+        getCount += 1
+        return new Response(
+          JSON.stringify({
+            envs:
+              getCount === 1
+                ? []
+                : [{ id: 'env_race_1', key: 'WEBHOOK_SIGNING_SECRET', type: 'plain', target: ['production'] }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            created: [],
+            failed: [{ error: { code: 'ENV_CONFLICT', message: 'Conflict' } }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      if (method === 'PATCH') {
+        return new Response(JSON.stringify({ id: 'env_race_1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 500 })
+    }) as typeof fetch,
+  })
+  assert.equal(bodyConflictUpgrade.ok, true)
+  assert.equal(postConflictCalls.some((c) => c.method === 'DELETE'), false)
+  assert.ok(postConflictCalls.some((c) => c.method === 'PATCH' && c.url.endsWith('/env/env_race_1')))
+
+  // [S-03] provision-backoffice.mjs isolates owner/VPN secrets to ['production'] and skips loopback .env.local URL in production mode
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-prov-12b-'))
+  try {
+    mkdirSync(join(tmpDir, 'scripts'), { recursive: true })
+    const provPath = join(tmpDir, 'scripts', 'provision-backoffice.mjs')
+    writeFileSync(
+      provPath,
+      buildBackofficeProvisionScriptMjs({
+        brandName: 'Acme',
+        repoName: 'acme-ops',
+        backofficeOrigin: 'https://ops.acme.example',
+      }),
+      'utf8'
+    )
+    writeFileSync(
+      join(tmpDir, '.env.local'),
+      'NEXT_PUBLIC_BACKOFFICE_URL=http://localhost:3005\n',
+      'utf8'
+    )
+    const prodOut = await execFileAsync(
+      process.execPath,
+      [provPath, '--production', '--no-vercel', '--no-bootstrap-owner', '--email', 'owner@acme.example', '--json'],
+      {
+        cwd: tmpDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          BACKOFFICE_OWNER_PASSWORD_HASH: 'scrypt$16384$8$1$salthex$hashhex',
+          UPSTASH_REDIS_REST_URL: '',
+          UPSTASH_REDIS_REST_TOKEN: '',
+        },
+      }
+    )
+    const summary = JSON.parse(prodOut.stdout) as { ok: boolean; backofficeUrl: string }
+    assert.equal(summary.ok, true)
+    assert.equal(summary.backofficeUrl, 'https://ops.acme.example')
+    void createServer
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Micro-PR 13A1: popular multi-reviewer configs, preset-token reviewerProvider round-trip, and 10-bit payload overflow guard', async () => {
+  const { DEFAULT_COMMIT_AI_MODELS, REVIEWER_PROVIDERS, resolveReviewerGitHubAppSlug, resolveReviewerProviderFromInput, validateReviewerFeatureConfiguration } =
+    await import('../src/features-preset.ts')
+  const { createDefaultEggyCreatePresetState, getRegisteredEggyPresetTokenPayload } = await import('../src/presets/index.ts')
+
+  assert.deepEqual(REVIEWER_PROVIDERS, ['coderabbit', 'greptile', 'cursor', 'copilot', 'gemini', 'claude', 'none'])
+  assert.equal(DEFAULT_COMMIT_AI_MODELS.gemini, 'gemini-3.5-flash-lite')
+  assert.equal(resolveReviewerGitHubAppSlug('greptile'), 'greptile-apps')
+  assert.equal(resolveReviewerGitHubAppSlug('copilot'), 'copilot-pull-request-reviewer')
+  assert.equal(resolveReviewerProviderFromInput('gemini-code-assist[bot]'), 'gemini')
+  assert.throws(() => validateReviewerFeatureConfiguration({ provider: 'coderabbit', providers: ['coderabbit', 'none'] }), /cannot be combined/)
+
+  const baseCfg = createDefaultUserConfiguration('cli')
+  const greptileOut = generateAllConfigurationArtifacts({ ...baseCfg, reviewer: { provider: 'greptile', plan: 'free', reviewDrafts: false } })
+  assert.equal(greptileOut.some((f) => f.path === 'greptile.json'), true)
+  assert.equal(greptileOut.some((f) => f.path === '.coderabbit.yaml'), false)
+
+  const multiOut = generateAllConfigurationArtifacts({ ...baseCfg, reviewer: { provider: 'cursor', providers: ['cursor', 'gemini'], plan: 'free', reviewDrafts: false } })
+  assert.equal(multiOut.some((f) => f.path === '.cursor/BUGBOT.md'), true)
+  assert.equal(multiOut.some((f) => f.path === '.gemini/config.yaml'), true)
+
+  for (const prov of ['greptile', 'cursor', 'copilot', 'gemini', 'claude'] as const) {
+    const st = createDefaultEggyCreatePresetState()
+    st.thirdParties = { ...st.thirdParties!, coderabbit: false, reviewerProvider: prov }
+    const tok = encodeEggyCreatePresetToken(st)
+    assert.equal(decodeEggyCreatePresetToken(tok).thirdParties?.reviewerProvider, prov)
+    assert.equal(encodeEggyCreatePresetToken(decodeEggyCreatePresetToken(getRegisteredEggyPresetTokenPayload(tok)!)), tok)
+  }
+
+  const huge = createDefaultEggyCreatePresetState()
+  huge.governance = { ...huge.governance!, commitMessage: `feat: ${'a'.repeat(130)}`, commitDescription: 'x'.repeat(500), mainBranch: `prod-${'m'.repeat(45)}`, devBranch: `dev-${'d'.repeat(45)}`, releaseBranch: `rel-${'r'.repeat(40)}/v*`, hotfixBranch: `hot-${'h'.repeat(40)}/v*` }
+  huge.customLayers = { ...huge.customLayers, customProgrammingLanguages: Array.from({ length: 8 }, (_, i) => `Lang${i}_${'L'.repeat(20)}`) }
+  huge.domainConfig = { ...huge.domainConfig, additionalSubdomains: Array.from({ length: 8 }, (_, i) => `sub${i}-${'s'.repeat(20)}`) }
+  assert.throws(() => encodeEggyCreatePresetToken(huge), /exceeds maximum 1023-byte payload/)
+})
+
+test('Micro-PR 13C: customer backend/UI brand-neutrality, PSL bare-suffix rejection, desktop download fallback, and Backoffice sessionStorage handoff', async () => {
+  const { buildBackendVercelJsonContent, buildBackendCoolifyDockerfile, createDefaultBackendConfiguration } = await import('../src/backend-preset.ts')
+  const { deriveRegistrableRootDomain } = await import('../src/presets/index.ts')
+  const { buildDesktopDownloadRouteTsContent } = await import('../src/distribution/github-marketplace-workflows.ts')
+  const handoffMod = await import('../templates/backoffice/lib/owner-onboarding-handoff.ts')
+
+  const monoVercel = buildBackendVercelJsonContent({ ...createDefaultBackendConfiguration(), monorepo: true })
+  assert.match(monoVercel, /"api\/index\.ts"/)
+  assert.doesNotMatch(monoVercel, /turbo/)
+
+  const singleDocker = buildBackendCoolifyDockerfile({ ...createDefaultBackendConfiguration(), monorepo: false })
+  assert.doesNotMatch(singleDocker, /COPY packages/)
+  assert.match(singleDocker, /\["node", "dist\/main\.js"\]/)
+
+  const genVerifiers = generateAllConfigurationArtifacts(createDefaultUserConfiguration('fullstack'))
+  const genProdVerifier = genVerifiers.find((f) => f.path === 'scripts/verify-production-readiness.mjs')?.content ?? ''
+  const genBackendVerifier = genVerifiers.find((f) => f.path === 'scripts/verify-backend-architecture.mjs')?.content ?? ''
+  assert.doesNotMatch(genProdVerifier, /@eggy\//)
+  assert.doesNotMatch(genBackendVerifier, /@eggy\//)
+
+  assert.equal(deriveRegistrableRootDomain('co.uk'), '')
+  assert.equal(deriveRegistrableRootDomain('k12.ca.us'), '')
+  assert.equal(deriveRegistrableRootDomain('app.acme.co.uk'), 'acme.co.uk')
+
+  const dlRoute = buildDesktopDownloadRouteTsContent({ repoUrl: 'https://github.com/acme/desktop', desktopAppId: 'com.acme.desktop', targetOs: 'all', stableDownloadUrl: '' })
+  assert.match(dlRoute, /if \(!rawStable\) return GITHUB_RELEASES_LATEST_URL/)
+
+  const fsCfg = createDefaultUserConfiguration('fullstack')
+  const fsFiles = generateAllConfigurationArtifacts(fsCfg)
+  const fsEnv = fsFiles.find((f) => f.path === '.env.example')?.content ?? ''
+  assert.doesNotMatch(fsEnv, /OIDC_AUDIENCE=/)
+  assert.match(generateAllConfigurationArtifacts({ ...fsCfg, projectType: 'github-app' }).find((f) => f.path === '.env.example')?.content ?? '', /OIDC_AUDIENCE=/)
+  const fsUi = fsFiles.find((f) => f.path === 'eggy/scaffolding/fullstack-ui-blocks.tsx')?.content ?? ''
+  assert.match(fsUi, /landingHref = "\/"/)
+  assert.doesNotMatch(fsUi, /landingHref = "\/surface\?to=landing"/)
+  assert.match(fsUi, /docsUrl = null/)
+
+  const parsedHash = handoffMod.parseOwnerSetupLocationHash('#bo_setup=1&email=owner%40acme.example&pw=TempPass1234!')
+  assert.deepEqual(parsedHash, { email: 'owner@acme.example', tempPassword: 'TempPass1234!' })
+
+  const { renderQrCodeSvg } = await import('../src/qr-svg.ts')
+  assert.match(renderQrCodeSvg('otpauth://totp/Eggy:owner@acme.example?secret=JBSWY3DPEHPK3PXP', { pixelSize: 160, marginModules: 2 }), /width="160" height="160"/)
 })

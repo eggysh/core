@@ -127,6 +127,7 @@ async function runPreviewScript(
       return fetchImpl(url, init)
     },
     AbortSignal,
+    URL,
     setTimeout: (fn: () => void) => { fn(); return 0 },
     JSON,
     Array,
@@ -159,6 +160,7 @@ test('Vercel preview workflow retries comment API calls and fails closed instead
   assert.equal(lookupTimeout.stdout, '')
   assert.match(lookupTimeout.stderr.join('\n'), /PR preview comment lookup failed \(TimeoutError\)/)
 
+  const trustedBotUser = { login: 'github-actions[bot]', type: 'Bot' }
   let attempt = 0
   const flaky = async () => {
     attempt += 1
@@ -166,12 +168,37 @@ test('Vercel preview workflow retries comment API calls and fails closed instead
     return {
       ok: true,
       status: 200,
-      json: async () => [{ id: 1, body: '<!-- eggy-vercel-preview:pr-7 -->\n<!-- eggy-vercel-preview-url:https://app-abc.vercel.app -->' }],
+      json: async () => [
+        {
+          id: 99,
+          user: { login: 'mallory', type: 'User' },
+          body: '<!-- eggy-vercel-preview:pr-7 -->\n<!-- eggy-vercel-preview-url:https://prod-victim.vercel.app -->',
+        },
+        {
+          id: 1,
+          user: trustedBotUser,
+          body: '<!-- eggy-vercel-preview:pr-7 -->\n<!-- eggy-vercel-preview-url:https://app-abc.vercel.app -->',
+        },
+      ],
     }
   }
   const lookupRetry = await runPreviewScript(lookup, env, flaky)
   assert.equal(lookupRetry.exitCode, null)
   assert.equal(lookupRetry.stdout, 'https://app-abc.vercel.app')
+
+  const spoofedOnly = await runPreviewScript(lookup, env, async () => ({
+    ok: true,
+    status: 200,
+    json: async () => [
+      {
+        id: 2,
+        user: { login: 'mallory', type: 'User' },
+        body: '<!-- eggy-vercel-preview:pr-7 -->\n<!-- eggy-vercel-preview-url:https://prod-victim.vercel.app -->',
+      },
+    ],
+  }))
+  assert.equal(spoofedOnly.exitCode, null)
+  assert.equal(spoofedOnly.stdout, '')
 
   const forbidden = await runPreviewScript(lookup, env, async () => ({ ok: false, status: 403, json: async () => [] }))
   assert.equal(forbidden.exitCode, 1)
@@ -180,7 +207,7 @@ test('Vercel preview workflow retries comment API calls and fails closed instead
   const closedFail = await runPreviewScript(closed, env, async (_url, init) =>
     init.method === 'PATCH'
       ? { ok: false, status: 502, json: async () => ({}) }
-      : { ok: true, status: 200, json: async () => [{ id: 9, body: '<!-- eggy-vercel-preview:pr-7 -->' }] }
+      : { ok: true, status: 200, json: async () => [{ id: 9, user: trustedBotUser, body: '<!-- eggy-vercel-preview:pr-7 -->' }] }
   )
   assert.equal(closedFail.exitCode, 1)
   assert.match(closedFail.stderr.join('\n'), /teardown comment update failed \(HTTP 502\)/)
@@ -198,7 +225,7 @@ test('Vercel preview workflow retries comment API calls and fails closed instead
   const updateOk = await runPreviewScript(update, updateEnv, async (_url, init) =>
     init.method === 'PATCH'
       ? { ok: true, status: 200, json: async () => ({}) }
-      : { ok: true, status: 200, json: async () => [{ id: 3, body: '<!-- eggy-vercel-preview:pr-7 -->' }] }
+      : { ok: true, status: 200, json: async () => [{ id: 3, user: trustedBotUser, body: '<!-- eggy-vercel-preview:pr-7 -->' }] }
   )
   assert.equal(updateOk.exitCode, null)
   assert.ok(updateOk.calls.some((c) => c.init.method === 'PATCH' && c.url.endsWith('/issues/comments/3')))

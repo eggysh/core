@@ -27,6 +27,7 @@ import {
   createDefaultStackFeatureConfiguration,
   createDefaultTesterFeatureConfiguration,
   resolveReviewerGitHubAppSlug,
+  resolveReviewerProviderFromInput,
   validateAuthFeatureConfiguration,
   validateEmailFeatureConfiguration,
   validateMergerFeatureConfiguration,
@@ -301,14 +302,14 @@ for (const [docPath, marker] of [
   ["AGENTS.md", "eggy commit"],
   ["eggy/GITFLOW_STRICT.md", "eggy commit"],
   ["eggy/AI_AUTOPILOT.md", "eggy commit"],
-  ["CLAUDE.md", "@eggy/GITFLOW_STRICT.md"],
-  ["CLAUDE.md", "@eggy/PRODUCTION_READINESS.md"],
-  ["CLAUDE.md", "@eggy/SECRET_ENV_POLICY.md"],
-  ["CLAUDE.md", "@eggy/AI_AUTOPILOT.md"],
-  ["GEMINI.md", "@eggy/GITFLOW_STRICT.md"],
-  ["GEMINI.md", "@eggy/PRODUCTION_READINESS.md"],
-  ["GEMINI.md", "@eggy/SECRET_ENV_POLICY.md"],
-  ["GEMINI.md", "@eggy/AI_AUTOPILOT.md"],
+  ["CLAUDE.md", "eggy/GITFLOW_STRICT.md"],
+  ["CLAUDE.md", "eggy/PRODUCTION_READINESS.md"],
+  ["CLAUDE.md", "eggy/SECRET_ENV_POLICY.md"],
+  ["CLAUDE.md", "eggy/AI_AUTOPILOT.md"],
+  ["GEMINI.md", "eggy/GITFLOW_STRICT.md"],
+  ["GEMINI.md", "eggy/PRODUCTION_READINESS.md"],
+  ["GEMINI.md", "eggy/SECRET_ENV_POLICY.md"],
+  ["GEMINI.md", "eggy/AI_AUTOPILOT.md"],
   [".github/copilot-instructions.md", "eggy/GITFLOW_STRICT.md"],
   [".github/copilot-instructions.md", "eggy/PRODUCTION_READINESS.md"],
   [".github/copilot-instructions.md", "eggy/SECRET_ENV_POLICY.md"],
@@ -886,10 +887,7 @@ export function buildEggyJsonContent(cfg: EggyUserConfiguration): string {
   }
   const validReviewer = validateReviewerFeatureConfiguration(
     cfg.reviewer ?? {
-      provider:
-        cfg.botReviewer.trim().toLowerCase() === 'none' || !cfg.botReviewer.trim()
-          ? 'none'
-          : 'coderabbit'
+      provider: resolveReviewerProviderFromInput(cfg.botReviewer)
     }
   )
   const resolvedBotSlug =
