@@ -54,6 +54,7 @@ import * as presetsIndex from '../../src/presets/index.ts'
 import * as presetCatalogs from '../../src/presets/preset-catalogs.ts'
 import * as presetStateAndMatrix from '../../src/presets/preset-state-and-matrix.ts'
 import * as presetTokenCodec from '../../src/presets/preset-token-codec.ts'
+import * as presetTokenLegacyDecoders from '../../src/presets/preset-token-legacy-decoders.ts'
 import * as publicSuffixList from '../../src/presets/public-suffix-list.ts'
 import * as qrSvg from '../../src/qr-svg.ts'
 import * as saasTypes from '../../src/saas-types.ts'
@@ -110,6 +111,7 @@ const DIRECTLY_TESTED_MODULES: Record<string, unknown> = {
   'presets/preset-catalogs.ts': presetCatalogs,
   'presets/preset-state-and-matrix.ts': presetStateAndMatrix,
   'presets/preset-token-codec.ts': presetTokenCodec,
+  'presets/preset-token-legacy-decoders.ts': presetTokenLegacyDecoders,
   'presets/public-suffix-list.ts': publicSuffixList,
   'qr-svg.ts': qrSvg,
   'saas-types.ts': saasTypes,
