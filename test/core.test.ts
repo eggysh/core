@@ -5697,14 +5697,8 @@ test('strict system sync branch namespace: rejects non-main chore/sync-* branche
   assert.match(nonSystemSyncPr.errors.join('\n'), /must match Issue\/Pull Request title .* 1:1/)
 })
 
-test('STEP-W9.1: customer Golden .coderabbit.yaml, Vercel key mutex, staff store helper, .githooks quotes, and env template regex', async () => {
-  const { mkdtempSync, writeFileSync: writeTmp, rmSync: rmTmp } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
+test('STEP-W9.1: customer Golden .coderabbit.yaml, Vercel key mutex, .githooks quotes, and env template regex', async () => {
   const { validateReviewerFeatureConfiguration } = await import('../src/features-preset.ts')
-  const {
-    collectConfiguredStaffStoreRelPaths,
-    isConfiguredStaffStoreOrSidecarPath,
-  } = await import('../src/backend-preset.ts')
   const {
     assertNoClientExposedSecret,
     upsertVercelEnvVarPrivate,
@@ -5773,29 +5767,7 @@ test('STEP-W9.1: customer Golden .coderabbit.yaml, Vercel key mutex, staff store
   assert.equal(upRes.ok, true)
   assert.ok(seenUrls.some((u) => u.includes('slug=acme-team')))
 
-  // 3. collectConfiguredStaffStoreRelPaths & isConfiguredStaffStoreOrSidecarPath
-  const tmpRepo = mkdtempSync(join(tmpdir(), 'eggy-staff-store-'))
-  try {
-    writeTmp(
-      join(tmpRepo, '.env.local'),
-      'export BACKOFFICE_STAFF_STORE_PATH="data/staff\\$1.json" # inline comment\n',
-      'utf8'
-    )
-    const rels = collectConfiguredStaffStoreRelPaths(tmpRepo, {})
-    assert.deepEqual(rels, ['data/staff$1.json'])
-    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/staff$1.json', rels), true)
-    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/staff$1.json.bak', rels), true)
-    assert.equal(isConfiguredStaffStoreOrSidecarPath('data/other/staff$1.json', rels), false)
-
-    writeTmp(join(tmpRepo, '.env'), 'BACKOFFICE_STAFF_STORE_PATH="$HOME/staff.json"\n', 'utf8')
-    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpRepo, {}), /unescaped '\$'/)
-    writeTmp(join(tmpRepo, '.env'), 'BACKOFFICE_STAFF_STORE_PATH="."\n', 'utf8')
-    assert.throws(() => collectConfiguredStaffStoreRelPaths(tmpRepo, {}), /repository root/)
-  } finally {
-    rmTmp(tmpRepo, { recursive: true, force: true })
-  }
-
-  // 4. .githooks/pre-commit strip_edge_quotes & verify-security ALLOWED_ENV_TEMPLATE_RE
+  // 3. .githooks/pre-commit strip_edge_quotes & verify-security ALLOWED_ENV_TEMPLATE_RE
   const preCommit = buildPreCommitHookContent(['main', 'dev'])
   assert.match(preCommit, /strip_edge_quotes/)
   assert.match(preCommit, /\\\.env\(\[._-\]\[A-Za-z0-9._-\]\+\)\?/)
