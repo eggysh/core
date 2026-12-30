@@ -17,8 +17,8 @@ This repository follows Eggy's automated GitFlow branch and release workflow enf
 1. **Open an Issue** ([.github/ISSUE_TEMPLATE.md](./.github/ISSUE_TEMPLATE.md)):
    - Work issue: `<type>: <summary>` (e.g., `chore: update md files`, `feat: add cloud tag signer`) — automatically creates `<type>/<slug>` from `dev`.
    - Release issue: `release: v<major>.<minor>.<patch>` (strictly greater than the latest existing release, created via `eggy release`).
-2. **Verify Locally (5 Strict Mandatory Eggy Task Rules)**:
-   Every task must maintain **100% unit test coverage (zero untested code)** plus integration and E2E tests, update `README.md` when user-facing/documented behavior changes, pass ESLint (`--max-warnings=0`), and pass zero-risk security checks:
+2. **Verify Locally (5 Smart Engineering & Security Rules)**:
+   Every task must add/update real behavioral tests (unit, integration, and E2E tests executing runtime logic), update `README.md` only when public contracts change, pass ESLint (`--max-warnings=0`) & strict unused-vars, and pass zero-risk security checks:
    ```sh
    pnpm install
    pnpm verify

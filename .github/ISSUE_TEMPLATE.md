@@ -27,10 +27,10 @@ MANDATORY ISSUE RULES:
 
 - [ ]
 
-## Mandatory Eggy Task Checklist (Strict Definition of Done)
+## Mandatory Eggy Task Checklist (5 Smart Engineering & Security Rules)
 
-- [ ] **1. Zero-Untested-Code Automated Tests:** Add or update unit tests (100% module coverage), plus integration, component, and E2E tests as applicable.
-- [ ] **2. `README.md` Synchronized:** Update `README.md` whenever this task relates to documented behavior or affects repository users/readers.
-- [ ] **3. All Test Suites Executed (100% Pass):** Run `pnpm test` (`test:unit`, `test:integration`, `test:e2e`) at the end of the task.
-- [ ] **4. Code Lint Executed (`eslint` Default):** Run `pnpm lint` (`eslint --max-warnings=0`) with zero errors and zero warnings.
-- [ ] **5. Zero-Risk Security Check Executed:** Run `pnpm check:security` (`scripts/verify-security.mjs` + `scripts/verify-production-readiness.mjs`) with zero security risks.
+- [ ] **1. Real Behavioral Tests:** Add or update behavioral unit, integration, component, or E2E tests executing runtime logic (zero fake import-scanner tests).
+- [ ] **2. Public-Contract `README.md` Update:** Update `README.md` only when public commands, flags, env vars, or external API contracts change.
+- [ ] **3. Two-Speed Verification (100% Pass):** Run `pnpm verify:fast` during local iterations and full `pnpm verify` (`pnpm test`) before push/release.
+- [ ] **4. Code Lint & Strict Unused-Vars (`eslint` Default):** Pass `pnpm lint` (`eslint --max-warnings=0`) and TypeScript unused-locals/parameters checks.
+- [ ] **5. Zero-Risk Security Check:** Pass `pnpm check:security` (`scripts/verify-security.mjs` + `scripts/verify-production-readiness.mjs`) with zero risks.

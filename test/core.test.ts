@@ -1977,7 +1977,7 @@ test('EGGY_DOCS_DOMAINS, stage-aware docs URL resolvers, and 3-pane Docs UI desi
   assert.match(fullstackMd, /Zero Env Badges in Headers/)
   assert.match(fullstackMd, /Zero Double Naming in Dashboard Header Left/)
   assert.match(fullstackMd, /Mandatory Collapsed-by-Default Right Activity Sidebar/)
-  assert.match(agentsMd, /default-collapsed `defaultOpen=\{false\}` Right Activity Sidebar/)
+  assert.match(agentsMd, /top-left Brand click navigating to `\/`/)
 })
 
 test('@eggysh/core pure Node 24 Ed25519 SSHSIG cloud tag signer & Smart-HTTP push', async () => {
@@ -2693,7 +2693,7 @@ test('backoffice SSoT scaffold generates VPN-gated apps/backoffice with Passkey-
   }
 })
 
-test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, overflow guard, & scaffolded .md specs', () => {
+test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, overflow guard, & scaffolded .md specs', async () => {
   assert.equal(EGGY_MANDATORY_TASK_RULES.length, 5)
   assert.deepEqual(
     EGGY_MANDATORY_TASK_RULES.map((r) => r.id),
@@ -2773,7 +2773,7 @@ test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, o
     devBranch: 'dev',
     hotfixBranch: 'hotfix/v*',
   })
-  assert.match(standaloneGitflow, /5 Strict Mandatory (?:Eggy )?Task Rules/i)
+  assert.match(standaloneGitflow, /5 (?:Smart Engineering & Security|Strict Mandatory (?:Eggy )?Task) Rules/i)
   const standaloneAutopilot = buildEggyAiAutopilotMarkdown({
     repoName: 'demo-app',
     owner: 'acme',
@@ -2789,7 +2789,7 @@ test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, o
     stack: cfg.stack!,
   })
   assert.match(standaloneAutopilot, /pnpm lint/)
-  assert.match(standaloneAutopilot, /5 Strict Mandatory Task Rules/i)
+  assert.match(standaloneAutopilot, /5 (?:Smart Engineering & Security|Strict Mandatory Task) Rules/i)
   const standaloneReadme = buildEggyDirectoryReadme({
     repoName: 'demo-app',
     owner: 'acme',
@@ -2804,7 +2804,25 @@ test('Eggy 5 Strict Mandatory Task Rules: SSoT checklist builder, idempotency, o
     monitoring: cfg.monitoring!,
     stack: cfg.stack!,
   })
-  assert.match(standaloneReadme, /5 Strict Mandatory Task Rules/i)
+  assert.match(standaloneReadme, /5 (?:Smart Engineering & Security|Strict Mandatory Task) Rules/i)
+
+  const claudeMd = artifacts.find((f) => f.path === 'CLAUDE.md')?.content ?? ''
+  const geminiMd = artifacts.find((f) => f.path === 'GEMINI.md')?.content ?? ''
+  const prePushHook = artifacts.find((f) => f.path === '.githooks/pre-push')?.content ?? ''
+  assert.equal(claudeMd.includes('@eggy/'), false)
+  assert.equal(geminiMd.includes('@eggy/'), false)
+  assert.match(prePushHook, /refs\/tags\/v\[0-9\]\*\.\[0-9\]\*\|refs\/tags\/v\[0-9\]\*\)/)
+  const { spawnSync } = await import('node:child_process')
+  const floatTagRes = spawnSync('/bin/sh', ['-c', prePushHook], {
+    input: 'refs/tags/v0 1111111111111111111111111111111111111111 refs/tags/v0 0000000000000000000000000000000000000000\n',
+    encoding: 'utf8',
+  })
+  assert.equal(floatTagRes.status, 1)
+  const workBranchRes = spawnSync('/bin/sh', ['-c', prePushHook], {
+    input: 'refs/heads/feat/demo 1111111111111111111111111111111111111111 refs/heads/feat/demo 0000000000000000000000000000000000000000\n',
+    encoding: 'utf8',
+  })
+  assert.equal(workBranchRes.status, 0)
 })
 
 test('@eggysh/core legal scaffolding fidelity: stampEggyGeneratedFileHeader & renderSpdxLicenseContent', async () => {
