@@ -153,6 +153,39 @@ test('3-signal UniversalReviewerAdapter evaluates COMMENTED bots, anti-spoofing,
   })
   assert.equal(headBShaReferencedDone.outcome, 'passed')
 
+  // Fail-closed trigger trust: third-party NONE bots or missing authorAssociation without isTrustedTrigger===true never count as triggers
+  const noneBotTriggerIgnored = evaluateUniversalPrReviewGate({
+    providers: ['gemini'],
+    headSha: headB,
+    comments: [
+      { author: { login: 'random-bot[bot]', type: 'Bot' }, authorAssociation: 'NONE', createdAt: '2026-12-31T00:07:00Z', body: `/gemini review\n<!-- eggy-push-review:${headB} -->` },
+      { author: { login: 'gemini-code-assist[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:08:00Z', body: 'Review complete: no issues found.' },
+    ],
+  })
+  assert.equal(noneBotTriggerIgnored.outcome, 'pending')
+
+  const unattributedTriggerIgnored = evaluateUniversalPrReviewGate({
+    providers: ['gemini'],
+    headSha: headB,
+    comments: [
+      { author: { login: 'unknown-actor', type: 'User' }, createdAt: '2026-12-31T00:07:00Z', body: `/gemini review\n<!-- eggy-push-review:${headB} -->` },
+      { author: { login: 'gemini-code-assist[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:08:00Z', body: 'Review complete: no issues found.' },
+    ],
+  })
+  assert.equal(unattributedTriggerIgnored.outcome, 'pending')
+
+  const ownerTriggerPreservesMajorDespiteLaterNoneBot = evaluateUniversalPrReviewGate({
+    providers: ['gemini'],
+    headSha: headB,
+    checkRuns: [{ name: 'Gemini Code Assist', appSlug: 'gemini-code-assist', headSha: headB, status: 'completed', conclusion: 'success' }],
+    comments: [
+      { author: { login: 'maintainer', type: 'User' }, authorAssociation: 'OWNER', createdAt: '2026-12-31T00:01:00Z', body: `/gemini review\n<!-- eggy-push-review:${headB} -->` },
+      { author: { login: 'gemini-code-assist[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:02:00Z', body: 'Review summary: 🟠 Major issue found' },
+      { author: { login: 'spoof-bot[bot]', type: 'Bot' }, authorAssociation: 'NONE', createdAt: '2026-12-31T00:03:00Z', body: `<!-- eggy-push-review:${headB} -->` },
+    ],
+  })
+  assert.equal(ownerTriggerPreservesMajorDespiteLaterNoneBot.outcome, 'changes_requested')
+
   const failedCheckAndCrit = evaluateUniversalPrReviewGate({
     providers: ['coderabbit'],
     checkRuns: [{ name: 'CodeRabbit', status: 'completed', conclusion: 'failure' }],
