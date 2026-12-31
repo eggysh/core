@@ -5749,13 +5749,13 @@ test('STEP-015 unified SSoT helpers: CliError inheritance, validateProjectTypeIn
   assert.equal(parseSurfacesCsv('landing,backoffice').dashboard, false)
 })
 
-test('strict system sync branch namespace: rejects non-main chore/sync-* branches and pins gitops v0.5.7', async () => {
+test('strict system sync branch namespace: rejects non-main chore/sync-* branches and pins gitops v0.5.8', async () => {
   const { isSystemMainToDevSyncBranch, validatePullRequest } = await import('../src/gitops.ts')
   const { PUBLISHED_ACTION_REFS } = await import('../src/scaffolding/action-pins-and-config.ts')
 
   assert.equal(
     PUBLISHED_ACTION_REFS.eggyshGitops,
-    'eggysh/gitops@a9af374888f36c26d101409d7e481c197dab7cdc # v0.5.7'
+    'eggysh/gitops@1a4adf7bddc958de5c9b4945b8fcf40de97064f1 # v0.5.8'
   )
   assert.equal(isSystemMainToDevSyncBranch('chore/sync-main-v0-7-2', 'main'), true)
   assert.equal(isSystemMainToDevSyncBranch('chore/sync-trunk-v1-0-0', 'trunk'), true)
