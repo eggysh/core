@@ -89,15 +89,102 @@ test('3-signal UniversalReviewerAdapter evaluates COMMENTED bots, anti-spoofing,
   assert.equal(evaluateUniversalPrReviewGate({ providers: ['coderabbit'], checkRuns: [{ name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'in_progress', conclusion: null }, { name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'completed', conclusion: 'success' }] }).outcome, 'pending')
   assert.equal(evaluateUniversalPrReviewGate({ providers: ['coderabbit'], checkRuns: [{ name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'completed', conclusion: 'failure' }, { name: 'CodeRabbit', appSlug: 'coderabbitai', status: 'completed', conclusion: 'success' }] }).outcome, 'changes_requested')
 
-  // Actionable Critical/Major findings inside COMMENTED review body or completed bot comment block the gate
+  // Actionable Critical/Major findings inside COMMENTED review body or completed current-head bot comment block the gate
   const bodyMajorBlocked = evaluateUniversalPrReviewGate({
     providers: ['coderabbit'], headSha: 'head2',
     reviews: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, state: 'COMMENTED', commitId: 'head2', submittedAt: '2026-12-31T00:06:00Z', body: '🔴 Critical: SQLi outside diff' }],
-    comments: [{ author: { login: 'coderabbitai[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:06:00Z', body: 'Review summary: 🟠 Major issue outside diff' }],
+    comments: [
+      { author: { login: 'maintainer', type: 'User' }, authorAssociation: 'OWNER', createdAt: '2026-12-31T00:05:30Z', body: '@coderabbitai review\n<!-- eggy-push-review:head2 -->' },
+      { author: { login: 'coderabbitai[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:06:00Z', body: 'Review summary: 🟠 Major issue outside diff' },
+    ],
   })
   assert.equal(bodyMajorBlocked.outcome, 'changes_requested')
   assert.equal(bodyMajorBlocked.blockingFindings[0]?.severity, 'critical')
-  assert.equal(bodyMajorBlocked.blockingFindings[1]?.threadId, 'comment-body:coderabbit:0')
+  assert.equal(bodyMajorBlocked.blockingFindings[1]?.threadId, 'comment-body:coderabbit:1')
+
+  // HTML <img alt="Major|Critical|Minor|Trivial"> severity markers are preserved (never downgraded to minor)
+  assert.equal(classifyReviewerFindingSeverity('coderabbit', '<img alt="Major" src="https://example.com/major.svg"> Incorrect return value').blocking, true)
+  assert.equal(classifyReviewerFindingSeverity('coderabbit', '<img alt="Critical" src="https://example.com/crit.svg"> RCE vector').severity, 'critical')
+  assert.equal(classifyReviewerFindingSeverity('coderabbit', '<img alt="Minor" src="https://example.com/minor.svg"> Rename local').blocking, false)
+  assert.equal(classifyReviewerFindingSeverity('coderabbit', '<img alt="Nitpick" src="https://example.com/nit.svg"> Formatting').severity, 'trivial')
+
+  // Draft-phase skipped or pre-readyAfterIso check runs never satisfy post-Ready completion
+  const staleDraftSkip = evaluateUniversalPrReviewGate({
+    providers: ['coderabbit'],
+    headSha: 'abc1234567890abcdef1234567890abcdef12345',
+    readyAfterIso: '2026-12-31T00:10:00Z',
+    checkRuns: [
+      { id: 1, name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'abc1234567890abcdef1234567890abcdef12345', completedAt: '2026-12-31T00:05:00Z', status: 'completed', conclusion: 'skipped' },
+      { id: 2, name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'abc1234567890abcdef1234567890abcdef12345', completedAt: '2026-12-31T00:08:00Z', status: 'completed', conclusion: 'success' },
+      { id: 3, name: 'CodeRabbit', appSlug: 'coderabbitai', headSha: 'abc1234567890abcdef1234567890abcdef12345', completedAt: '2026-12-31T00:11:00Z', status: 'completed', conclusion: 'skipped' },
+    ],
+  })
+  assert.equal(staleDraftSkip.outcome, 'pending')
+
+  // Stale PR-wide bot comment from head A does NOT complete head B; post-trigger or SHA-referenced comment DOES complete head B
+  const headB = 'b222222222222222222222222222222222222222'
+  const staleHeadAComment = evaluateUniversalPrReviewGate({
+    providers: ['gemini'],
+    headSha: headB,
+    comments: [
+      { author: { login: 'maintainer', type: 'User' }, authorAssociation: 'OWNER', createdAt: '2026-12-31T00:01:00Z', body: '/gemini review\n<!-- eggy-push-review:a111111111111111111111111111111111111111 -->' },
+      { author: { login: 'gemini-code-assist[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:02:00Z', body: 'Review complete: no issues found.' },
+      { author: { login: 'stranger', type: 'User' }, authorAssociation: 'NONE', isTrustedTrigger: false, createdAt: '2026-12-31T00:03:00Z', body: `/gemini review\n<!-- eggy-push-review:${headB} -->` },
+    ],
+  })
+  assert.equal(staleHeadAComment.outcome, 'pending')
+
+  const headBTriggeredDone = evaluateUniversalPrReviewGate({
+    providers: ['gemini'],
+    headSha: headB,
+    comments: [
+      { author: { login: 'maintainer', type: 'User' }, isTrustedTrigger: true, createdAt: '2026-12-31T00:04:00Z', body: `/gemini review\n<!-- eggy-watch-review:${headB} -->` },
+      { author: { login: 'gemini-code-assist[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:05:00Z', body: 'Review complete: no issues found.' },
+    ],
+  })
+  assert.equal(headBTriggeredDone.outcome, 'passed')
+
+  const headBShaReferencedDone = evaluateUniversalPrReviewGate({
+    providers: ['claude'],
+    headSha: headB,
+    comments: [
+      { author: { login: 'claude[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:06:00Z', body: 'Review complete for b222222: no issues found.' },
+    ],
+  })
+  assert.equal(headBShaReferencedDone.outcome, 'passed')
+
+  // Fail-closed trigger trust: third-party NONE bots or missing authorAssociation without isTrustedTrigger===true never count as triggers
+  const noneBotTriggerIgnored = evaluateUniversalPrReviewGate({
+    providers: ['gemini'],
+    headSha: headB,
+    comments: [
+      { author: { login: 'random-bot[bot]', type: 'Bot' }, authorAssociation: 'NONE', createdAt: '2026-12-31T00:07:00Z', body: `/gemini review\n<!-- eggy-push-review:${headB} -->` },
+      { author: { login: 'gemini-code-assist[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:08:00Z', body: 'Review complete: no issues found.' },
+    ],
+  })
+  assert.equal(noneBotTriggerIgnored.outcome, 'pending')
+
+  const unattributedTriggerIgnored = evaluateUniversalPrReviewGate({
+    providers: ['gemini'],
+    headSha: headB,
+    comments: [
+      { author: { login: 'unknown-actor', type: 'User' }, createdAt: '2026-12-31T00:07:00Z', body: `/gemini review\n<!-- eggy-push-review:${headB} -->` },
+      { author: { login: 'gemini-code-assist[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:08:00Z', body: 'Review complete: no issues found.' },
+    ],
+  })
+  assert.equal(unattributedTriggerIgnored.outcome, 'pending')
+
+  const ownerTriggerPreservesMajorDespiteLaterNoneBot = evaluateUniversalPrReviewGate({
+    providers: ['gemini'],
+    headSha: headB,
+    checkRuns: [{ name: 'Gemini Code Assist', appSlug: 'gemini-code-assist', headSha: headB, status: 'completed', conclusion: 'success' }],
+    comments: [
+      { author: { login: 'maintainer', type: 'User' }, authorAssociation: 'OWNER', createdAt: '2026-12-31T00:01:00Z', body: `/gemini review\n<!-- eggy-push-review:${headB} -->` },
+      { author: { login: 'gemini-code-assist[bot]', type: 'Bot' }, createdAt: '2026-12-31T00:02:00Z', body: 'Review summary: 🟠 Major issue found' },
+      { author: { login: 'spoof-bot[bot]', type: 'Bot' }, authorAssociation: 'NONE', createdAt: '2026-12-31T00:03:00Z', body: `<!-- eggy-push-review:${headB} -->` },
+    ],
+  })
+  assert.equal(ownerTriggerPreservesMajorDespiteLaterNoneBot.outcome, 'changes_requested')
 
   const failedCheckAndCrit = evaluateUniversalPrReviewGate({
     providers: ['coderabbit'],
