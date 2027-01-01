@@ -178,6 +178,12 @@ test('PR-C2: emitted integrations blueprint blocks canonical IPv6/IPv4 SSRF bypa
       false
     )
     assert.equal(
+      await mod.captureSentryException(new Error('boom'), {
+        env: { SENTRY_DSN: 'https://pub,sentry_client=evil@o1.ingest.sentry.io/42' },
+      }),
+      false
+    )
+    assert.equal(
       await mod.trackPostHogZeroPiiEvent('u1', 'signup', {}, {
         POSTHOG_PROJECT_API_KEY: 'phc_test',
         POSTHOG_HOST: 'https://[fe90::1]',
@@ -442,6 +448,7 @@ test('PR-C2: Backoffice templates enforce noImplicitAny, VPN + stream-bounded fe
   assert.match(feedbackRoute, /evaluateBackofficeVpnAccessAsync/)
   assert.match(feedbackRoute, /extractTrustedBackofficeClientIp/)
   assert.match(feedbackRoute, /readBoundedRequestText\(request,\s*MAX_FEEDBACK_BYTES\)/)
+  assert.match(feedbackRoute, /typeof parsed !== 'object' \|\| Array\.isArray\(parsed\)/)
   assert.doesNotMatch(feedbackRoute, /x-forwarded-for'\)\?\.split/)
 
   const sliceRoute = readFileSync(
@@ -450,6 +457,7 @@ test('PR-C2: Backoffice templates enforce noImplicitAny, VPN + stream-bounded fe
   )
   assert.match(sliceRoute, /'Cache-Control':\s*'no-store'/)
   assert.match(sliceRoute, /readBoundedRequestText\(request,\s*MAX_MUTATION_BYTES\)/)
+  assert.match(sliceRoute, /typeof parsed !== 'object' \|\| Array\.isArray\(parsed\)/)
   assert.doesNotMatch(sliceRoute, /request\.json\(\)/)
 
   const sessionServer = readFileSync(
@@ -492,13 +500,15 @@ test('PR-C2: Backoffice templates enforce noImplicitAny, VPN + stream-bounded fe
     assert.equal(await readBoundedRequestText(oversizedReq, 16_384), null)
     assert.ok(chunksPulled <= 4, `Stream should abort early once over limit (pulled ${chunksPulled})`)
 
-    // Reject oversized Content-Length header immediately
-    const fakeClReq = new Request('https://backoffice.acme.example/api/feedback', {
-      method: 'POST',
-      headers: { 'content-length': '999999' },
-      body: 'small',
-    })
-    assert.equal(await readBoundedRequestText(fakeClReq, 1024), null)
+    // Reject oversized, negative, or malformed Content-Length header immediately
+    for (const badCl of ['999999', '-1', 'NaN']) {
+      const fakeClReq = new Request('https://backoffice.acme.example/api/feedback', {
+        method: 'POST',
+        headers: { 'content-length': badCl },
+        body: 'small',
+      })
+      assert.equal(await readBoundedRequestText(fakeClReq, 1024), null)
+    }
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }
