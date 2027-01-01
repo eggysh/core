@@ -1,7 +1,7 @@
 #!/bin/sh
 # Copyright (c) 2026 Eggy
 # Author: Muhammad Rendra (https://github.com/mnrendra)
-# Eggy reference-transaction guard (locks local 'dev hotfix' branch(es) against fast-forward, non-fast-forward, and --no-verify merges from anywhere; allows only atomic/fast-forward sync from 'origin/<branch>').
+# Eggy reference-transaction guard (locks local 'main dev hotfix release' branch(es) against fast-forward, non-fast-forward, and --no-verify merges from anywhere; allows only atomic/fast-forward sync from 'origin/<branch>').
 set -eu
 
 if [ "${1:-}" != "prepared" ]; then
@@ -24,27 +24,30 @@ resolve_expected_origin_sha() {
   git rev-parse --verify --quiet "refs/remotes/origin/$target_branch" 2>/dev/null || echo ""
 }
 
-while read -r old_val new_val ref_name; do
+while IFS=' ' read -r old_val new_val ref_name; do
   [ -z "$ref_name" ] && continue
-  for locked in dev hotfix; do
-    if [ "$ref_name" = "refs/heads/$locked" ]; then
-      case "$old_val" in
-        ""|*[!0]*) ;;
-        *) continue ;;
-      esac
-      case "$new_val" in
-        ""|*[!0]*) ;;
-        *) continue ;;
-      esac
-      if [ "$old_val" = "$new_val" ]; then
-        continue
-      fi
-      origin_sha=$(resolve_expected_origin_sha "$locked")
-      if [ -z "$origin_sha" ] || [ "$new_val" != "$origin_sha" ]; then
-        echo "eggy: local branch '$locked' is locked — rejecting local merge/update (only fast-forward sync from 'origin/$locked' is permitted; merge exclusively via remote Pull Request / 'eggy push')." >&2
-        exit 1
-      fi
-    fi
+  for locked in main dev hotfix release; do
+    case "$ref_name" in
+      "refs/heads/$locked"|"refs/heads/$locked"/v*)
+        locked_short="${ref_name#refs/heads/}"
+        case "$old_val" in
+          ""|*[!0]*) ;;
+          *) continue ;;
+        esac
+        case "$new_val" in
+          ""|*[!0]*) ;;
+          *) continue ;;
+        esac
+        if [ "$old_val" = "$new_val" ]; then
+          continue
+        fi
+        origin_sha=$(resolve_expected_origin_sha "$locked_short")
+        if [ -z "$origin_sha" ] || [ "$new_val" != "$origin_sha" ]; then
+          echo "eggy: local branch '$locked_short' is locked — rejecting local merge/update (only fast-forward sync from 'origin/$locked_short' is permitted; merge exclusively via remote Pull Request / 'eggy push')." >&2
+          exit 1
+        fi
+        ;;
+    esac
   done
 done <<EOF
 $tx_lines
