@@ -98,6 +98,7 @@ const REGEX_PREV_KEYWORDS = new Set([
   'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete',
   'await', 'yield', 'new', 'else', 'do', 'extends',
 ])
+const CTRL_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'catch'])
 
 function skipStr(src, i) {
   const q = src[i++]
@@ -200,6 +201,8 @@ export function rewriteRelativeTsToJs(source) {
   let i = 0
   let braceDepth = 0
   let prevToken = 'other'
+  let pendingCtrlParen = false
+  const ctrlParenStack = []
   const tplBraces = []
 
   const scanTpl = (p) => {
@@ -222,6 +225,9 @@ export function rewriteRelativeTsToJs(source) {
     if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { i += 1; continue }
     if (ch === '/' && source[i + 1] === '/') { i += 2; while (i < source.length && source[i] !== '\n') i += 1; continue }
     if (ch === '/' && source[i + 1] === '*') { i += 2; while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1; i = Math.min(source.length, i + 2); continue }
+    if (ch === '(') { ctrlParenStack.push(pendingCtrlParen); pendingCtrlParen = false; prevToken = 'other'; i += 1; continue }
+    if (ch === ')') { prevToken = ctrlParenStack.pop() ? 'other' : 'exprEnd'; pendingCtrlParen = false; i += 1; continue }
+    pendingCtrlParen = false
     if (ch === "'" || ch === '"') { i = skipStr(source, i); prevToken = 'exprEnd'; continue }
     if (ch === '`') { i = scanTpl(i + 1); continue }
     if (ch === '/') { i = prevToken === 'other' ? skipRegex(source, i) : i + 1; prevToken = prevToken === 'other' ? 'exprEnd' : 'other'; continue }
@@ -238,7 +244,7 @@ export function rewriteRelativeTsToJs(source) {
       continue
     }
     if (ch === '.') { prevToken = 'dot'; i += 1; continue }
-    if (ch === ')' || ch === ']') { prevToken = 'exprEnd'; i += 1; continue }
+    if (ch === ']') { prevToken = 'exprEnd'; i += 1; continue }
     if ((ch === '+' && source[i + 1] === '+') || (ch === '-' && source[i + 1] === '-')) { prevToken = 'exprEnd'; i += 2; continue }
     if (/[0-9]/.test(ch)) { while (i < source.length && /[0-9A-Za-z._]/.test(source[i])) i += 1; prevToken = 'exprEnd'; continue }
     if (/[A-Za-z_$]/.test(ch)) {
@@ -258,6 +264,7 @@ export function rewriteRelativeTsToJs(source) {
           continue
         }
       }
+      pendingCtrlParen = prevToken !== 'dot' && CTRL_HEADER_KEYWORDS.has(word)
       prevToken = REGEX_PREV_KEYWORDS.has(word) ? 'other' : 'exprEnd'
       i = end
       continue

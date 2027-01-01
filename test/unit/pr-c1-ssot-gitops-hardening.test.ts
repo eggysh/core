@@ -77,6 +77,17 @@ test('C-06: sync-consumers rewriteRelativeTsToJs rewrites only top-level ESM spe
   assert.ok(rewritten.includes("import { afterLocalExport } from './after-local.js'"))
   assert.ok(rewritten.includes('export const str = "export * from \'./in-string.ts\'"'))
 
+  // Control-header `)` followed by regex containing `{` or backtick must NOT corrupt top-level ESM rewriting
+  const ctrlRegexSample = [
+    'if (cond) /foo { bar/.test(s)',
+    'export { x } from "./x.ts"',
+    'while (ok) /`tpl`/.test(s)',
+    "import { z } from '../z.ts'",
+  ].join('\n')
+  const ctrlRewritten = syncMod.rewriteRelativeTsToJs(ctrlRegexSample)
+  assert.ok(ctrlRewritten.includes('export { x } from "./x.js"'))
+  assert.ok(ctrlRewritten.includes("import { z } from '../z.js'"))
+
   // Real regression check against blueprints/autopilot-and-tests.ts
   const realBlueprint = readFileSync(
     resolve(CORE_ROOT, 'src/blueprints/autopilot-and-tests.ts'),
@@ -91,8 +102,18 @@ test('C-06: sync-consumers rewriteRelativeTsToJs rewrites only top-level ESM spe
 test('H-17: createGitopsGitHubClient falls back on PATCH 403 -> POST and retries transient 503/429', async () => {
   const calls: Array<{ method: string; url: string }> = []
   let getCount = 0
+  let post7Count = 0
+  let patch99Count = 0
+  let post502Count = 0
   let gqlReadCount = 0
   let gqlMutCount = 0
+  const issue7Comments: Array<{ id: number; user: { type: string; login: string }; body: string }> = [
+    {
+      id: 55,
+      user: { type: 'Bot', login: 'other-bot[bot]' },
+      body: '<!-- eggy-app:pr-guard -->\nold',
+    },
+  ]
 
   const server = createServer((req, res) => {
     const method = req.method || 'GET'
@@ -127,15 +148,7 @@ test('H-17: createGitopsGitHubClient falls back on PATCH 403 -> POST and retries
           return
         }
         res.writeHead(200, { 'Content-Type': 'application/json' })
-        res.end(
-          JSON.stringify([
-            {
-              id: 55,
-              user: { type: 'Bot', login: 'other-bot[bot]' },
-              body: '<!-- eggy-app:pr-guard -->\nold',
-            },
-          ])
-        )
+        res.end(JSON.stringify(issue7Comments))
         return
       }
       if (method === 'PATCH' && url.includes('/issues/comments/55')) {
@@ -143,9 +156,27 @@ test('H-17: createGitopsGitHubClient falls back on PATCH 403 -> POST and retries
         res.end(JSON.stringify({ message: 'Resource not accessible by integration' }))
         return
       }
+      if (method === 'PATCH' && url.includes('/issues/comments/99')) {
+        patch99Count += 1
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ id: 99, body: 'patched-in-place' }))
+        return
+      }
       if (method === 'POST' && url.includes('/issues/7/comments')) {
+        post7Count += 1
+        issue7Comments.push({
+          id: 99,
+          user: { type: 'Bot', login: 'eggysh[bot]' },
+          body: '<!-- eggy-app:pr-guard -->\nfresh status',
+        })
         res.writeHead(201, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ id: 99, body: 'created' }))
+        return
+      }
+      if (method === 'POST' && url.includes('/non-idempotent-502')) {
+        post502Count += 1
+        res.writeHead(502, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ message: 'bad gateway' }))
         return
       }
       if (method === 'GET' && url.includes('/issues/8/comments')) {
@@ -190,9 +221,23 @@ test('H-17: createGitopsGitHubClient falls back on PATCH 403 -> POST and retries
       id?: number
     } | null
     assert.equal(posted?.id, 99)
+    assert.equal(post7Count, 1)
     assert.equal(getCount, 2, 'GET comments must retry transient HTTP 429')
     assert.ok(calls.some((c) => c.method === 'PATCH' && c.url.includes('/comments/55')))
     assert.ok(calls.some((c) => c.method === 'POST' && c.url.includes('/issues/7/comments')))
+
+    // 2nd upsertBotComment must match the newest bot comment (#99) and PATCH in-place with 0 duplicate POSTs
+    const secondUpsert = (await gh.upsertBotComment(7, '<!-- eggy-app:pr-guard -->', 'second status')) as {
+      id?: number
+    } | null
+    assert.equal(secondUpsert?.id, 99)
+    assert.equal(patch99Count, 1)
+    assert.equal(post7Count, 1, 'Must never create duplicate POST comments once own comment exists')
+
+    // Non-idempotent REST POST must NOT retry HTTP 502 gateway errors
+    const post502 = await gh.rest('/non-idempotent-502', { method: 'POST', body: { ok: 1 } })
+    assert.equal(post502.status, 502)
+    assert.equal(post502Count, 1, 'REST POST must not retry HTTP 502')
 
     const gqlOk = await gh.graphql<{ ok: boolean }>('query { viewer { login } }')
     assert.equal(gqlOk.ok, true)
@@ -229,8 +274,20 @@ test('H-17 & H-26: scaffolded release.yml emits explicit mode: release and POSIX
     const cfg = createDefaultUserConfiguration('npm-library')
     cfg.workflowMode = workflowMode
     const artifacts = generateAllConfigurationArtifacts(cfg)
+    const issueYml = artifacts.find((a) => a.path === '.github/workflows/issue.yml')?.content ?? ''
+    const prYml = artifacts.find((a) => a.path === '.github/workflows/pr.yml')?.content ?? ''
     const releaseYml = artifacts.find((a) => a.path === '.github/workflows/release.yml')?.content ?? ''
+    assert.match(issueYml, /^\s+mode:\s*issue$/m, `${workflowMode} issue.yml must declare mode: issue`)
+    assert.match(prYml, /^\s+mode:\s*pr-validate$/m, `${workflowMode} pr.yml must declare mode: pr-validate`)
+    assert.match(prYml, /^\s+mode:\s*pr-close$/m, `${workflowMode} pr.yml must declare mode: pr-close`)
+    const validateSection = prYml.slice(prYml.indexOf('  validate:'), prYml.indexOf('  merge-release:'))
+    assert.ok(validateSection.includes('checks: write'), `${workflowMode} pr.yml validate must grant checks: write`)
     assert.match(releaseYml, /^\s+mode:\s*release$/m, `${workflowMode} release.yml must declare mode: release`)
+    if (workflowMode === 'unified-action') {
+      const mergeSection = prYml.slice(prYml.indexOf('  merge-release:'), prYml.indexOf('  close-linked-issue:'))
+      assert.ok(mergeSection.includes('checks: read') && mergeSection.includes('statuses: read'))
+      assert.ok(releaseYml.includes('contents: write'))
+    }
   }
 
   const hook = buildPreCommitHookContent(['main', 'dev'])
