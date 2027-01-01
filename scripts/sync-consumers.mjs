@@ -94,210 +94,137 @@ function listTsFilesRecursive(dir, prefix = '') {
   return out
 }
 
-const REGEX_PREV_KEYWORDS = new Set([
-  'return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete',
-  'await', 'yield', 'new', 'else', 'do', 'extends',
-])
-const CTRL_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'catch'])
+const REGEX_PREV_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'await', 'yield', 'new', 'else', 'do', 'extends'])
+const CTRL_HEADER_KW = new Set(['if', 'while', 'for', 'with', 'catch'])
 
-function skipStr(src, i) {
-  const q = src[i++]
-  while (i < src.length) {
-    if (src[i] === '\\') { i += 2; continue }
-    if (src[i] === q) return i + 1
-    if (src[i] === '\n' || src[i] === '\r') return i
-    i += 1
-  }
-  return src.length
-}
-
-function skipRegex(src, i) {
-  i += 1
-  let inClass = false
-  while (i < src.length) {
-    const ch = src[i]
-    if (ch === '\\') { i += 2; continue }
-    if (ch === '[') inClass = true
-    else if (ch === ']') inClass = false
-    else if (ch === '/' && !inClass) {
-      i += 1
-      while (i < src.length && /[a-z]/i.test(src[i])) i += 1
-      return i
-    } else if (ch === '\n' || ch === '\r') return i
-    i += 1
-  }
-  return src.length
-}
-
-function skipWs(src, i) {
-  while (i < src.length) {
-    const ch = src[i]
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { i += 1; continue }
-    if (ch === '/' && src[i + 1] === '/') { i += 2; while (i < src.length && src[i] !== '\n') i += 1; continue }
-    if (ch === '/' && src[i + 1] === '*') { i += 2; while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1; i = Math.min(src.length, i + 2); continue }
-    break
+function skipStr(s, i) {
+  for (const q = s[i++]; i < s.length && s[i] !== '\n' && s[i] !== '\r'; i += 1) {
+    if (s[i] === '\\') i += 1
+    else if (s[i] === q) return i + 1
   }
   return i
 }
 
-function readIdent(src, i) {
-  let end = i
-  while (end < src.length && /[A-Za-z0-9_$]/.test(src[end])) end += 1
-  return { word: src.slice(i, end), end }
+function skipRegex(s, i) {
+  for (let inClass = false; ++i < s.length && s[i] !== '\n' && s[i] !== '\r'; ) {
+    if (s[i] === '\\') i += 1
+    else if (s[i] === '[') inClass = true
+    else if (s[i] === ']') inClass = false
+    else if (s[i] === '/' && !inClass) { while (++i < s.length && /[a-z]/i.test(s[i])); return i }
+  }
+  return i
 }
 
-function findTopLevelModuleSpecifierSpan(src, keyword, pos) {
-  let i = skipWs(src, pos)
-  if (i >= src.length) return null
-  if (keyword === 'import' && (src[i] === "'" || src[i] === '"')) {
-    const end = skipStr(src, i)
-    return { strStart: i, strEnd: end, stmtEnd: end }
+function skipWs(s, i) {
+  while (i < s.length) {
+    if (/\s/.test(s[i])) i += 1
+    else if (s[i] === '/' && s[i + 1] === '/') { const n = s.indexOf('\n', i + 2); i = n < 0 ? s.length : n + 1 }
+    else if (s[i] === '/' && s[i + 1] === '*') { const n = s.indexOf('*/', i + 2); i = n < 0 ? s.length : n + 2 }
+    else break
   }
-  if (keyword === 'import' && (src[i] === '(' || src[i] === '.')) return null
-  if (keyword === 'export') {
-    if (/[A-Za-z_$]/.test(src[i])) {
-      const first = readIdent(src, i)
-      if (first.word !== 'type') return null
-      i = skipWs(src, first.end)
-    }
-    if (src[i] !== '{' && src[i] !== '*') return null
+  return i
+}
+
+function readIdent(s, i) {
+  let e = i
+  while (e < s.length && /[A-Za-z0-9_$]/.test(s[e])) e += 1
+  return { word: s.slice(i, e), end: e }
+}
+
+function findTopLevelModuleSpecifierSpan(s, kw, pos) {
+  let i = skipWs(s, pos)
+  if (i >= s.length) return null
+  if (kw === 'import' && (s[i] === "'" || s[i] === '"')) { const e = skipStr(s, i); return { strStart: i, strEnd: e, stmtEnd: e } }
+  if (kw === 'import' && (s[i] === '(' || s[i] === '.')) return null
+  if (kw === 'export') {
+    if (/[A-Za-z_$]/.test(s[i])) { const f = readIdent(s, i); if (f.word !== 'type') return null; i = skipWs(s, f.end) }
+    if (s[i] !== '{' && s[i] !== '*') return null
   }
-  let inSpecBraces = false
-  let closedSpecBraces = false
-  while (i < src.length) {
-    i = skipWs(src, i)
-    if (i >= src.length) return null
-    const ch = src[i]
-    if (ch === ';' || ch === '(' || ch === '=') return null
-    if (ch === '{') { if (inSpecBraces || closedSpecBraces) return null; inSpecBraces = true; i += 1; continue }
-    if (ch === '}') { if (!inSpecBraces) return null; inSpecBraces = false; closedSpecBraces = true; i += 1; continue }
-    if (ch === "'" || ch === '"') { if (!inSpecBraces) return null; i = skipStr(src, i); continue }
-    if (/[A-Za-z_$]/.test(ch)) {
-      const { word, end } = readIdent(src, i)
-      i = end
-      if (!inSpecBraces && word === 'from') {
-        const s = skipWs(src, i)
-        if (src[s] !== "'" && src[s] !== '"') return null
-        const e = skipStr(src, s)
-        return { strStart: s, strEnd: e, stmtEnd: e }
+  for (let inB = false, closedB = false; (i = skipWs(s, i)) < s.length; ) {
+    const c = s[i]
+    if (c === ';' || c === '(' || c === '=') return null
+    if (c === '{') { if (inB || closedB) return null; inB = true; i += 1 }
+    else if (c === '}') { if (!inB) return null; inB = false; closedB = true; i += 1 }
+    else if (c === "'" || c === '"') { if (!inB) return null; i = skipStr(s, i) }
+    else if (/[A-Za-z_$]/.test(c)) {
+      const { word, end } = readIdent(s, i); i = end
+      if (!inB && word === 'from') {
+        const st = skipWs(s, i)
+        if (s[st] !== "'" && s[st] !== '"') return null
+        const en = skipStr(s, st)
+        return { strStart: st, strEnd: en, stmtEnd: en }
       }
-      if (closedSpecBraces) return null
-      continue
-    }
-    if (!closedSpecBraces && (ch === '*' || ch === ',')) { i += 1; continue }
-    return null
+      if (closedB) return null
+    } else if (!closedB && (c === '*' || c === ',')) i += 1
+    else return null
   }
   return null
 }
 
-/**
- * Rewrites relative `.ts` specifiers to `.js` strictly in top-level static ESM
- * `import` / `export ... from` statements, never touching strings, template literals,
- * comments, or regex literals.
- */
+/** Rewrites relative `.ts` specifiers to `.js` strictly in top-level static ESM `import`/`export ... from` statements. */
 export function rewriteRelativeTsToJs(source) {
-  let out = ''
-  let lastCopied = 0
-  let i = 0
-  let braceDepth = 0
-  let prevToken = 'other'
-  let pendingCtrlParen = false
-  const ctrlParenStack = []
-  const tplBraces = []
-
+  let out = '', last = 0, i = 0, depth = 0, prev = 'other', pendCtrl = false
+  const ctrlStack = [], tplStack = []
   const scanTpl = (p) => {
-    while (p < source.length) {
-      if (source[p] === '\\') { p += 2; continue }
-      if (source[p] === '`') { prevToken = 'exprEnd'; return p + 1 }
-      if (source[p] === '$' && source[p + 1] === '{') {
-        tplBraces.push(braceDepth)
-        braceDepth += 1
-        prevToken = 'other'
-        return p + 2
-      }
-      p += 1
+    for (; p < source.length; p += 1) {
+      if (source[p] === '\\') p += 1
+      else if (source[p] === '`') { prev = 'exprEnd'; return p + 1 }
+      else if (source[p] === '$' && source[p + 1] === '{') { tplStack.push(depth); depth += 1; prev = 'other'; return p + 2 }
     }
     return source.length
   }
-
   while (i < source.length) {
-    const ch = source[i]
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') { i += 1; continue }
-    if (ch === '/' && source[i + 1] === '/') { i += 2; while (i < source.length && source[i] !== '\n') i += 1; continue }
-    if (ch === '/' && source[i + 1] === '*') { i += 2; while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i += 1; i = Math.min(source.length, i + 2); continue }
-    if (ch === '(') { ctrlParenStack.push(pendingCtrlParen); pendingCtrlParen = false; prevToken = 'other'; i += 1; continue }
-    if (ch === ')') { prevToken = ctrlParenStack.pop() ? 'other' : 'exprEnd'; pendingCtrlParen = false; i += 1; continue }
-    pendingCtrlParen = false
-    if (ch === "'" || ch === '"') { i = skipStr(source, i); prevToken = 'exprEnd'; continue }
-    if (ch === '`') { i = scanTpl(i + 1); continue }
-    if (ch === '/') { i = prevToken === 'other' ? skipRegex(source, i) : i + 1; prevToken = prevToken === 'other' ? 'exprEnd' : 'other'; continue }
-    if (ch === '{') { braceDepth += 1; prevToken = 'other'; i += 1; continue }
-    if (ch === '}') {
-      if (braceDepth > 0) braceDepth -= 1
-      if (tplBraces.length > 0 && tplBraces[tplBraces.length - 1] === braceDepth) {
-        tplBraces.pop()
-        i = scanTpl(i + 1)
-      } else {
-        prevToken = 'other'
-        i += 1
-      }
-      continue
-    }
-    if (ch === '.') { prevToken = 'dot'; i += 1; continue }
-    if (ch === ']') { prevToken = 'exprEnd'; i += 1; continue }
-    if ((ch === '+' && source[i + 1] === '+') || (ch === '-' && source[i + 1] === '-')) { prevToken = 'exprEnd'; i += 2; continue }
-    if (/[0-9]/.test(ch)) { while (i < source.length && /[0-9A-Za-z._]/.test(source[i])) i += 1; prevToken = 'exprEnd'; continue }
-    if (/[A-Za-z_$]/.test(ch)) {
+    const c = source[i]
+    if (/\s/.test(c) || (c === '/' && (source[i + 1] === '/' || source[i + 1] === '*'))) { i = skipWs(source, i); continue }
+    if (c === '(') { ctrlStack.push(pendCtrl); pendCtrl = false; prev = 'other'; i += 1; continue }
+    if (c === ')') { prev = ctrlStack.pop() ? 'other' : 'exprEnd'; pendCtrl = false; i += 1; continue }
+    pendCtrl = false
+    if (c === "'" || c === '"') { i = skipStr(source, i); prev = 'exprEnd'; continue }
+    if (c === '`') { i = scanTpl(i + 1); continue }
+    if (c === '/') { i = prev === 'other' ? skipRegex(source, i) : i + 1; prev = prev === 'other' ? 'exprEnd' : 'other'; continue }
+    if (c === '{') { depth += 1; prev = 'other'; i += 1; continue }
+    if (c === '}') { if (depth > 0) depth -= 1; if (tplStack.length && tplStack[tplStack.length - 1] === depth) { tplStack.pop(); i = scanTpl(i + 1) } else { prev = 'other'; i += 1 }; continue }
+    if (c === '.') { prev = 'dot'; i += 1; continue }
+    if (c === ']' || (c === '+' && source[i + 1] === '+') || (c === '-' && source[i + 1] === '-')) { prev = 'exprEnd'; i += c === ']' ? 1 : 2; continue }
+    if (/[0-9]/.test(c)) { while (i < source.length && /[0-9A-Za-z._]/.test(source[i])) i += 1; prev = 'exprEnd'; continue }
+    if (/[A-Za-z_$]/.test(c)) {
       const { word, end } = readIdent(source, i)
-      if (braceDepth === 0 && prevToken !== 'dot' && (word === 'import' || word === 'export')) {
-        const span = findTopLevelModuleSpecifierSpan(source, word, end)
-        if (span) {
-          const rawSpec = source.slice(span.strStart, span.strEnd)
-          const q = rawSpec[0]
-          const inner = rawSpec.slice(1, -1)
-          if (rawSpec.endsWith(q) && (inner.startsWith('./') || inner.startsWith('../')) && inner.endsWith('.ts')) {
-            out += source.slice(lastCopied, span.strStart) + `${q}${inner.slice(0, -3)}.js${q}`
-            lastCopied = span.strEnd
-          }
-          i = span.stmtEnd
-          prevToken = 'exprEnd'
-          continue
-        }
+      const span = depth === 0 && prev !== 'dot' && (word === 'import' || word === 'export') ? findTopLevelModuleSpecifierSpan(source, word, end) : null
+      if (span) {
+        const raw = source.slice(span.strStart, span.strEnd), q = raw[0], inner = raw.slice(1, -1)
+        if (raw.endsWith(q) && (inner.startsWith('./') || inner.startsWith('../')) && inner.endsWith('.ts')) { out += source.slice(last, span.strStart) + `${q}${inner.slice(0, -3)}.js${q}`; last = span.strEnd }
+        i = span.stmtEnd; prev = 'exprEnd'; continue
       }
-      pendingCtrlParen = prevToken !== 'dot' && CTRL_HEADER_KEYWORDS.has(word)
-      prevToken = REGEX_PREV_KEYWORDS.has(word) ? 'other' : 'exprEnd'
-      i = end
-      continue
+      pendCtrl = prev !== 'dot' && CTRL_HEADER_KW.has(word); prev = REGEX_PREV_KW.has(word) ? 'other' : 'exprEnd'; i = end; continue
     }
-    prevToken = 'other'
-    i += 1
+    prev = 'other'; i += 1
   }
-  return lastCopied === 0 ? source : out + source.slice(lastCopied)
+  return last === 0 ? source : out + source.slice(last)
 }
 
-export function runSyncConsumers(checkOnly = CHECK_ONLY) {
-  const driftErrors = []
-  let syncedCount = 0
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+const driftErrors = []
+let syncedCount = 0
 
-  function syncOrVerifyFile(targetFullPath, expectedContent, label) {
-    const currentExists = existsSync(targetFullPath)
-    const currentContent = currentExists ? readFileSync(targetFullPath, 'utf8') : null
-    if (currentContent !== null && sha256(currentContent) === sha256(expectedContent)) {
-      syncedCount += 1
-      return
-    }
-    if (checkOnly) {
-      driftErrors.push(
-        currentExists
-          ? `SHA-256 drift detected in ${label}`
-          : `Missing synchronized consumer file ${label}`
-      )
-      return
-    }
-    mkdirSync(dirname(targetFullPath), { recursive: true })
-    writeFileSync(targetFullPath, expectedContent, 'utf8')
+function syncOrVerifyFile(targetFullPath, expectedContent, label) {
+  const currentExists = existsSync(targetFullPath)
+  const currentContent = currentExists ? readFileSync(targetFullPath, 'utf8') : null
+  if (currentContent !== null && sha256(currentContent) === sha256(expectedContent)) {
     syncedCount += 1
+    return
   }
+  if (CHECK_ONLY) {
+    driftErrors.push(
+      currentExists
+        ? `SHA-256 drift detected in ${label}`
+        : `Missing synchronized consumer file ${label}`
+    )
+    return
+  }
+  mkdirSync(dirname(targetFullPath), { recursive: true })
+  writeFileSync(targetFullPath, expectedContent, 'utf8')
+  syncedCount += 1
+}
 
 // 1. Sync / verify `@eggysh/platform/packages/core/src`
 if (existsSync(PLATFORM_CORE_SRC)) {
@@ -392,7 +319,7 @@ function ensureConsumerBuildPacksBackofficeManifest(pkgFullPath, label) {
     syncedCount += 1
     return
   }
-  if (checkOnly) {
+  if (CHECK_ONLY) {
     driftErrors.push(
       `${label} scripts.build must execute 'node scripts/pack-backoffice-templates.mjs' so dist/blueprints/backoffice-templates.json is packaged.`
     )
@@ -533,7 +460,7 @@ if (canonicalGitopsRef && existsSync(join(CLI_SRC, 'templates.ts'))) {
   const cliTemplatesPath = join(CLI_SRC, 'templates.ts')
   const cliTemplates = readFileSync(cliTemplatesPath, 'utf8')
   if (!cliTemplates.includes(canonicalGitopsRef)) {
-    if (!checkOnly) {
+    if (!CHECK_ONLY) {
       const updated = cliTemplates.replace(
         /eggysh\/gitops@[0-9a-f]{40}\s*#\s*v[0-9]+\.[0-9]+\.[0-9]+/g,
         canonicalGitopsRef
@@ -581,7 +508,7 @@ if (canonicalGitopsRef) {
     let content = readFileSync(fullPath, 'utf8')
     const allowSelfParentPin =
       repoName === 'gitops' && gitopsHeadIsLatestTag && Boolean(previousGitopsReleaseRef)
-    if (!checkOnly && !allowSelfParentPin) {
+    if (!CHECK_ONLY && !allowSelfParentPin) {
       const updated = content.replace(
         /(uses:\s*)eggysh\/gitops@[0-9a-f]{40}\s*#\s*v[0-9]+\.[0-9]+\.[0-9]+/g,
         `$1${canonicalGitopsRef}`
@@ -763,22 +690,18 @@ if (existsSync(join(GITOPS_ACTION_DIR, 'gitops.mjs'))) {
   }
 }
 
-  if (driftErrors.length > 0) {
-    console.error('Single Source of Truth consumer parity check failed:')
-    for (const err of driftErrors) {
-      console.error(`  - ${err}`)
-    }
-    console.error('Run `node scripts/sync-consumers.mjs` in `@eggysh/core` to synchronize.')
-    process.exit(1)
+if (driftErrors.length > 0) {
+  console.error('Single Source of Truth consumer parity check failed:')
+  for (const err of driftErrors) {
+    console.error(`  - ${err}`)
   }
-
-  console.log(
-    checkOnly
-      ? `Single Source of Truth SHA-256 parity verified across ${syncedCount} consumer files.`
-      : `Synchronized ${syncedCount} Single Source of Truth files from @eggysh/core to consumers.`
-  )
+  console.error('Run `node scripts/sync-consumers.mjs` in `@eggysh/core` to synchronize.')
+  process.exit(1)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  runSyncConsumers(CHECK_ONLY)
+console.log(
+  CHECK_ONLY
+    ? `Single Source of Truth SHA-256 parity verified across ${syncedCount} consumer files.`
+    : `Synchronized ${syncedCount} Single Source of Truth files from @eggysh/core to consumers.`
+)
 }
