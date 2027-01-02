@@ -291,6 +291,25 @@ test('H-17 & H-26: scaffolded release.yml emits explicit mode: release and POSIX
       assert.ok(validateSection.includes('github-token: ${{ github.token }}'))
       assert.ok(closeSection.includes('github-token: ${{ github.token }}'))
       assert.ok(releaseYml.includes('contents: write'))
+    } else {
+      const legacyModes = new Set(['auto', 'issue', 'pr-validate', 'pr-close', 'release'])
+      const unifiedModes = new Set(['auto', 'token', 'issue', 'pr-validate', 'pr-merge', 'pr-close', 'release'])
+      for (const wfContent of [issueYml, prYml, releaseYml]) {
+        const stepBlocks = wfContent.split(/\n\s+-\s+/).slice(1)
+        for (const block of stepBlocks) {
+          const usesMatch = block.match(/uses:\s*([^\r\n]+)/)
+          const modeMatch = block.match(/\bmode:\s*([a-z-]+)/)
+          if (!usesMatch || !modeMatch) continue
+          const actionRef = usesMatch[1].trim()
+          const stepMode = modeMatch[1].trim()
+          if (actionRef.startsWith('mnrendra/eggy-gitops@')) {
+            assert.ok(legacyModes.has(stepMode), `mnrendra/eggy-gitops does not support mode '${stepMode}'`)
+          } else if (actionRef.startsWith('eggysh/gitops@')) {
+            assert.ok(unifiedModes.has(stepMode), `eggysh/gitops does not support mode '${stepMode}'`)
+            assert.ok(block.includes('github-token:'), `split-actions eggysh/gitops step '${stepMode}' must pass github-token`)
+          }
+        }
+      }
     }
   }
 
