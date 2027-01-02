@@ -154,7 +154,8 @@ test('@eggysh/core preset codecs, signed rulesets, eggysh/gitops workflow refs, 
   assert.match(reencoded, /^e[0-9A-Za-z]{8}$/)
   assert.equal(decodeEggyCreatePresetToken(reencoded).architecture, decodedLegacyPreset.architecture)
 
-  assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@0{40} # v0\.3\.0$/)
+  assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@[0-9a-f]{40} # v0\.\d+\.\d+$/)
+  assert.doesNotMatch(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /@0{40}/)
 
   const cfg = createDefaultUserConfiguration('fullstack')
   cfg.owner = 'eggysh'
@@ -5749,13 +5750,13 @@ test('STEP-015 unified SSoT helpers: CliError inheritance, validateProjectTypeIn
   assert.equal(parseSurfacesCsv('landing,backoffice').dashboard, false)
 })
 
-test('strict system sync branch namespace: rejects non-main chore/sync-* branches, pins gitops v0.5.9, and enforces C-05 pr.yml workflow invariants', async () => {
+test('strict system sync branch namespace: rejects non-main chore/sync-* branches, pins gitops v0.5.10, and enforces C-05 pr.yml workflow invariants', async () => {
   const { isSystemMainToDevSyncBranch, validatePullRequest } = await import('../src/gitops.ts')
   const { PUBLISHED_ACTION_REFS } = await import('../src/scaffolding/action-pins-and-config.ts')
 
   assert.equal(
     PUBLISHED_ACTION_REFS.eggyshGitops,
-    'eggysh/gitops@d232969124fee2dea3498468ff3d29c65cf1ee8c # v0.5.9'
+    'eggysh/gitops@63eaf6b43676872642694ee259d6188c3e43b8f1 # v0.5.10'
   )
   const prYml = readFileSync(new URL('../../.github/workflows/pr.yml', import.meta.url), 'utf8')
   assert.match(prYml, /ready_for_review,\s*converted_to_draft/)
@@ -6762,4 +6763,80 @@ test('Micro-PR 13C: customer backend/UI brand-neutrality, PSL bare-suffix reject
 
   const { renderQrCodeSvg } = await import('../src/qr-svg.ts')
   assert.match(renderQrCodeSvg('otpauth://totp/Eggy:owner@acme.example?secret=JBSWY3DPEHPK3PXP', { pixelSize: 160, marginModules: 2 }), /width="160" height="160"/)
+
+  // PR-C1 behavioral tests: X OAuth scope minimization, Dependabot supply-chain guards, Coolify YAML/ip6tables, & pinned npm@11.15.0
+  const { SOCIAL_IDENTITY_PROVIDER_CATALOG } = await import('../src/oauth-providers.ts')
+  const xProvider = SOCIAL_IDENTITY_PROVIDER_CATALOG.find((p) => p.id === 'x')
+  assert.ok(xProvider)
+  assert.equal(xProvider.scopes.includes('tweet.read'), false)
+  assert.deepEqual(xProvider.scopes, ['users.read', 'users.email'])
+
+  const {
+    evaluateDependabotPromoteSafetyGuard,
+    isDependabotPrSafeMinorOrPatch,
+    resolveDependabotPromoteConfig,
+  } = await import('../src/gitops.ts')
+  assert.equal(isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump foo from 1.2.3 to 1.2.2' }), false)
+  assert.equal(isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump foo from 1.2.3 to 1.3.0-alpha.1' }), false)
+  assert.equal(isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump foo from 1.2.3 to 1.2.4' }), true)
+  const depPolicy = resolveDependabotPromoteConfig({})
+  const swapGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [
+      {
+        filename: '.github/workflows/ci.yml',
+        patch: '@@ -10,1 +10,1 @@\n-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n+      - uses: evil/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      },
+    ],
+    commitMessages: ['chore(deps): bump actions/checkout from 7.0.0 to 7.0.1'],
+    policy: depPolicy,
+  })
+  assert.equal(swapGuard.safeForAutoMerge, false)
+  assert.ok(swapGuard.reasons.includes('workflow-action-swapped:.github/workflows/ci.yml'))
+
+  const remGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [
+      {
+        filename: '.github/workflows/ci.yml',
+        patch: '@@ -10,1 +10,0 @@\n-      - run: pnpm check:security',
+      },
+    ],
+    commitMessages: ['chore(deps): bump actions/checkout from 7.0.0 to 7.0.1'],
+    policy: depPolicy,
+  })
+  assert.equal(remGuard.safeForAutoMerge, false)
+  assert.ok(remGuard.reasons.includes('workflow-script-removed:.github/workflows/ci.yml'))
+
+  const dockerGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [{ filename: 'Dockerfile', patch: '@@ -1 +1 @@\n-FROM node:24\n+FROM node:24.1' }],
+    commitMessages: ['chore(deps): bump node from 24.0.0 to 24.1.0'],
+    policy: depPolicy,
+  })
+  assert.equal(dockerGuard.safeForAutoMerge, false)
+  assert.ok(dockerGuard.reasons.includes('uninspected-manifest-patch:Dockerfile'))
+
+  const spoofEggyGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [{ filename: 'package.json', patch: '@@ -5 +5 @@\n-    "lodash": "4.17.20"\n+    "lodash": "4.17.21"' }],
+    commitMessages: ['chore(deps): bump @eggysh/core from 0.9.1 to 0.9.2'],
+    policy: depPolicy,
+  })
+  assert.equal(spoofEggyGuard.safeForAutoMerge, false)
+  assert.ok(spoofEggyGuard.reasons.includes('eggy-first-party-diff-mismatch'))
+
+  const { buildCoolifyCloudInitYaml } = await import('../src/cloud-providers.ts')
+  const cloudInit = buildCoolifyCloudInitYaml({
+    sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user:comment#with-colon',
+  })
+  assert.match(cloudInit, /- "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user:comment#with-colon"/)
+  assert.match(cloudInit, /ip6tables -C DOCKER-USER/)
+
+  const { buildReferenceTransactionHookContent } = await import('../src/scaffolding/workflows-and-hooks.ts')
+  const refHook = buildReferenceTransactionHookContent('dev', ['main', 'hotfix', 'release'])
+  assert.equal(refHook.includes('<<EOF'), false)
+  const pubCfg = createDefaultUserConfiguration('npm-library')
+  pubCfg.owner = 'acme'
+  pubCfg.repoName = 'pkg'
+  pubCfg.workflowMode = 'unified-action'
+  const pubRelWf = generateAllConfigurationArtifacts(pubCfg).find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
+  assert.match(pubRelWf, /npm install -g --ignore-scripts npm@11\.15\.0/)
+  assert.equal(pubRelWf.includes('npm@latest'), false)
 })
