@@ -5749,14 +5749,23 @@ test('STEP-015 unified SSoT helpers: CliError inheritance, validateProjectTypeIn
   assert.equal(parseSurfacesCsv('landing,backoffice').dashboard, false)
 })
 
-test('strict system sync branch namespace: rejects non-main chore/sync-* branches and pins gitops v0.5.8', async () => {
+test('strict system sync branch namespace: rejects non-main chore/sync-* branches, pins gitops v0.5.9, and enforces C-05 pr.yml workflow invariants', async () => {
   const { isSystemMainToDevSyncBranch, validatePullRequest } = await import('../src/gitops.ts')
   const { PUBLISHED_ACTION_REFS } = await import('../src/scaffolding/action-pins-and-config.ts')
 
   assert.equal(
     PUBLISHED_ACTION_REFS.eggyshGitops,
-    'eggysh/gitops@1a4adf7bddc958de5c9b4945b8fcf40de97064f1 # v0.5.8'
+    'eggysh/gitops@d232969124fee2dea3498468ff3d29c65cf1ee8c # v0.5.9'
   )
+  const prYml = readFileSync(new URL('../../.github/workflows/pr.yml', import.meta.url), 'utf8')
+  assert.match(prYml, /ready_for_review,\s*converted_to_draft/)
+  assert.match(prYml, /\/production/)
+  assert.match(prYml, /\/sync-dev/)
+  assert.match(prYml, /checks:\s*read/)
+  assert.match(prYml, /statuses:\s*read/)
+  assert.match(prYml, /id-token:\s*write/)
+  assert.match(prYml, /mode:\s*pr-merge\s+use-oidc:\s*"true"/)
+  assert.doesNotMatch(prYml, /pull_request\.merged\s*==\s*true/)
   assert.equal(isSystemMainToDevSyncBranch('chore/sync-main-v0-7-2', 'main'), true)
   assert.equal(isSystemMainToDevSyncBranch('chore/sync-trunk-v1-0-0', 'trunk'), true)
   assert.equal(isSystemMainToDevSyncBranch('chore/sync-core-v0-7-2', 'main'), false)

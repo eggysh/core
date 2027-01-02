@@ -103,6 +103,7 @@ declare module 'react' {
   export type ComponentType<P = any> = (props: P) => any
   export type FormEvent<T = any> = { preventDefault(): void; currentTarget: T }
   export type ChangeEvent<T = any> = { target: T & { value: string; checked: boolean } }
+  export type MouseEvent<T = any> = { preventDefault(): void; currentTarget: T }
   export type SVGProps<T = any> = Record<string, any>
   export type ComponentProps<T = any> = Record<string, any>
 }
@@ -111,6 +112,7 @@ declare namespace React {
   export type ComponentType<P = any> = (props: P) => any
   export type FormEvent<T = any> = { preventDefault(): void; currentTarget: T }
   export type ChangeEvent<T = any> = { target: T & { value: string; checked: boolean } }
+  export type MouseEvent<T = any> = { preventDefault(): void; currentTarget: T }
   export type SVGProps<T = any> = Record<string, any>
   export type ComponentProps<T = any> = Record<string, any>
 }
@@ -186,7 +188,7 @@ ${dynamicModDecls}
           moduleResolution: 'bundler',
           jsx: 'react-jsx',
           strict: true,
-          noImplicitAny: false,
+          noImplicitAny: true,
           noEmit: true,
           skipLibCheck: true,
           paths: { '@/*': ['./apps/backoffice/*'] },

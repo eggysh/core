@@ -27,7 +27,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const CORE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const CORE_SRC = join(CORE_ROOT, 'src')
@@ -94,13 +94,115 @@ function listTsFilesRecursive(dir, prefix = '') {
   return out
 }
 
-function rewriteRelativeTsToJs(source) {
-  return source.replace(
-    /(from\s+['"])(\.\.?\/[^'"]+)\.ts(['"])/g,
-    '$1$2.js$3'
-  )
+const REGEX_PREV_KW = new Set(['return', 'case', 'throw', 'in', 'of', 'typeof', 'void', 'delete', 'await', 'yield', 'new', 'else', 'do', 'extends'])
+const CTRL_HEADER_KW = new Set(['if', 'while', 'for', 'with', 'catch'])
+
+function skipStr(s, i) {
+  for (const q = s[i++]; i < s.length && s[i] !== '\n' && s[i] !== '\r'; i += 1) {
+    if (s[i] === '\\') i += 1
+    else if (s[i] === q) return i + 1
+  }
+  return i
 }
 
+function skipRegex(s, i) {
+  for (let inClass = false; ++i < s.length && s[i] !== '\n' && s[i] !== '\r'; ) {
+    if (s[i] === '\\') i += 1
+    else if (s[i] === '[') inClass = true
+    else if (s[i] === ']') inClass = false
+    else if (s[i] === '/' && !inClass) { while (++i < s.length && /[a-z]/i.test(s[i])); return i }
+  }
+  return i
+}
+
+function skipWs(s, i) {
+  while (i < s.length) {
+    if (/\s/.test(s[i])) i += 1
+    else if (s[i] === '/' && s[i + 1] === '/') { const n = s.indexOf('\n', i + 2); i = n < 0 ? s.length : n + 1 }
+    else if (s[i] === '/' && s[i + 1] === '*') { const n = s.indexOf('*/', i + 2); i = n < 0 ? s.length : n + 2 }
+    else break
+  }
+  return i
+}
+
+function readIdent(s, i) {
+  let e = i
+  while (e < s.length && /[A-Za-z0-9_$]/.test(s[e])) e += 1
+  return { word: s.slice(i, e), end: e }
+}
+
+function findTopLevelModuleSpecifierSpan(s, kw, pos) {
+  let i = skipWs(s, pos)
+  if (i >= s.length) return null
+  if (kw === 'import' && (s[i] === "'" || s[i] === '"')) { const e = skipStr(s, i); return { strStart: i, strEnd: e, stmtEnd: e } }
+  if (kw === 'import' && (s[i] === '(' || s[i] === '.')) return null
+  if (kw === 'export') {
+    if (/[A-Za-z_$]/.test(s[i])) { const f = readIdent(s, i); if (f.word !== 'type') return null; i = skipWs(s, f.end) }
+    if (s[i] !== '{' && s[i] !== '*') return null
+  }
+  for (let inB = false, closedB = false; (i = skipWs(s, i)) < s.length; ) {
+    const c = s[i]
+    if (c === ';' || c === '(' || c === '=') return null
+    if (c === '{') { if (inB || closedB) return null; inB = true; i += 1 }
+    else if (c === '}') { if (!inB) return null; inB = false; closedB = true; i += 1 }
+    else if (c === "'" || c === '"') { if (!inB) return null; i = skipStr(s, i) }
+    else if (/[A-Za-z_$]/.test(c)) {
+      const { word, end } = readIdent(s, i); i = end
+      if (!inB && word === 'from') {
+        const st = skipWs(s, i)
+        if (s[st] !== "'" && s[st] !== '"') return null
+        const en = skipStr(s, st)
+        return { strStart: st, strEnd: en, stmtEnd: en }
+      }
+      if (closedB) return null
+    } else if (!closedB && (c === '*' || c === ',')) i += 1
+    else return null
+  }
+  return null
+}
+
+/** Rewrites relative `.ts` specifiers to `.js` strictly in top-level static ESM `import`/`export ... from` statements. */
+export function rewriteRelativeTsToJs(source) {
+  let out = '', last = 0, i = 0, depth = 0, prev = 'other', pendCtrl = false
+  const ctrlStack = [], tplStack = []
+  const scanTpl = (p) => {
+    for (; p < source.length; p += 1) {
+      if (source[p] === '\\') p += 1
+      else if (source[p] === '`') { prev = 'exprEnd'; return p + 1 }
+      else if (source[p] === '$' && source[p + 1] === '{') { tplStack.push(depth); depth += 1; prev = 'other'; return p + 2 }
+    }
+    return source.length
+  }
+  while (i < source.length) {
+    const c = source[i]
+    if (/\s/.test(c) || (c === '/' && (source[i + 1] === '/' || source[i + 1] === '*'))) { i = skipWs(source, i); continue }
+    if (c === '(') { ctrlStack.push(pendCtrl); pendCtrl = false; prev = 'other'; i += 1; continue }
+    if (c === ')') { prev = ctrlStack.pop() ? 'other' : 'exprEnd'; pendCtrl = false; i += 1; continue }
+    pendCtrl = false
+    if (c === "'" || c === '"') { i = skipStr(source, i); prev = 'exprEnd'; continue }
+    if (c === '`') { i = scanTpl(i + 1); continue }
+    if (c === '/') { i = prev === 'other' ? skipRegex(source, i) : i + 1; prev = prev === 'other' ? 'exprEnd' : 'other'; continue }
+    if (c === '{') { depth += 1; prev = 'other'; i += 1; continue }
+    if (c === '}') { if (depth > 0) depth -= 1; if (tplStack.length && tplStack[tplStack.length - 1] === depth) { tplStack.pop(); i = scanTpl(i + 1) } else { prev = 'other'; i += 1 }; continue }
+    if (c === '.') { prev = 'dot'; i += 1; continue }
+    if (c === ']' || (c === '+' && source[i + 1] === '+') || (c === '-' && source[i + 1] === '-')) { prev = 'exprEnd'; i += c === ']' ? 1 : 2; continue }
+    if (/[0-9]/.test(c)) { while (i < source.length && /[0-9A-Za-z._]/.test(source[i])) i += 1; prev = 'exprEnd'; continue }
+    if (/[A-Za-z_$]/.test(c)) {
+      const { word, end } = readIdent(source, i)
+      const span = depth === 0 && prev !== 'dot' && (word === 'import' || word === 'export') ? findTopLevelModuleSpecifierSpan(source, word, end) : null
+      if (span) {
+        const raw = source.slice(span.strStart, span.strEnd), q = raw[0], inner = raw.slice(1, -1)
+        if (raw.endsWith(q) && (inner.startsWith('./') || inner.startsWith('../')) && inner.endsWith('.ts')) { out += source.slice(last, span.strStart) + `${q}${inner.slice(0, -3)}.js${q}`; last = span.strEnd }
+        i = span.stmtEnd; prev = 'exprEnd'; continue
+      }
+      pendCtrl = prev !== 'dot' && CTRL_HEADER_KW.has(word); prev = REGEX_PREV_KW.has(word) ? 'other' : 'exprEnd'; i = end; continue
+    }
+    prev = 'other'; i += 1
+  }
+  return last === 0 ? source : out + source.slice(last)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
 const driftErrors = []
 let syncedCount = 0
 
@@ -602,3 +704,4 @@ console.log(
     ? `Single Source of Truth SHA-256 parity verified across ${syncedCount} consumer files.`
     : `Synchronized ${syncedCount} Single Source of Truth files from @eggysh/core to consumers.`
 )
+}
