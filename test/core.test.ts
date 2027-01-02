@@ -154,7 +154,8 @@ test('@eggysh/core preset codecs, signed rulesets, eggysh/gitops workflow refs, 
   assert.match(reencoded, /^e[0-9A-Za-z]{8}$/)
   assert.equal(decodeEggyCreatePresetToken(reencoded).architecture, decodedLegacyPreset.architecture)
 
-  assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@0{40} # v0\.3\.0$/)
+  assert.match(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /^eggysh\/gitops@[0-9a-f]{40} # v0\.\d+\.\d+$/)
+  assert.doesNotMatch(PUBLISHED_ACTION_REFS.eggyAppPlaceholder, /@0{40}/)
 
   const cfg = createDefaultUserConfiguration('fullstack')
   cfg.owner = 'eggysh'
@@ -5749,13 +5750,13 @@ test('STEP-015 unified SSoT helpers: CliError inheritance, validateProjectTypeIn
   assert.equal(parseSurfacesCsv('landing,backoffice').dashboard, false)
 })
 
-test('strict system sync branch namespace: rejects non-main chore/sync-* branches, pins gitops v0.5.9, and enforces C-05 pr.yml workflow invariants', async () => {
+test('strict system sync branch namespace: rejects non-main chore/sync-* branches, pins gitops v0.5.10, and enforces C-05 pr.yml workflow invariants', async () => {
   const { isSystemMainToDevSyncBranch, validatePullRequest } = await import('../src/gitops.ts')
   const { PUBLISHED_ACTION_REFS } = await import('../src/scaffolding/action-pins-and-config.ts')
 
   assert.equal(
     PUBLISHED_ACTION_REFS.eggyshGitops,
-    'eggysh/gitops@d232969124fee2dea3498468ff3d29c65cf1ee8c # v0.5.9'
+    'eggysh/gitops@63eaf6b43676872642694ee259d6188c3e43b8f1 # v0.5.10'
   )
   const prYml = readFileSync(new URL('../../.github/workflows/pr.yml', import.meta.url), 'utf8')
   assert.match(prYml, /ready_for_review,\s*converted_to_draft/)
@@ -6762,4 +6763,284 @@ test('Micro-PR 13C: customer backend/UI brand-neutrality, PSL bare-suffix reject
 
   const { renderQrCodeSvg } = await import('../src/qr-svg.ts')
   assert.match(renderQrCodeSvg('otpauth://totp/Eggy:owner@acme.example?secret=JBSWY3DPEHPK3PXP', { pixelSize: 160, marginModules: 2 }), /width="160" height="160"/)
+
+  // PR-C1 behavioral tests: X OAuth scope minimization, Dependabot supply-chain guards, Coolify YAML/ip6tables, & pinned npm@11.15.0
+  const { SOCIAL_IDENTITY_PROVIDER_CATALOG } = await import('../src/oauth-providers.ts')
+  const xProvider = SOCIAL_IDENTITY_PROVIDER_CATALOG.find((p) => p.id === 'x')
+  assert.ok(xProvider)
+  assert.equal(xProvider.scopes.includes('tweet.read'), false)
+  assert.deepEqual(xProvider.scopes, ['users.read', 'users.email'])
+
+  const {
+    evaluateDependabotPromoteSafetyGuard,
+    isDependabotPrSafeMinorOrPatch,
+    resolveDependabotPromoteConfig,
+  } = await import('../src/gitops.ts')
+  assert.equal(isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump foo from 1.2.3 to 1.2.2' }), false)
+  assert.equal(isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump foo from 1.2.3 to 1.3.0-alpha.1' }), false)
+  assert.equal(isDependabotPrSafeMinorOrPatch({ title: 'chore(deps): bump foo from 1.2.3 to 1.2.4' }), true)
+  const depPolicy = resolveDependabotPromoteConfig({})
+  const swapGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [
+      {
+        filename: '.github/workflows/ci.yml',
+        patch: '@@ -10,1 +10,1 @@\n-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n+      - uses: evil/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      },
+    ],
+    commitMessages: ['chore(deps): bump actions/checkout from 7.0.0 to 7.0.1'],
+    policy: depPolicy,
+  })
+  assert.equal(swapGuard.safeForAutoMerge, false)
+  assert.ok(swapGuard.reasons.includes('workflow-action-swapped:.github/workflows/ci.yml'))
+
+  const remGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [
+      {
+        filename: '.github/workflows/ci.yml',
+        patch: '@@ -10,1 +10,0 @@\n-      - run: pnpm check:security',
+      },
+    ],
+    commitMessages: ['chore(deps): bump actions/checkout from 7.0.0 to 7.0.1'],
+    policy: depPolicy,
+  })
+  assert.equal(remGuard.safeForAutoMerge, false)
+  assert.ok(remGuard.reasons.includes('workflow-script-removed:.github/workflows/ci.yml'))
+
+  const dockerGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [{ filename: 'Dockerfile', patch: '@@ -1 +1 @@\n-FROM node:24\n+FROM node:24.1' }],
+    commitMessages: ['chore(deps): bump node from 24.0.0 to 24.1.0'],
+    policy: depPolicy,
+  })
+  assert.equal(dockerGuard.safeForAutoMerge, false)
+  assert.ok(dockerGuard.reasons.includes('uninspected-manifest-patch:Dockerfile'))
+
+  const spoofEggyGuard = evaluateDependabotPromoteSafetyGuard({
+    changedFiles: [{ filename: 'package.json', patch: '@@ -5 +5 @@\n-    "lodash": "4.17.20"\n+    "lodash": "4.17.21"' }],
+    commitMessages: ['chore(deps): bump @eggysh/core from 0.9.1 to 0.9.2'],
+    policy: depPolicy,
+  })
+  assert.equal(spoofEggyGuard.safeForAutoMerge, false)
+  assert.ok(spoofEggyGuard.reasons.includes('eggy-first-party-diff-mismatch'))
+
+  const { buildCoolifyCloudInitYaml } = await import('../src/cloud-providers.ts')
+  const cloudInit = buildCoolifyCloudInitYaml({
+    sshPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user:comment#with-colon',
+  })
+  assert.match(cloudInit, /- "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user:comment#with-colon"/)
+  assert.match(cloudInit, /ip6tables -C DOCKER-USER/)
+
+  const { buildReferenceTransactionHookContent } = await import('../src/scaffolding/workflows-and-hooks.ts')
+  const refHook = buildReferenceTransactionHookContent('dev', ['main', 'hotfix', 'release'])
+  assert.equal(refHook.includes('<<EOF'), false)
+  const pubCfg = createDefaultUserConfiguration('npm-library')
+  pubCfg.owner = 'acme'
+  pubCfg.repoName = 'pkg'
+  pubCfg.workflowMode = 'unified-action'
+  const pubRelWf = generateAllConfigurationArtifacts(pubCfg).find((f) => f.path === '.github/workflows/release.yml')?.content ?? ''
+  assert.match(pubRelWf, /npm install -g --ignore-scripts npm@11\.15\.0/)
+  assert.equal(pubRelWf.includes('npm@latest'), false)
+})
+
+test('PR-C2: SHA-256 realtime user channels, WebAuthn/TOTP fail-closed bounds, Backoffice template auth hardening, PSL RP_ID, and SSRF/reviewer guards', async () => {
+  const { createHash } = await import('node:crypto')
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { pathToFileURL } = await import('node:url')
+  const { execFileSync } = await import('node:child_process')
+
+  // 1. M-HIGH-16: Realtime Ably & Pusher user channels hash userId with SHA-256 (user.1 !== user1, zero eggy-user- prefix)
+  const { buildIntegrationsBlueprintTs } = await import('../src/blueprints/integrations-runtime.ts')
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eggy-prc2-'))
+  try {
+    const intPath = join(tmpDir, 'integrations.ts')
+    writeFileSync(intPath, buildIntegrationsBlueprintTs(), 'utf8')
+    const intMod = (await import(pathToFileURL(intPath).href)) as {
+      createAblyUserSubscribeJwt: (p: { userId: string; ablyApiKey: string }) => string
+      authorizePusherUserChannel: (p: {
+        socketId: string
+        channelName: string
+        userId: string
+        pusherKey: string
+        pusherSecret: string
+      }) => string
+      decodeTotpBase32Secret: (s: string) => Buffer
+    }
+    const ablyKey = 'app123.key456:c2VjcmV0S2V5MTIzNDU2Nzg5MDEyMzQ1Ng=='
+    const jwt1 = intMod.createAblyUserSubscribeJwt({ userId: 'user.1', ablyApiKey: ablyKey })
+    const jwt2 = intMod.createAblyUserSubscribeJwt({ userId: 'user1', ablyApiKey: ablyKey })
+    const cap1 = JSON.parse(Buffer.from(jwt1.split('.')[1]!, 'base64url').toString('utf8'))['x-ably-capability'] as string
+    const cap2 = JSON.parse(Buffer.from(jwt2.split('.')[1]!, 'base64url').toString('utf8'))['x-ably-capability'] as string
+    assert.notEqual(cap1, cap2, 'user.1 and user1 must never share an Ably channel')
+    assert.equal(cap1.includes('eggy-user-'), false)
+    assert.match(cap1, /app-user-[0-9a-f]{32}/)
+
+    const digest1 = createHash('sha256').update('user.1', 'utf8').digest('hex').slice(0, 32)
+    const sigOk = intMod.authorizePusherUserChannel({
+      socketId: '1234.5678',
+      channelName: `private-user-${digest1}`,
+      userId: 'user.1',
+      pusherKey: 'pk_test',
+      pusherSecret: 'ps_secret_123456',
+    })
+    assert.ok(sigOk.startsWith('pk_test:'))
+    assert.throws(() =>
+      intMod.authorizePusherUserChannel({
+        socketId: '1234.5678',
+        channelName: `private-user-${digest1}`,
+        userId: 'user1',
+        pusherKey: 'pk_test',
+        pusherSecret: 'ps_secret_123456',
+      })
+    )
+    assert.throws(() => intMod.decodeTotpBase32Secret('A'))
+
+    // 2. M-HIGH-19: provision-auth-mfa.mjs refuses shared hosting public suffixes (pages.dev, netlify.app) while accepting custom registrable domains
+    const { buildProvisionAuthMfaScriptMjs } = await import('../src/blueprints/provision-scripts.ts')
+    const provDir = join(tmpDir, 'prov')
+    mkdirSync(provDir, { recursive: true })
+    const provScript = join(provDir, 'provision-auth-mfa.mjs')
+    writeFileSync(provScript, buildProvisionAuthMfaScriptMjs('Acme Cloud'), 'utf8')
+    writeFileSync(join(provDir, '.env'), 'APP_URL=https://preview.pages.dev\n', 'utf8')
+    execFileSync(process.execPath, [provScript], { cwd: provDir, stdio: 'pipe' })
+    const envPagesDev = readFileSync(join(provDir, '.env'), 'utf8')
+    assert.equal(envPagesDev.includes('WEBAUTHN_RP_ID='), false, 'pages.dev must never become WEBAUTHN_RP_ID')
+
+    writeFileSync(join(provDir, '.env'), 'APP_URL=https://app.acme.co.uk\n', 'utf8')
+    execFileSync(process.execPath, [provScript], { cwd: provDir, stdio: 'pipe' })
+    const envCustom = readFileSync(join(provDir, '.env'), 'utf8')
+    assert.match(envCustom, /^WEBAUTHN_RP_ID=acme\.co\.uk$/m)
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+
+  // 3. M-HIGH-17: mfa-webauthn 0-byte Base32, mandatory HMAC secret, malformed SPKI 401, & IP-literal rejection
+  const {
+    decodeBase32,
+    hashRecoveryCode,
+    verifyAndConsumeRecoveryCode,
+    verifyWebAuthnAuthenticationResponse,
+    buildWellKnownWebAuthnPayload,
+  } = await import('../src/mfa-webauthn.ts')
+  assert.throws(() => decodeBase32('A'), /Invalid Base32 TOTP secret/)
+  assert.throws(() => hashRecoveryCode('ABCD-EFGH', 'usr_1'), /HMAC secret/)
+  assert.throws(() => hashRecoveryCode('ABCD-EFGH', 'usr_1', 'too-short'), /HMAC secret/)
+  const legacyHash = createHash('sha256').update('eggy:recovery:v1:usr_1:ABCDEFGH', 'utf8').digest('hex')
+  assert.equal(
+    verifyAndConsumeRecoveryCode({
+      rawCode: 'ABCD-EFGH',
+      userId: 'usr_1',
+      storedHashes: [legacyHash],
+    }).valid,
+    true
+  )
+  const wk = buildWellKnownWebAuthnPayload({
+    WEBAUTHN_RELATED_ORIGINS: 'https://198.51.100.10,https://[2001:db8::1],https://acme.example',
+    APP_URL: 'https://127.0.0.1',
+  } as unknown as NodeJS.ProcessEnv)
+  assert.deepEqual(wk.origins, ['https://acme.example'])
+
+  const chal = Buffer.from('challenge-bytes-123456').toString('base64url')
+  const cdJson = Buffer.from(
+    JSON.stringify({ type: 'webauthn.get', challenge: chal, origin: 'https://acme.example' })
+  ).toString('base64url')
+  const authData = Buffer.alloc(37)
+  createHash('sha256').update('acme.example', 'utf8').digest().copy(authData, 0)
+  authData[32] = 0x05
+  const credId = Buffer.from('0123456789abcdef0123').toString('base64url')
+  assert.throws(
+    () =>
+      verifyWebAuthnAuthenticationResponse({
+        credential: {
+          id: credId,
+          type: 'public-key',
+          response: {
+            clientDataJSON: cdJson,
+            authenticatorData: authData.toString('base64url'),
+            signature: Buffer.from('deadbeef', 'hex').toString('base64url'),
+          },
+        },
+        expectedChallenge: chal,
+        expectedOrigin: 'https://acme.example',
+        expectedRpId: 'acme.example',
+        storedCredential: {
+          credentialId: credId,
+          publicKeySpki: Buffer.from('not-valid-spki-der').toString('base64url'),
+          coseAlgorithm: -7,
+          signCount: 0,
+        },
+      }),
+    (err: unknown) => (err as { status?: number }).status === 401
+  )
+
+  // 4. M-HIGH-18, M-HIGH-19, & M-MH-01: Backoffice template auth route, SafeLinks-safe invite URL, Tabler Lucide fallback, & Lua guards
+  const { buildRunnableBackofficeAppFiles } = await import('../src/blueprints/backoffice-scaffold.ts')
+  const { createDefaultShadcnConfiguration } = await import('../src/shadcn-preset.ts')
+  const tablerEmitted = new Map(
+    buildRunnableBackofficeAppFiles({
+      brandName: 'Tabler Ops',
+      repoName: 'tabler-ops',
+      description: 'Ops',
+      prodOrigin: 'https://tabler.example',
+      iconPackageName: '@tabler/icons-react',
+      iconImportSource: '@tabler/icons-react',
+      shadcn: createDefaultShadcnConfiguration(),
+    })
+  )
+  const boPkg = JSON.parse(tablerEmitted.get('apps/backoffice/package.json') ?? '{}') as {
+    dependencies?: Record<string, string>
+  }
+  assert.equal(typeof boPkg.dependencies?.['lucide-react'], 'string')
+  assert.match(tablerEmitted.get('apps/backoffice/components/backoffice-console-shell.tsx') ?? '', /from 'lucide-react'/)
+
+  const boAuthRoute = tablerEmitted.get('apps/backoffice/app/api/auth/[action]/route.ts') ?? ''
+  assert.match(boAuthRoute, /readBoundedRequestText\(request,\s*65_536\)/)
+  assert.match(boAuthRoute, /clearBackofficeMfaChallengeCookie\(res\)/)
+  assert.match(boAuthRoute, /clearBackofficePasskeyChallengeCookie\(res\)/)
+  assert.match(boAuthRoute, /clearBackofficePhoneEnrollCookie\(res\)/)
+  assert.match(boAuthRoute, /res\.cookies\.delete\(BACKOFFICE_OAUTH_PKCE_COOKIE\)/)
+
+  const boSess = tablerEmitted.get('apps/backoffice/lib/backoffice-session-server.ts') ?? ''
+  assert.match(boSess, /Sign-in link: \$\{emailSafeLoginUrl\}/)
+  assert.match(boSess, /encodeCleanStaffRecord\(rec, '__EGGY_EMPTY_ARR_SENTINEL_9f8a7b6c__'\)/)
+  assert.match(boSess, /if fallbackRole ~= 'admin' and fallbackRole ~= 'superadmin' then/)
+
+  const handoffMod = await import('../templates/backoffice/lib/owner-onboarding-handoff.ts')
+  assert.deepEqual(handoffMod.parseOwnerSetupLocationHash('#bo_setup=1&email=staff%40acme.example'), {
+    email: 'staff@acme.example',
+    tempPassword: '',
+  })
+  assert.equal(handoffMod.parseOwnerSetupLocationHash('#bo_setup=1&email=staff%40acme.example&pw=short'), null)
+
+  // 5. M-MH-05 & MED-02..04: SSRF IPv4/IPv6 ranges, strict 40-hex commit SHA, DISMISSED review state, & eggyshbot[bot] exclusion
+  const { isDisallowedNonLoopbackHost } = await import('../src/oidc-client.ts')
+  assert.equal(isDisallowedNonLoopbackHost('[::ffff:0:10.0.0.1]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('[64:ff9b:1::1]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('[2001:0000:4136:e378:8000:63bf:f5ff:fffe]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('[2001:db8::1]'), true)
+  assert.equal(isDisallowedNonLoopbackHost('198.18.0.1'), true)
+  assert.equal(isDisallowedNonLoopbackHost('198.51.100.1'), true)
+  assert.equal(isDisallowedNonLoopbackHost('8.8.8.8'), false)
+  assert.equal(isDisallowedNonLoopbackHost('[2606:4700:4700::1111]'), false)
+
+  const { evaluateUniversalPrReviewGate } = await import('../src/scaffolding/reviewer-adapter.ts')
+  const evalGate = evaluateUniversalPrReviewGate({
+    providers: ['none'],
+    reviews: [
+      { author: { login: 'reviewer1', type: 'User' }, state: 'CHANGES_REQUESTED' },
+      { author: { login: 'reviewer1', type: 'User' }, state: 'DISMISSED' },
+    ],
+    threads: [
+      {
+        id: 't1',
+        path: 'src/a.ts',
+        line: 1,
+        isResolved: false,
+        author: { login: 'eggyshbot', type: 'Bot' },
+        body: '🔴 Critical bot status thread',
+      },
+    ],
+  })
+  assert.equal(evalGate.outcome, 'passed')
+  assert.deepEqual(evalGate.changesRequestedBy, [])
+  assert.deepEqual(evalGate.blockingFindings, [])
 })
