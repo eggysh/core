@@ -94,6 +94,7 @@
     "dist",
     "README.md",
     "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
     "CODE_OF_CONDUCT.md"
   ],
   "engines": {
