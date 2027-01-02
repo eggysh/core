@@ -55,10 +55,17 @@ const NON_BGP_SPECIAL_CIDRS = [
   '240.0.0.0/4',
   '::/128',
   '::1/128',
+  '::/96',
+  '::ffff:0:0/96',
+  '::ffff:0:0:0/96',
   '64:ff9b::/96',
+  '64:ff9b:1::/48',
   '100::/64',
+  '2001::/32',
   '2001:db8::/32',
+  '2002::/16',
   'fe80::/10',
+  'fec0::/10',
   'ff00::/8',
 ] as const
 const VPN_TUNNEL_IFACE_RE = /^(utun|tun|tap|wg|ppp|ipsec|tailscale)/i
@@ -199,6 +206,13 @@ export function normalizeClientIp(raw: string | null | undefined): string | null
   }
   if (/^::ffff:\d{1,3}(?:\.\d{1,3}){3}$/i.test(clean)) {
     clean = clean.slice(7)
+  } else {
+    const hexMapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean)
+    if (hexMapped) {
+      const hi = Number.parseInt(hexMapped[1]!, 16)
+      const lo = Number.parseInt(hexMapped[2]!, 16)
+      clean = `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`
+    }
   }
   if (parseIpv4ToBigInt(clean) !== null || parseIpv6ToBigInt(clean) !== null) {
     return clean.toLowerCase()
