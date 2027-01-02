@@ -285,7 +285,11 @@ test('H-17 & H-26: scaffolded release.yml emits explicit mode: release and POSIX
     assert.match(releaseYml, /^\s+mode:\s*release$/m, `${workflowMode} release.yml must declare mode: release`)
     if (workflowMode === 'unified-action') {
       const mergeSection = prYml.slice(prYml.indexOf('  merge-release:'), prYml.indexOf('  close-linked-issue:'))
+      const closeSection = prYml.slice(prYml.indexOf('  close-linked-issue:'))
       assert.ok(mergeSection.includes('checks: read') && mergeSection.includes('statuses: read'))
+      assert.ok(issueYml.includes('github-token: ${{ github.token }}'))
+      assert.ok(validateSection.includes('github-token: ${{ github.token }}'))
+      assert.ok(closeSection.includes('github-token: ${{ github.token }}'))
       assert.ok(releaseYml.includes('contents: write'))
     }
   }
