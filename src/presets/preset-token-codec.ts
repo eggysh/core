@@ -4009,7 +4009,7 @@ export function registerEggyPresetTokenPayload(
 const PRESET_REGISTRY_REBIND_RE =
   /\.(?:nip|sslip|xip|localtest|lvh)\.me$|\.(?:nip|sslip|xip)\.io$/i
 
-function isDisallowedPresetRegistryHost(rawHost: string): boolean {
+export function isDisallowedPresetRegistryHost(rawHost: string): boolean {
   let host = String(rawHost || '')
     .toLowerCase()
     .replace(/^\[|\]$/g, '')
@@ -4025,20 +4025,24 @@ function isDisallowedPresetRegistryHost(rawHost: string): boolean {
   ) {
     return true
   }
+  const isDisallowedV4 = (a: number, b: number, c = 0): boolean =>
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
   if (ipv4Match) {
-    const a = Number(ipv4Match[1])
-    const b = Number(ipv4Match[2])
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    )
+    const octets = [Number(ipv4Match[1]), Number(ipv4Match[2]), Number(ipv4Match[3]), Number(ipv4Match[4])]
+    if (octets.some((n) => n > 255)) return true
+    return isDisallowedV4(octets[0]!, octets[1]!, octets[2]!)
   }
   if (host.includes(':')) {
     const noZone = host.split('%')[0] ?? ''
@@ -4076,31 +4080,31 @@ function isDisallowedPresetRegistryHost(rawHost: string): boolean {
           ? [...head, ...new Array<number>(8 - explicit).fill(0), ...rest]
           : null
     if (!groups) return true
-    const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0] = groups
-    const isPrivateV4Hi = (hi: number) => {
-      const a = hi >> 8
-      const b = hi & 0xff
-      return (
-        a === 0 ||
-        a === 10 ||
-        a === 127 ||
-        (a === 100 && b >= 64 && b <= 127) ||
-        (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168) ||
-        a >= 224
-      )
+    const [g0 = 0, g1 = 0, g2 = 0, g3 = 0, g4 = 0, g5 = 0, g6 = 0, g7 = 0] = groups
+    const isPrivateV4Words = (hi: number, lo: number) =>
+      isDisallowedV4(hi >> 8, hi & 0xff, lo >> 8)
+    const firstFourZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0
+    if (firstFourZero && g4 === 0 && (g5 === 0 || g5 === 0xffff)) {
+      return g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1) ? true : isPrivateV4Words(g6, g7)
     }
-    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && (g5 === 0 || g5 === 0xffff)) {
-      return g5 === 0 && g6 === 0 ? true : isPrivateV4Hi(g6)
+    if (firstFourZero && g4 === 0xffff && g5 === 0) {
+      return isPrivateV4Words(g6, g7)
     }
-    if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
-      return isPrivateV4Hi(g6)
+    if (g0 === 0x64 && g1 === 0xff9b) {
+      if (g2 === 1) return true
+      if (g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return isPrivateV4Words(g6, g7)
+    }
+    if (g0 === 0x2001 && g1 === 0) {
+      return isPrivateV4Words(g6 ^ 0xffff, g7 ^ 0xffff)
+    }
+    if (g0 === 0x2001 && g1 === 0x0db8) {
+      return true
     }
     if (g0 === 0x2002) {
-      return isPrivateV4Hi(g1)
+      return isPrivateV4Words(g1, g2)
     }
     return (
+      (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) ||
       (g0 & 0xfe00) === 0xfc00 ||
       (g0 & 0xffc0) === 0xfe80 ||
       (g0 & 0xffc0) === 0xfec0 ||

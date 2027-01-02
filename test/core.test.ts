@@ -7044,3 +7044,79 @@ test('PR-C2: SHA-256 realtime user channels, WebAuthn/TOTP fail-closed bounds, B
   assert.deepEqual(evalGate.changesRequestedBy, [])
   assert.deepEqual(evalGate.blockingFindings, [])
 })
+
+test('Remixicon Lucide fallback, WebAuthn RP ID multi-label PSL/PaaS guards, preset registry SSRF parity, & hex IPv4-mapped VPN guards', async () => {
+  const { buildRunnableBackofficeAppFiles } = await import('../src/blueprints/backoffice-scaffold.ts')
+  const { createDefaultShadcnConfiguration } = await import('../src/shadcn-preset.ts')
+  const remixEmitted = new Map(
+    buildRunnableBackofficeAppFiles({
+      brandName: 'Remix Ops',
+      repoName: 'remix-ops',
+      description: 'Ops',
+      prodOrigin: 'https://remix.example',
+      iconPackageName: '@remixicon/react',
+      iconImportSource: '@remixicon/react',
+      shadcn: createDefaultShadcnConfiguration(),
+    })
+  )
+  const remixPkg = JSON.parse(remixEmitted.get('apps/backoffice/package.json') ?? '{}') as {
+    dependencies?: Record<string, string>
+  }
+  assert.equal(typeof remixPkg.dependencies?.['lucide-react'], 'string')
+  assert.match(remixEmitted.get('apps/backoffice/components/backoffice-console-shell.tsx') ?? '', /from 'lucide-react'/)
+
+  const { buildIntegrationsBlueprintTs } = await import('../src/blueprints/integrations-runtime.ts')
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { pathToFileURL } = await import('node:url')
+  const tmpBlueprintDir = mkdtempSync(join(tmpdir(), 'eggy-int-bp-'))
+  try {
+    const bpFile = join(tmpBlueprintDir, 'integrations-runtime.ts')
+    writeFileSync(bpFile, buildIntegrationsBlueprintTs(), 'utf8')
+    const emittedMod = (await import(pathToFileURL(bpFile).href)) as {
+      autoProvisionAuthMfaAndPasskeys: (params?: {
+        existingEnv?: Record<string, string | undefined>
+        appName?: string
+        customDomain?: string
+      }) => Record<string, string>
+    }
+    assert.equal(emittedMod.autoProvisionAuthMfaAndPasskeys({ appName: 'Acme', customDomain: 'my-app.pages.dev' }).WEBAUTHN_RP_ID, undefined)
+    assert.equal(emittedMod.autoProvisionAuthMfaAndPasskeys({ appName: 'Acme', customDomain: 'my-app.up.railway.app' }).WEBAUTHN_RP_ID, undefined)
+    assert.equal(emittedMod.autoProvisionAuthMfaAndPasskeys({ appName: 'Acme', customDomain: 'co.id' }).WEBAUTHN_RP_ID, undefined)
+    assert.equal(emittedMod.autoProvisionAuthMfaAndPasskeys({ appName: 'Acme', customDomain: 'www.co.uk' }).WEBAUTHN_RP_ID, 'www.co.uk')
+    assert.equal(emittedMod.autoProvisionAuthMfaAndPasskeys({ appName: 'Acme', customDomain: 'www.acme.co.id' }).WEBAUTHN_RP_ID, 'acme.co.id')
+  } finally {
+    rmSync(tmpBlueprintDir, { recursive: true, force: true })
+  }
+
+  const { buildProvisionAuthMfaScriptMjs } = await import('../src/blueprints/provision-scripts.ts')
+  const provisionScript = buildProvisionAuthMfaScriptMjs('acme')
+  assert.match(provisionScript, /\.up\.railway\.app/)
+  assert.match(provisionScript, /"gov\.id"/)
+
+  const { isDisallowedPresetRegistryHost } = await import('../src/presets/preset-token-codec.ts')
+  for (const blockedHost of [
+    '999.0.0.1',
+    '192.0.2.1',
+    '198.18.0.1',
+    '198.51.100.1',
+    '203.0.113.1',
+    '[::ffff:0:10.0.0.1]',
+    '[64:ff9b:1::1]',
+    '[64:ff9b::10.0.0.1]',
+    '[2001:0000:4136:e378:8000:63bf:f5ff:fffe]',
+    '[2001:db8::1]',
+    '[2002:0a00:0001::1]',
+    '[100::1]',
+  ]) {
+    assert.equal(isDisallowedPresetRegistryHost(blockedHost), true, blockedHost)
+  }
+  assert.equal(isDisallowedPresetRegistryHost('8.8.8.8'), false)
+  assert.equal(isDisallowedPresetRegistryHost('[2606:4700:4700::1111]'), false)
+
+  const vpnMod = await import('../templates/backoffice/lib/vpn-access.ts')
+  assert.equal(vpnMod.normalizeClientIp('::ffff:7f00:0001'), '127.0.0.1')
+  assert.equal(vpnMod.isLoopbackIp('::ffff:7f00:1'), true)
+  assert.equal(vpnMod.ipMatchesCidr('::ffff:0a00:0001', '10.0.0.0/8'), true)
+})

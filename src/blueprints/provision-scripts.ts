@@ -37,18 +37,23 @@ const ENV_PATH = resolve(process.cwd(), ".env");
 const DEFAULT_BRAND = ${JSON.stringify(brandTitle)};
 const PLACEHOLDER_RE = /^(?:replace[-_]|change[-_]|your[-_]|example|placeholder|xxx)/i;
 const MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
-  "co.uk", "org.uk", "gov.uk", "ac.uk", "co.id", "ac.id", "or.id", "go.id", "web.id", "my.id",
-  "com.au", "net.au", "org.au", "co.jp", "ne.jp", "or.jp", "com.sg", "com.br", "co.in", "co.nz", "co.za", "com.mx",
+  "co.uk", "org.uk", "gov.uk", "ac.uk", "co.id", "ac.id", "or.id", "go.id", "gov.id", "sch.id", "web.id", "my.id",
+  "com.au", "net.au", "org.au", "edu.au", "gov.au", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+  "com.sg", "org.sg", "edu.sg", "gov.sg", "com.br", "org.br", "gov.br", "co.in", "org.in", "ac.in", "gov.in",
+  "co.nz", "co.za", "com.mx", "co.kr", "or.kr", "com.tw", "org.tw", "com.hk", "com.my", "com.ph", "co.th",
+  "com.vn", "com.tr", "co.il", "com.ar", "com.co", "com.pe",
   "vercel.app", "pages.dev", "workers.dev", "netlify.app", "github.io", "gitlab.io", "onrender.com",
   "railway.app", "up.railway.app", "fly.dev", "herokuapp.com", "azurewebsites.net", "cloudfront.net",
-  "web.app", "firebaseapp.com", "ngrok-free.app", "ngrok.app", "sslip.io", "nip.io"
+  "web.app", "firebaseapp.com", "amplifyapp.com", "deno.dev", "run.app", "cloudfunctions.net", "b-cdn.net",
+  "ngrok-free.app", "ngrok.app", "sslip.io", "nip.io"
 ]);
 
 function isSharedMultiTenantHostingHost(h) {
   for (const sfx of [
     ".vercel.app", ".pages.dev", ".workers.dev", ".netlify.app", ".github.io", ".gitlab.io",
-    ".onrender.com", ".railway.app", ".fly.dev", ".herokuapp.com", ".azurewebsites.net",
-    ".cloudfront.net", ".web.app", ".firebaseapp.com", ".ngrok-free.app", ".ngrok.app",
+    ".onrender.com", ".railway.app", ".up.railway.app", ".fly.dev", ".herokuapp.com", ".azurewebsites.net",
+    ".cloudfront.net", ".web.app", ".firebaseapp.com", ".amplifyapp.com", ".deno.dev", ".run.app",
+    ".cloudfunctions.net", ".b-cdn.net", ".ngrok-free.app", ".ngrok.app",
     ".sslip.io", ".nip.io"
   ]) {
     if (h.endsWith(sfx) || h === sfx.slice(1)) return true;

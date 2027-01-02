@@ -959,6 +959,7 @@ const NON_LUCIDE_SYMBOL_ICON_PACKAGES = new Set([
   '@hugeicons/react',
   '@hugeicons/core-free-icons',
   '@radix-ui/react-icons',
+  '@remixicon/react',
 ])
 
 export function buildRunnableBackofficeAppFiles(

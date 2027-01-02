@@ -1419,6 +1419,25 @@ export function buildWellKnownWebAuthnOrigins(
   return { origins }
 }
 
+const WEBAUTHN_MULTI_LABEL_PUBLIC_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'co.id', 'ac.id', 'or.id', 'go.id', 'gov.id', 'sch.id', 'web.id', 'my.id',
+  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au', 'co.jp', 'ne.jp', 'or.jp', 'ac.jp', 'go.jp',
+  'com.sg', 'org.sg', 'edu.sg', 'gov.sg', 'com.br', 'org.br', 'gov.br', 'co.in', 'org.in', 'ac.in', 'gov.in',
+  'co.nz', 'co.za', 'com.mx', 'co.kr', 'or.kr', 'com.tw', 'org.tw', 'com.hk', 'com.my', 'com.ph', 'co.th',
+  'com.vn', 'com.tr', 'co.il', 'com.ar', 'com.co', 'com.pe',
+])
+
+const WEBAUTHN_SHARED_HOSTING_SUFFIXES = [
+  '.vercel.app', '.pages.dev', '.workers.dev', '.netlify.app', '.github.io', '.gitlab.io',
+  '.onrender.com', '.railway.app', '.up.railway.app', '.fly.dev', '.herokuapp.com', '.azurewebsites.net',
+  '.cloudfront.net', '.web.app', '.firebaseapp.com', '.amplifyapp.com', '.deno.dev', '.run.app',
+  '.cloudfunctions.net', '.b-cdn.net', '.ngrok-free.app', '.ngrok.app', '.sslip.io', '.nip.io',
+] as const
+
+function isSharedWebAuthnHostingDomain(host: string): boolean {
+  return WEBAUTHN_SHARED_HOSTING_SUFFIXES.some((sfx) => host.endsWith(sfx) || host === sfx.slice(1))
+}
+
 export function autoProvisionAuthMfaAndPasskeys(params: {
   existingEnv?: Record<string, string | undefined>
   appName?: string
@@ -1438,10 +1457,19 @@ export function autoProvisionAuthMfaAndPasskeys(params: {
   const isCustomDomain =
     Boolean(domain) &&
     domain !== 'localhost' &&
-    !domain.endsWith('.vercel.app') &&
+    !domain.endsWith('.localhost') &&
+    !isSharedWebAuthnHostingDomain(domain) &&
+    !WEBAUTHN_MULTI_LABEL_PUBLIC_SUFFIXES.has(domain) &&
     isIP(domain) === 0 &&
     /^[a-z0-9.-]+\\.[a-z]{2,}$/i.test(domain)
-  const rootRpId = isCustomDomain ? domain.replace(/^(?:www|app)\\./, '') : ''
+  const strippedRpId = isCustomDomain ? domain.replace(/^(?:www|app)\\./, '') : ''
+  const rootRpId = !isCustomDomain
+    ? ''
+    : strippedRpId.includes('.') &&
+        !WEBAUTHN_MULTI_LABEL_PUBLIC_SUFFIXES.has(strippedRpId) &&
+        !isSharedWebAuthnHostingDomain(strippedRpId)
+      ? strippedRpId
+      : domain
   return {
     AUTH_SECRET: authSecret,
     ENCRYPTION_MASTER_KEY: encryptionMasterKey,
